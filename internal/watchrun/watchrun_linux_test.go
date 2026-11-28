@@ -110,7 +110,7 @@ func TestForcedWrapperDeath(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		_, state, err := processIdentity(pid)
-		if os.IsNotExist(err) || state == "Z" || state == "X" {
+		if processGone(err) || state == "Z" || state == "X" {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -118,6 +118,25 @@ func TestForcedWrapperDeath(t *testing.T) {
 	_ = syscall.Kill(pid, syscall.SIGKILL)
 	t.Fatal("direct child survived wrapper death")
 }
+
+func TestProcessGone(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  *os.PathError
+		gone bool
+	}{
+		{"missing at open", &os.PathError{Op: "open", Path: "/proc/123/stat", Err: syscall.ENOENT}, true},
+		{"reaped before read", &os.PathError{Op: "read", Path: "/proc/123/stat", Err: syscall.ESRCH}, true},
+		{"permission denied", &os.PathError{Op: "open", Path: "/proc/123/stat", Err: syscall.EACCES}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := processGone(tc.err); got != tc.gone {
+				t.Fatalf("processGone(%v) = %t, want %t", tc.err, got, tc.gone)
+			}
+		})
+	}
+}
+
 func TestForwardSignal(t *testing.T) {
 	cmd, dir, id, _ := wrapper(t)
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {

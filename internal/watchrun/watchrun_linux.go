@@ -99,6 +99,13 @@ func processIdentity(pid int) (start, state string, err error) {
 	return fields[19], fields[0], nil
 }
 
+// processGone reports whether a /proc/<pid>/stat lookup lost its process.
+// Opening the path after reaping can fail with ENOENT; reading an already
+// opened stat file after reaping can instead fail with ESRCH.
+func processGone(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
+
 // Run creates recordDir exclusively, inherits stdin, and tees the exact command's
 // output. It returns the command's shell-style exit status and wrapper failures.
 // Launch this wrapper independently (for example in tmux) to outlive TTC.
@@ -439,7 +446,7 @@ func observe(ctx context.Context, dir string, id Identity, stdout, stderr io.Wri
 			return c, nil
 		}
 		start, state, e := processIdentity(id.PID)
-		if e != nil && !errors.Is(e, os.ErrNotExist) {
+		if e != nil && !processGone(e) {
 			return c, e
 		}
 		if e != nil || start != id.Start || bootID != id.Boot || state == "Z" || state == "X" {
