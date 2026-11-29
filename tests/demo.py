@@ -26,6 +26,7 @@ import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 
 from scratch import private_scratch
@@ -74,8 +75,13 @@ def main():
             pass
 
         def do_GET(self):
-            if self.path.startswith('/models?'):
-                assert 'client_version=0.165.0' in self.path
+            url = urlsplit(self.path)
+            if url.path == '/models':
+                # The mock catalog is version-independent; the adapter tests check the exact version.
+                versions = parse_qs(url.query, keep_blank_values=True).get('client_version', [])
+                if len(versions) != 1 or not versions[0].strip():
+                    self.send_error(400, 'Expected one nonempty client_version query parameter')
+                    return
                 models = []
                 for model, name in (('demo-a', 'Demo Sol'), ('demo-b', 'Demo Luna')):
                     models.append({'slug': model, 'display_name': name, 'visibility': 'list',
