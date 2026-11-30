@@ -867,30 +867,29 @@ See [system_prompt.md](system_prompt.md) for canonical sources and runtime use.
   the last successful check, or its timestamp is missing or malformed. A shared
   `history-maintenance.lock` serializes checks across instances;
   `history-maintenance.time` atomically records the successful check time, even
-  below the size threshold. Failures and cancellation do not advance it. Loaded
-  activity and storage statistics still refresh on skipped startups. Maintenance
-  gates the 30-day inactive-lineage sweep on database-plus-WAL size of at least
-  2 GiB, without forcing the database below the threshold. After deletions,
-  attempt SQLite compaction and WAL truncation with a two-minute limit.
-  Compaction requires exclusive lifetime use, coordinated under the
-  initialization lock; other open stores defer it rather than blocking their
-  ordinary writes with VACUUM. Later startups above the threshold retry SQLite
-  free pages/WAL residue without another forced eviction. An hourly
-  activity-only heartbeat protects idle loaded sessions from other instances'
-  startup sweeps; lifecycle commands also refresh loaded activity. Failures
-  appear as UI-only warnings and may occur after history deletions have
-  committed. Loaded forks protect their whole lineage's history and assets.
-  Startup statistics (physical database plus WAL bytes, estimated entry count,
-  oldest-entry age) are UI-only status, not model input or a new persisted
-  conversation entry. The estimate is the surviving maximum entry ID minus
-  minimum ID plus one (zero when empty), so deletion gaps can inflate it.
-  Separate indexed endpoint and timestamp lookups avoid full-history aggregates.
-  Prompt recall uses a partial authored-input index; session lists seek by
-  workspace and activity. Migration and maintenance report progress on startup
-  stderr; candidate counts are tentative until commit, and phases without known
-  work totals show no percentage. Final warnings and statistics use ordinary
-  frontend status events. Signals cancel maintenance, but initialization and
-  schema migration do not observe the signal context.
+  below the size threshold. Failure, cancellation, and deferral do not advance
+  it. Loaded activity and storage statistics still refresh on skipped startups.
+  Maintenance gates the 30-day inactive-lineage sweep on database-plus-WAL size
+  of at least 2 GiB, without forcing the database below the threshold. The sweep
+  and disk reclamation require exclusive lifetime use, coordinated under the
+  initialization lock. If another store is open, startup reports deferral and
+  statistics without starting the sweep; a later startup retries. SQLite
+  compaction and WAL truncation have a two-minute limit. Later startups above
+  the threshold retry SQLite free pages/WAL residue without forced eviction.
+  Hourly and lifecycle activity updates keep loaded sessions recent for
+  retention checks after they close. Failures appear as UI-only warnings and may
+  occur after history deletions have committed. Loaded forks protect their whole
+  lineage's history and assets. Startup statistics (physical database plus WAL
+  bytes, estimated entry count, oldest-entry age) are UI-only status, not model
+  input or a new persisted conversation entry. The estimate is the surviving
+  maximum entry ID minus minimum ID plus one (zero when empty), so deletion gaps
+  can inflate it. Separate indexed endpoint and timestamp lookups avoid
+  full-history aggregates. Prompt recall uses a partial authored-input index;
+  session lists seek by workspace and activity. Migration and maintenance report
+  progress on startup stderr; candidate counts are tentative until commit, and
+  phases without known work totals show no percentage. Final warnings and
+  statistics use ordinary frontend status events. Signals cancel maintenance,
+  but initialization and schema migration do not observe the signal context.
 
 ## Validation
 

@@ -16,11 +16,10 @@ import (
 
 const lineageRetention = 30 * 24 * time.Hour
 
-// cleanupLocked expires whole inactive lineages and requires s.mu. Callers must
-// refresh loaded activity before acquiring the maintenance gate to protect the
-// loaded family from concurrent sweeps. SQL deletion is atomic and rechecks
-// activity under the write transaction; asset deletion is best effort, without
-// deletion journals or restart repair. The result counts committed deletions.
+// cleanupLocked expires whole inactive lineages and requires s.mu and exclusive
+// lifetime use. Callers must refresh loaded activity before sweeping. SQL
+// deletion is atomic and rechecks activity under the write transaction; asset
+// deletion is best effort. The result counts committed deletions.
 func (s *Store) cleanupLocked(ctx context.Context, now time.Time, report func(MaintenanceProgress)) (result MaintenanceResult, err error) {
 	reportMaintenance(report, "discovery", 0, 0)
 	if err := ctx.Err(); err != nil {
@@ -126,6 +125,9 @@ func (s *Store) cleanupLocked(ctx context.Context, now time.Time, report func(Ma
 }
 
 func (s *Store) refreshLoadedActivity(ctx context.Context, now time.Time, protectedSession string) error {
+	if protectedSession == "" {
+		return ctx.Err()
+	}
 	_, err := s.db.ExecContext(ctx, "UPDATE sessions SET last_activity_ms=max(last_activity_ms,?) WHERE id=?", now.UnixMilli(), protectedSession)
 	if err != nil {
 		return fmt.Errorf("refresh loaded history activity: %w", err)

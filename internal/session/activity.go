@@ -7,8 +7,8 @@ import (
 	"ttc/internal/render"
 )
 
-// startActivityRefresh protects idle loaded sessions from other instances'
-// startup sweeps without scanning, deleting, or compacting history.
+// startActivityRefresh keeps idle loaded sessions recent for retention checks
+// after they close, without scanning, deleting, or compacting history.
 func (r *Runtime) startActivityRefresh() func() {
 	ctx, cancel := context.WithCancel(r.ctx)
 	done := make(chan struct{})

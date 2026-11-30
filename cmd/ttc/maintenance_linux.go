@@ -35,6 +35,9 @@ func maintainHistory(ctx context.Context, store *history.Store, protected string
 		}
 	}
 	var notices []string
+	if result.Deferred && err == nil {
+		notices = append(notices, "History maintenance deferred: another TTC instance is using this data directory. Close the other instances and relaunch TTC to retry.")
+	}
 	if err != nil && ctx.Err() == nil {
 		warning := "History maintenance failed: " + render.Clean(err.Error())
 		if result.RemovedLineages > 0 {

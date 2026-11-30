@@ -208,38 +208,23 @@ func TestMaintainBelowProductionThresholdRefreshesLoadedFamily(t *testing.T) {
 	}
 }
 
-func TestMaintainProtectsLoadedFamilyBeforeWaitingForOtherStore(t *testing.T) {
+func TestMaintainRefreshesActivityBeforeWaitingForMaintenanceGate(t *testing.T) {
 	s, v, _, _ := historyFixture(t)
 	now := time.Now()
 	ageLineage(t, s, v.LineageID, now.Add(-31*24*time.Hour))
-	other, err := Open(s.Root)
+	lock, err := filelock.Acquire(context.Background(), filepath.Join(s.Root, "history-maintenance.lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer other.Close()
-	result, err := s.maintain(context.Background(), now, "", 1, func(p MaintenanceProgress) {
-		if p.Phase != "discovery" {
-			return
-		}
-		// While this Store holds the gate, a loading Store must refresh its
-		// session even though its own maintenance cannot acquire the gate yet.
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		defer cancel()
-		if _, err := other.Maintain(ctx, now, v.ID, nil); !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("overlapping maintenance did not wait for the gate: %v", err)
-		}
-	})
-	if err != nil || result.RemovedLineages != 0 {
-		t.Fatal("waiting loader's family was swept", result, err)
+	defer lock.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := s.Maintain(ctx, now, v.ID, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("overlapping maintenance did not wait for the gate", err)
 	}
-	saved, err := other.Session(v.ID)
+	saved, err := s.Session(v.ID)
 	if err != nil || saved.LastActivityMS != now.UnixMilli() {
 		t.Fatal("waiting loader failed to refresh activity", saved, err)
-	}
-	if _, err := other.maintain(context.Background(), now.Add(time.Hour), v.ID, 1, func(p MaintenanceProgress) {
-		t.Errorf("second Store ignored successful shared check: %+v", p)
-	}); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -518,12 +503,13 @@ func TestMaintainRetriesReclamationAfterBusyCheckpoint(t *testing.T) {
 
 func TestMaintainRetriesWALOnlyCheckpointWithoutVacuum(t *testing.T) {
 	s, active, _, _ := historyFixture(t)
-	reader, err := Open(s.Root)
+	// A client outside the lifetime-lock protocol can still pin WAL frames.
+	reader, err := openDatabase(s.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	rows, err := reader.db.Query("SELECT id FROM entries")
+	rows, err := reader.Query("SELECT id FROM entries")
 	if err != nil {
 		t.Fatal(err)
 	}

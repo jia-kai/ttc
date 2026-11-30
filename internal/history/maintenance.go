@@ -26,6 +26,7 @@ type MaintenanceResult struct {
 	Stats           StorageStats
 	RemovedLineages int
 	RemovedEntries  int64
+	Deferred        bool // Another Store was open; no sweep or reclamation ran.
 }
 
 // MaintenanceProgress describes one sweep phase. Total zero means the amount
@@ -46,8 +47,8 @@ func reportMaintenance(report func(MaintenanceProgress), phase string, completed
 // Maintenance runs only when the last successful check was at least seven days
 // ago or its timestamp is missing or malformed. The timestamp is persisted in
 // history-maintenance.time under Root, including successful checks below the size
-// threshold; failed or canceled checks do not advance it. A shared file lock
-// serializes the check and maintenance across Stores using the same Root.
+// threshold; failed, canceled, or deferred checks do not advance it. A file
+// lock serializes the check and maintenance across Stores using the same Root.
 // Only when the initial database plus WAL lengths total at least 2 GiB does it
 // purge families inactive for thirty days. The protected session's entire family
 // survives. It performs one sweep and never evicts newer families to reach a
@@ -58,21 +59,19 @@ func reportMaintenance(report func(MaintenanceProgress), phase string, completed
 // Credentials, exports, and user workspace files are untouched. Reclamation has
 // a two-minute limit, shortened by ctx's deadline.
 //
-// Calls serialize with this Store's writes. Other instances remain governed by
-// SQLite locking and the transaction's activity recheck. VACUUM requires exclusive
-// lifetime use and is deferred with an error while another Store is open; later
-// maintenance can retry reclaiming the remaining free pages. Cancellation while
-// waiting for this Store's mutex is checked once the current operation releases
-// it. On error, removal counts still describe committed deletions; Stats is valid
-// only on success.
+// Calls serialize with this Store's writes. Above-threshold maintenance requires
+// exclusive lifetime use, so it returns statistics with Deferred set if another
+// Store is open. Cancellation while waiting for this Store's mutex is checked
+// once the current operation releases it. On error, removal counts still
+// describe committed deletions; Stats is valid only on success.
 // The optional report callback runs synchronously under the Store mutex and
 // must not call Store methods. No cleanup progress is emitted below the threshold.
 func (s *Store) Maintain(ctx context.Context, now time.Time, protectedSession string, report func(MaintenanceProgress)) (MaintenanceResult, error) {
 	return s.maintain(ctx, now, protectedSession, historyMaintenanceThreshold, report)
 }
 
-// RefreshLoadedActivity protects the loaded session's whole family from other
-// instances' retention sweeps without scanning history statistics or purging.
+// RefreshLoadedActivity records use of the loaded session's family for future
+// retention checks without scanning history statistics or purging.
 // Empty or unsaved session IDs are harmless no-ops. Activity never moves backward.
 func (s *Store) RefreshLoadedActivity(ctx context.Context, now time.Time, session string) error {
 	s.mu.Lock()
@@ -88,8 +87,6 @@ func (s *Store) maintain(ctx context.Context, now time.Time, protectedSession st
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var result MaintenanceResult
-	// Another instance may already be preparing a sweep. Protect the loaded
-	// family before waiting for its gate, so its activity recheck can retain it.
 	if err := s.refreshLoadedActivity(ctx, now, protectedSession); err != nil {
 		return result, err
 	}
@@ -112,31 +109,18 @@ func (s *Store) maintain(ctx context.Context, now time.Time, protectedSession st
 		return result, fmt.Errorf("measure history before maintenance: %w", err)
 	}
 	if size >= threshold {
-		result, err = s.cleanupLocked(ctx, now, report)
-		if err != nil {
-			err = fmt.Errorf("purge inactive history: %w", err)
-		}
-		if result.RemovedLineages > 0 {
-			// Asset errors cannot undo committed SQL deletion. Still attempt disk
-			// reclamation, and preserve both errors for the caller when it fails.
-			err = errors.Join(err, s.reclaimHistory(ctx, true, report))
-		} else if err == nil {
-			var freePages int64
-			if err = s.db.QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&freePages); err != nil {
-				err = fmt.Errorf("inspect reclaimable history pages: %w", err)
-			} else {
-				// Deletion may have committed in an earlier invocation whose
-				// reclamation failed. SQLite's own free-page/WAL state is enough
-				// to retry, without a repair journal or another forced eviction.
-				err = s.reclaimHistory(ctx, freePages > 0, report)
-			}
-		}
+		deferred, err := s.withExclusiveHistoryUse(ctx, func() error {
+			var sweepErr error
+			result, sweepErr = s.sweepAndReclaim(ctx, now, report)
+			return sweepErr
+		})
 		if err != nil {
 			return result, err
 		}
-	}
-	if size >= threshold {
-		reportMaintenance(report, "statistics", 0, 0)
+		result.Deferred = deferred
+		if !deferred {
+			reportMaintenance(report, "statistics", 0, 0)
+		}
 	}
 	result.Stats, err = s.storageStatsLocked(ctx)
 	if err != nil {
@@ -144,6 +128,9 @@ func (s *Store) maintain(ctx context.Context, now time.Time, protectedSession st
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
+	}
+	if result.Deferred {
+		return result, nil
 	}
 	if err := privatefile.AtomicFile(stampPath, []byte(now.UTC().Format(time.RFC3339Nano)+"\n"), 0600); err != nil {
 		// AtomicFile can fail syncing the directory after replacing the stamp.
@@ -156,18 +143,37 @@ func (s *Store) maintain(ctx context.Context, now time.Time, protectedSession st
 	return result, nil
 }
 
+// sweepAndReclaim runs under s.mu and exclusive lifetime use.
+func (s *Store) sweepAndReclaim(ctx context.Context, now time.Time, report func(MaintenanceProgress)) (MaintenanceResult, error) {
+	result, err := s.cleanupLocked(ctx, now, report)
+	if err != nil {
+		err = fmt.Errorf("purge inactive history: %w", err)
+	}
+	if result.RemovedLineages > 0 {
+		// Asset errors cannot undo committed deletion. Still attempt reclamation.
+		return result, errors.Join(err, s.reclaimHistory(ctx, true, report))
+	}
+	if err != nil {
+		return result, err
+	}
+	// Retry reclamation left by an earlier invocation without forcing eviction.
+	var freePages int64
+	if err := s.db.QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&freePages); err != nil {
+		return result, fmt.Errorf("inspect reclaimable history pages: %w", err)
+	}
+	return result, s.reclaimHistory(ctx, freePages > 0, report)
+}
+
+// reclaimHistory requires exclusive lifetime use, including for WAL-only truncation.
 func (s *Store) reclaimHistory(ctx context.Context, compact bool, report func(MaintenanceProgress)) error {
 	ctx, cancel := context.WithTimeout(ctx, historyReclaimTimeout)
 	defer cancel()
-	if !compact {
-		reportMaintenance(report, "checkpoint", 0, 0)
-		return s.checkpointHistory(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	reportMaintenance(report, "reclamation", 0, 0)
-	return s.withExclusiveHistoryUse(ctx, func() error {
-		// First release the sweep's potentially large WAL before allocating VACUUM's
-		// compacted copy. Readers in other processes can prevent truncation, so fail
-		// explicitly instead of repeatedly retrying or evicting newer history.
+	if compact {
+		reportMaintenance(report, "reclamation", 0, 0)
+		// Release the sweep's WAL before allocating VACUUM's compacted copy.
 		reportMaintenance(report, "checkpoint", 0, 0)
 		if err := s.checkpointHistory(ctx); err != nil {
 			return err
@@ -179,28 +185,30 @@ func (s *Store) reclaimHistory(ctx context.Context, compact bool, report func(Ma
 		if _, err := s.db.ExecContext(ctx, "VACUUM"); err != nil {
 			return fmt.Errorf("compact history after purge: %w", err)
 		}
-		reportMaintenance(report, "checkpoint", 0, 0)
-		return s.checkpointHistory(ctx)
-	})
+	}
+	reportMaintenance(report, "checkpoint", 0, 0)
+	return s.checkpointHistory(ctx)
 }
 
 // withExclusiveHistoryUse requires s.mu and fences openers and other reclaimers
 // with the initialization lock before converting this Store's lifetime lock.
-func (s *Store) withExclusiveHistoryUse(ctx context.Context, run func() error) (err error) {
+// If another Store is open, it restores shared use and returns deferred without
+// calling run.
+func (s *Store) withExclusiveHistoryUse(ctx context.Context, run func() error) (deferred bool, err error) {
 	init, err := filelock.Acquire(ctx, filepath.Join(s.Root, "history-init.lock"))
 	if err != nil {
-		return fmt.Errorf("coordinate history compaction: %w", err)
+		return false, fmt.Errorf("coordinate exclusive history maintenance: %w", err)
 	}
 	defer init.Close()
 	if s.useLock == nil {
-		return fmt.Errorf("compact history: store lifetime lock is closed")
+		return false, fmt.Errorf("maintain history: store lifetime lock is closed")
 	}
 	fd := int(s.useLock.Fd())
 	// flock conversion is not atomic and can drop the shared lock even on
 	// failure. This is safe only while init fences openers and other reclaimers:
 	// existing Stores never upgrade their lifetime lock without holding init.
 	// Restore shared use before releasing init on every path, including a busy
-	// conversion or canceled VACUUM. Restoration cannot contend under this fence.
+	// conversion or canceled sweep. Restoration cannot contend under this fence.
 	defer func() {
 		var restoreErr error
 		for {
@@ -215,11 +223,11 @@ func (s *Store) withExclusiveHistoryUse(ctx context.Context, run func() error) (
 	}()
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		if errors.Is(err, unix.EWOULDBLOCK) {
-			return fmt.Errorf("history compaction deferred: other TTC instances are using this data directory; close them and retry")
+			return true, nil
 		}
-		return fmt.Errorf("acquire exclusive history lifetime use for compaction: %w", err)
+		return false, fmt.Errorf("acquire exclusive history lifetime use for maintenance: %w", err)
 	}
-	return run()
+	return false, run()
 }
 
 func (s *Store) checkpointHistory(ctx context.Context) error {

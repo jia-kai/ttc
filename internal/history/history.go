@@ -95,7 +95,7 @@ func OpenWithProgress(root string, report func(migrate.Progress)) (*Store, error
 	}
 	// SQLite's initial transition into WAL can return BUSY without invoking its
 	// busy handler. Serialize connection/schema setup and fence exclusive-use
-	// compaction; normal session work does not hold this initialization lock.
+	// maintenance; normal session work does not hold this initialization lock.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	lock, err := filelock.Acquire(ctx, filepath.Join(root, "history-init.lock"))

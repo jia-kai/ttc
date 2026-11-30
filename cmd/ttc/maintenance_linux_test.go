@@ -233,9 +233,6 @@ func TestCLIMaintenanceBeforeFrontend(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	s, v, work := startupHistoryFixture(t, true)
 	root := s.Root
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
 	script := filepath.Join(t.TempDir(), "offline.json")
 	if err := os.WriteFile(script, []byte("[]"), 0600); err != nil {
 		t.Fatal(err)
@@ -244,19 +241,32 @@ func TestCLIMaintenanceBeforeFrontend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "-test.run=^TestCLIMaintenanceBeforeFrontend$")
-	cmd.Env = append(os.Environ(), "TTC_MAINTENANCE_HELPER_DATA="+root, "TTC_MAINTENANCE_HELPER_WORK="+work, "TTC_MAINTENANCE_HELPER_SCRIPT="+script)
-	cmd.Stdin = strings.NewReader("/quit\n")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err = cmd.Run()
-	if err != nil {
-		t.Fatalf("CLI startup: %v\nstdout: %s\nstderr: %s", err, &stdout, &stderr)
+	launch := func() (string, string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, binary, "-test.run=^TestCLIMaintenanceBeforeFrontend$")
+		cmd.Env = append(os.Environ(), "TTC_MAINTENANCE_HELPER_DATA="+root, "TTC_MAINTENANCE_HELPER_WORK="+work, "TTC_MAINTENANCE_HELPER_SCRIPT="+script)
+		cmd.Stdin = strings.NewReader("/quit\n")
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("CLI startup: %v\nstdout: %s\nstderr: %s", err, &stdout, &stderr)
+		}
+		return stdout.String(), stderr.String()
 	}
-	if !strings.Contains(stderr.String(), "History maintenance complete.") || !strings.Contains(stdout.String(), "History maintenance: removed 2 entries.\n") || strings.Index(stdout.String(), "History maintenance: removed 2 entries.") > strings.Index(stdout.String(), "TTC · Linux terminal agent") {
-		t.Fatal("missing maintenance result before frontend", stdout.String(), stderr.String())
+	stdout, stderr := launch()
+	if !strings.Contains(stdout, "History maintenance deferred:") || !strings.Contains(stdout, "History database:") || strings.Contains(stdout+stderr, "History maintenance failed") || strings.Contains(stdout, "History maintenance: removed") {
+		t.Fatal("CLI did not report deferral with statistics and no sweep", stdout, stderr)
+	}
+	if _, err := s.Session(v.ID); err != nil {
+		t.Fatal("CLI deleted history while another process held the store open", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr = launch()
+	if !strings.Contains(stderr, "History maintenance complete.") || !strings.Contains(stdout, "History maintenance: removed 2 entries.\n") || strings.Index(stdout, "History maintenance: removed 2 entries.") > strings.Index(stdout, "TTC · Linux terminal agent") {
+		t.Fatal("missing maintenance result before frontend", stdout, stderr)
 	}
 	s, err = history.Open(root)
 	if err != nil {
