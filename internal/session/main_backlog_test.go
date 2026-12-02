@@ -261,7 +261,7 @@ func TestMainOversizedChildCompletionKeepsActionableReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	finish := history.ChildFinish{ChildID: "main/child_large", TurnID: turn, JobID: "child_job", Outcome: "failed", ContextState: "closed", ResultEntry: result, Answer: answer, Warning: "Partial evidence only", TranscriptExportError: "Fixture export unavailable"}
-	seq, err := r.Store.FinishChildTurn(r.Current(), finish)
+	seq, err := r.Store.FinishChildTurn(r.Current(), &finish)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestOmittedChildCompletionRemainsRecoverableThroughMainExport(t *testing.T)
 			}
 			path := filepath.Join(t.TempDir(), "child-failure.md")
 			finish := history.ChildFinish{ChildID: child, TurnID: turn, JobID: "job_export", Outcome: "failed", ContextState: "closed", ResultEntry: result, Answer: answer, Warning: "UNIQUE_FAILURE_WARNING", Error: "UNIQUE_FAILURE_ERROR", TranscriptPath: path, TranscriptJSONLPath: path + ".jsonl"}
-			seq, err := r.Store.FinishChildTurn(r.Current(), finish)
+			seq, err := r.Store.FinishChildTurn(r.Current(), &finish)
 			if err != nil {
 				t.Fatal(err)
 			}

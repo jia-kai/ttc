@@ -143,6 +143,7 @@ func TestBTWParallelFrozenPrefixReadOnlyAndCounters(t *testing.T) {
 				{ID: "shell", Name: "shell", Arguments: []byte(`{"command":"touch forbidden-shell.txt"}`)},
 				{ID: "question", Name: "question", Arguments: []byte(`{"questions":[]}`)},
 				{ID: "spawn", Name: "subagent", Arguments: []byte(`{"persistent":true,"prompt":"bad","label":"bad"}`)},
+				{ID: "diff", Name: "child_diff", Arguments: []byte(`{"child_id":"main/child_test"}`)},
 				{ID: "read", Name: "read", Arguments: []byte(`{"path":"fixture.txt"}`)},
 			} {
 				if err := emit(llm.StreamEvent{Kind: "call", Call: &call}); err != nil {
@@ -157,8 +158,8 @@ func TestBTWParallelFrozenPrefixReadOnlyAndCounters(t *testing.T) {
 				failures++
 			}
 		}
-		if failures != 4 {
-			return errors.New("forbidden dispatch did not return four failures")
+		if failures != 5 {
+			return errors.New("forbidden dispatch did not return five failures")
 		}
 		if err := emit(llm.StreamEvent{Kind: "text", Text: "## Aside answer\n\nVerified evidence."}); err != nil {
 			return err

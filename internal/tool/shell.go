@@ -15,6 +15,7 @@ type shellArgs struct {
 	Label          string `json:"label,omitempty"`
 	Command        string `json:"command"`
 	Workdir        string `json:"workdir,omitempty"`
+	RecordDir      string `json:"record_dir,omitempty"`
 	Timeout        *int   `json:"timeout_seconds,omitempty"`
 	ForegroundWait *int   `json:"max_fg_wait_seconds,omitempty"`
 	Background     bool   `json:"background,omitempty"`
@@ -45,12 +46,15 @@ type ChildController interface {
 // AddShell exposes managed commands and owner-scoped live handles. A nil child
 // controller leaves standalone shell registries without reusable child contexts.
 func AddShell(r *Registry, m *jobs.Manager, w *workspace.Manager, children ChildController) {
-	Register(r, "shell", prompts.ToolDescription("shell"), map[string]any{"command": Property("string"), "label": Property("string"), "workdir": Property("string"), "timeout_seconds": Property("integer"), "max_fg_wait_seconds": Property("integer"), "background": Property("boolean"), "protocol": Property("string", "lsp"), "strict": Property("boolean"), "output_mode": Property("string", "head", "tail", "head_tail"), "output_bytes": IntegerRange(1, capture.MaxOutputBytes), "strip_ansi": Property("boolean")}, []string{"command"}, func(a shellArgs) error {
+	Register(r, "shell", prompts.ToolDescription("shell"), map[string]any{"command": Property("string"), "label": Property("string"), "workdir": Property("string"), "record_dir": Property("string"), "timeout_seconds": Property("integer"), "max_fg_wait_seconds": Property("integer"), "background": Property("boolean"), "protocol": Property("string", "lsp"), "strict": Property("boolean"), "output_mode": Property("string", "head", "tail", "head_tail"), "output_bytes": IntegerRange(1, capture.MaxOutputBytes), "strip_ansi": Property("boolean")}, []string{"command"}, func(a shellArgs) error {
 		if e := Required("command", a.Command); e != nil {
 			return e
 		}
 		if a.Protocol != "" && a.Protocol != "lsp" {
 			return errors.New(prompts.ToolShellProtocol)
+		}
+		if a.Protocol == "lsp" && a.RecordDir != "" {
+			return errors.New(prompts.ToolShellRecordProtocol)
 		}
 		_, e := (capture.OutputOptions{Mode: a.OutputMode}).Normalize()
 		return e
@@ -69,9 +73,15 @@ func AddShell(r *Registry, m *jobs.Manager, w *workspace.Manager, children Child
 		wait := time.Duration(intDefault(a.ForegroundWait, 10)) * time.Second
 		var id string
 		var e error
-		output := capture.OutputOptions{Mode: a.OutputMode, Bytes: intDefault(a.OutputBytes, capture.DefaultOutputBytes), StripANSI: a.StripANSI}
+		mode := a.OutputMode
+		if mode == "" && a.RecordDir != "" {
+			mode = "tail"
+		}
+		output := capture.OutputOptions{Mode: mode, Bytes: intDefault(a.OutputBytes, capture.DefaultOutputBytes), StripANSI: a.StripANSI}
 		if a.Protocol == "lsp" {
 			id, e = m.StartLSP(x.Actor, a.Command, dir, timeout, a.Strict == nil || *a.Strict, output, a.Label)
+		} else if a.RecordDir != "" {
+			id, e = m.StartRecorded(x.Actor, a.Command, dir, w.Path(a.RecordDir), timeout, a.Strict == nil || *a.Strict, a.Background, output, a.Label)
 		} else {
 			id, e = m.Start(x.Actor, a.Command, dir, timeout, a.Strict == nil || *a.Strict, a.Background, output, a.Label)
 		}

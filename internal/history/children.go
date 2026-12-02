@@ -54,8 +54,9 @@ type ChildFinish struct {
 	ContextState          string `json:"context_state"` // Observed completion state: idle or closed; migrated records may be unknown.
 	Persistent            bool   `json:"persistent"`    // Retain the child context after a successful assignment.
 	ResultEntry           int64  `json:"result_entry_id,omitempty"`
-	Answer                string `json:"answer,omitempty"`           // Bounded final/last nonempty assistant text, never tool chatter.
-	Truncated             bool   `json:"answer_truncated,omitempty"` // Answer is a prefix; inspect ResultEntry or the failure transcript for full text.
+	TrackedFileCount      *int   `json:"tracked_file_count,omitempty"` // Nil in historical completions lacking a count.
+	Answer                string `json:"answer,omitempty"`             // Bounded final/last nonempty assistant text, never tool chatter.
+	Truncated             bool   `json:"answer_truncated,omitempty"`   // Answer is a prefix; inspect ResultEntry or the failure transcript for full text.
 	Error                 string `json:"error,omitempty"`
 	Warning               string `json:"warning,omitempty"`                 // Failure/side-effect guidance, separate from the bounded answer.
 	TranscriptPath        string `json:"transcript_path,omitempty"`         // Durable complete conversation Markdown.
@@ -64,18 +65,16 @@ type ChildFinish struct {
 }
 
 // FinishChildTurn commits the terminal turn state and its single semantic event
-// together. Repeating completion is rejected rather than emitting another event.
-func (s *Store) FinishChildTurn(session string, finish ChildFinish) (int64, error) {
+// together. It populates the durable tracked-file count on successful commit.
+// Repeating completion is rejected rather than emitting another event.
+func (s *Store) FinishChildTurn(session string, completion *ChildFinish) (int64, error) {
+	finish := *completion
 	if err := validateChildFinish(finish); err != nil {
 		return 0, err
 	}
 	finish.Type = "child_turn_finished"
-	b, err := json.Marshal(finish)
-	if err != nil {
-		return 0, err
-	}
 	var entry int64
-	err = s.transact(func(tx *sql.Tx) error {
+	err := s.transact(func(tx *sql.Tx) error {
 		status := finish.Outcome
 		if status == "cancelled" {
 			status = "interrupted"
@@ -91,9 +90,21 @@ func (s *Store) FinishChildTurn(session string, finish ChildFinish) (int64, erro
 		if count != 1 {
 			return fmt.Errorf(prompts.HistoryChildTurnTerminal, finish.TurnID)
 		}
+		tracked, err := countChildTrackedFiles(tx, finish.ChildID, finish.TurnID)
+		if err != nil {
+			return err
+		}
+		finish.TrackedFileCount = &tracked
+		b, err := json.Marshal(finish)
+		if err != nil {
+			return err
+		}
 		entry, err = appendTx(tx, session, finish.TurnID, finish.ChildID, "status", "", false, b, 0)
 		return err
 	})
+	if err == nil {
+		*completion = finish
+	}
 	return entry, err
 }
 

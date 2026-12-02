@@ -12,6 +12,7 @@ import (
 
 	"ttc/internal/capture"
 	"ttc/internal/jobs"
+	"ttc/internal/runlog"
 	"ttc/internal/watchrun"
 )
 
@@ -61,8 +62,8 @@ func TestTmuxWatchTool(t *testing.T) {
 	r, w, x, _ := toolFixture(t)
 	m := jobs.New(context.Background(), nil)
 	defer m.Close()
-	addTmuxWatchRun(r, m, w, launcher)
-	tool, _ := r.Get("tmux_watch_run")
+	addTmuxRun(r, m, w, launcher)
+	tool, _ := r.Get("tmux_run")
 	for _, args := range []string{`{}`, `{"command":"true"}`, `{"command":"true","record_dir":"r","unknown":1}`, `{"command":"true","record_dir":"r","wake_on_exit":false}`, `{"command":"true","record_dir":"r","timeout_seconds":1}`} {
 		if _, err := tool.DecodeCall(1, []byte(args)); err == nil {
 			t.Fatalf("accepted %s", args)
@@ -70,7 +71,7 @@ func TestTmuxWatchTool(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	rec := r.Invoke(ctx, x, "tmux_watch_run", []byte(`{"command":"sleep 0.2; printf durable; exit 9","record_dir":"record","label":"checks"}`))
+	rec := r.Invoke(ctx, x, "tmux_run", []byte(`{"command":"sleep 0.2; printf durable; exit 9","record_dir":"record","label":"checks"}`))
 	var launch struct {
 		Status      string        `json:"status"`
 		JobID       string        `json:"job_id"`
@@ -97,7 +98,7 @@ func TestTmuxWatchTool(t *testing.T) {
 	if err != nil || v.Stdout != "durable" || v.ExitCode == nil || *v.ExitCode != 9 {
 		t.Fatalf("reattached %+v %v", v, err)
 	}
-	rec = r.Invoke(ctx, x, "tmux_watch_run", []byte(`{"command":"true","record_dir":"record"}`))
+	rec = r.Invoke(ctx, x, "tmux_run", []byte(`{"command":"true","record_dir":"record"}`))
 	if !strings.Contains(string(rec.Result), `"status":"launch_failed"`) {
 		t.Fatalf("duplicate %s", rec.Result)
 	}
@@ -108,20 +109,22 @@ func TestTmuxWatchAttachmentFailureDoesNotRelaunch(t *testing.T) {
 	r, w, x, _ := toolFixture(t)
 	m := jobs.New(context.Background(), nil)
 	m.Close() // The detached launch can succeed even when observation is closed.
-	addTmuxWatchRun(r, m, w, launcher)
+	addTmuxRun(r, m, w, launcher)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	rec := r.Invoke(ctx, x, "tmux_watch_run", []byte(`{"command":"printf once","record_dir":"record"}`))
+	rec := r.Invoke(ctx, x, "tmux_run", []byte(`{"command":"printf once","record_dir":"record"}`))
 	if !strings.Contains(string(rec.Result), `"status":"launched_unobserved"`) {
 		t.Fatalf("attachment failure %s", rec.Result)
 	}
-	id, err := watchrun.ReadIdentity(filepath.Join(w.Root, "record"))
+	dir := filepath.Join(w.Root, "record")
+	id, err := watchrun.ReadIdentity(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out strings.Builder
-	_, err = watchrun.Observe(ctx, filepath.Join(w.Root, "record"), id, &out, &strings.Builder{})
-	if err != nil || out.String() != "once" {
-		t.Fatalf("external run %q %v", out.String(), err)
+	if _, err = watchrun.Observe(ctx, dir, id, new(runlog.Source), new(runlog.Source)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := os.ReadFile(filepath.Join(dir, runlog.Stdout)); err != nil || string(out) != "once" {
+		t.Fatalf("external run %q %v", out, err)
 	}
 }

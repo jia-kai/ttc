@@ -147,7 +147,7 @@ func TestStopChildSweepsOwnedJobsAfterLateClose(t *testing.T) {
 			return jobs.TaskResult{}, err
 		}
 		finish := history.ChildFinish{Type: "child_turn_finished", ChildID: id, TurnID: turn, JobID: assignment.job, Outcome: "completed", ContextState: "closed", Persistent: true}
-		seq, err := r.Store.FinishChildTurn(r.Current(), finish)
+		seq, err := r.Store.FinishChildTurn(r.Current(), &finish)
 		if err == nil {
 			assignment.finish, assignment.completion = seq, finish
 			child.state = "closed"

@@ -4,15 +4,15 @@ import (
 	"context"
 	"io"
 	"strings"
-	"ttc/internal/capture"
 
+	"ttc/internal/capture"
 	"ttc/internal/prompts"
 	"ttc/internal/watchrun"
 )
 
-// StartWatch observes an external wrapper using ordinary job capture, ownership,
-// read and notification machinery. Stop and Close cancel observation only; they
-// never signal the wrapper or its workload. Record logs remain externally owned.
+// StartWatch observes an external wrapper using ordinary job ownership and
+// notification machinery. Stop and Close cancel observation only; they never
+// signal the wrapper or its workload. Output is read from the durable logs.
 // label is normalized and bounded to 80 code points; its fallback
 // is "External run". Inspect and detailed metadata retain the exact recorded argv.
 // output selects cleaned or raw model views without changing externally owned
@@ -23,12 +23,13 @@ func (m *Manager) StartWatch(owner, dir string, label string, output capture.Out
 		return "", err
 	}
 	command := watchCommand(identity.Command)
-	options := TaskOptions{Kind: "watch", Label: label, defaultLabel: prompts.JobLabelWatch, command: command, Background: true, recordDir: dir, Inspector: func(Snapshot) InspectionSpec {
+	logs := new(recordLogs)
+	options := TaskOptions{Kind: "watch", Label: label, defaultLabel: prompts.JobLabelWatch, command: command, Background: true, recordDir: dir, recordLogs: logs, Inspector: func(Snapshot) InspectionSpec {
 		return InspectionSpec{Fields: []InspectionField{{Name: "Record dir", Value: dir}, {Name: "Command", Value: command, Language: "sh"}}, Streams: defaultInspectionStreams(false)}
 	}}
 	options.Output = &output
-	return m.StartTask(owner, options, func(ctx context.Context, out, stderr io.Writer) (TaskResult, error) {
-		completion, err := watchrun.Observe(ctx, dir, identity, out, stderr)
+	return m.StartTask(owner, options, func(ctx context.Context, _, _ io.Writer) (TaskResult, error) {
+		completion, err := watchrun.Observe(ctx, dir, identity, logs.stdout.Source(), logs.stderr.Source())
 		result := TaskResult{}
 		if completion.ID != "" {
 			code := completion.ExitCode

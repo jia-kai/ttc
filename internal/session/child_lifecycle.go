@@ -209,7 +209,7 @@ func (r *Runtime) finishChild(child *codingChild, task childTask, err error) err
 	if err != nil {
 		finish.Error = err.Error()
 	}
-	id, commitErr := r.Store.FinishChildTurn(r.Current(), finish)
+	id, commitErr := r.Store.FinishChildTurn(r.Current(), &finish)
 	if commitErr == nil {
 		task.assignment.finish = id
 		task.assignment.completion = finish

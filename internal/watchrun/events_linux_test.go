@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +11,10 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"ttc/internal/capture"
+	"ttc/internal/prompts"
+	"ttc/internal/runlog"
 )
 
 func liveFixture(t *testing.T) (string, Identity) {
@@ -26,7 +29,7 @@ func liveFixture(t *testing.T) (string, Identity) {
 		t.Fatal(err)
 	}
 	id := Identity{Version: 1, ID: "live", PID: os.Getpid(), Start: start, Boot: strings.TrimSpace(string(boot)), Command: []string{"test"}}
-	for _, name := range []string{"stdout", "stderr"} {
+	for _, name := range []string{runlog.Stdout, runlog.Stderr} {
 		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -45,7 +48,7 @@ func requireInotify(t *testing.T, dir string, id Identity) {
 
 func publishCompletion(t *testing.T, dir string, id Identity) {
 	t.Helper()
-	if err := atomicJSON(dir, "completion.json", Completion{ID: id.ID, ExitCode: 7, FinishedAt: time.Now().Format(time.RFC3339Nano)}); err != nil {
+	if err := runlog.AtomicJSON(dir, runlog.CompletionFile, Completion{ID: id.ID, ExitCode: 7, FinishedAt: time.Now().Format(time.RFC3339Nano)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -62,49 +65,117 @@ func receive[T any](t *testing.T, ch <-chan T) T {
 	}
 }
 
+type observeResult struct {
+	completion Completion
+	err        error
+}
+
+// startWaitingObserver returns once the initial scan has reached the wait
+// boundary. Changes made after that point must be seen through the event or
+// backup path, even when they occur before the observer parks.
+func startWaitingObserver(t *testing.T, ctx context.Context, dir string, id Identity, backup time.Duration, events bool) <-chan observeResult {
+	t.Helper()
+	ready := make(chan struct{}, 1)
+	result := make(chan observeResult, 1)
+	go func() {
+		w := newEventWaiter(ctx, dir, id, id.Boot, backup, events)
+		defer w.close()
+		c, err := observe(ctx, dir, id, id.Boot, func(ctx context.Context) error {
+			select {
+			case ready <- struct{}{}:
+			default:
+			}
+			return w.wait(ctx)
+		}, new(runlog.Source), new(runlog.Source))
+		result <- observeResult{c, err}
+	}()
+	select {
+	case <-ready:
+	case v := <-result:
+		t.Fatalf("observer exited before reaching wait: %+v %v", v.completion, v.err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("observer did not reach wait")
+	}
+	return result
+}
+
+func TestObserveSharesLogIdentityWithSnapshots(t *testing.T) {
+	dir, id := liveFixture(t)
+	var stdout, stderr capture.FileLog
+	path := filepath.Join(dir, runlog.Stdout)
+	_, err := observe(context.Background(), dir, id, id.Boot, func(context.Context) error {
+		// The initial scan already pinned the stream, but capture has not read it.
+		if err := os.Rename(path, path+".original"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("replacement"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := stdout.Open(path)
+		if f != nil {
+			defer f.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), prompts.RunLogReplaced) {
+			t.Fatalf("snapshot accepted a replacement: %v", err)
+		}
+		publishCompletion(t, dir, id)
+		return nil
+	}, stdout.Source(), stderr.Source())
+	if err == nil || !strings.Contains(err.Error(), prompts.RunLogReplaced) {
+		t.Fatalf("observer accepted a replacement: %v", err)
+	}
+}
+
+func TestObserveRejectsShrinkageFromSnapshotEOF(t *testing.T) {
+	dir, id := liveFixture(t)
+	var stdout, stderr capture.FileLog
+	path := filepath.Join(dir, runlog.Stdout)
+	_, err := observe(context.Background(), dir, id, id.Boot, func(context.Context) error {
+		// A reader sees newly appended bytes between observer scans.
+		if err := os.WriteFile(path, []byte("append"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := stdout.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := os.Truncate(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		publishCompletion(t, dir, id)
+		return nil
+	}, stdout.Source(), stderr.Source())
+	if err == nil || !strings.Contains(err.Error(), prompts.RunLogTruncated) {
+		t.Fatalf("observer accepted shrinkage: %v", err)
+	}
+}
+
 func TestObserveLiveEventsMultipleWatchers(t *testing.T) {
 	dir, id := liveFixture(t)
 	requireInotify(t, dir, id)
-	if err := os.WriteFile(filepath.Join(dir, "stdout"), []byte("initial"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, runlog.Stdout), []byte("initial"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	const observers = 3
-	writes := make([]chan string, observers)
-	results := make([]chan error, observers)
+	var results [observers]<-chan observeResult
 	var cancelFirst context.CancelFunc
 	for i := range observers {
-		writes[i], results[i] = make(chan string, 8), make(chan error, 1)
 		observerCtx, observerCancel := context.WithCancel(ctx)
 		defer observerCancel()
 		if i == 0 {
 			// Keep one observer independently cancellable while its peers run.
 			cancelFirst = observerCancel
 		}
-		go func() {
-			c, err := Observe(observerCtx, dir, id, writerFunc(func(p []byte) (int, error) {
-				writes[i] <- string(p)
-				return len(p), nil
-			}), io.Discard)
-			if err == nil && c.ExitCode != 7 {
-				err = errors.New("wrong completion")
-			}
-			results[i] <- err
-		}()
-	}
-	for i := range observers {
-		if got := receive(t, writes[i]); got != "initial" {
-			t.Fatalf("initial output %q", got)
-		}
+		results[i] = startWaitingObserver(t, observerCtx, dir, id, observationBackup, true)
 	}
 	cancelFirst()
-	if err := receive(t, results[0]); !errors.Is(err, context.Canceled) {
+	if err := receive(t, results[0]).err; !errors.Is(err, context.Canceled) {
 		t.Fatalf("independent cancellation: %v", err)
 	}
-	// The writers report the initial scan, after watches have been installed.
-	// No sleep is needed: writes racing entry into wait must remain queued.
-	f, err := os.OpenFile(filepath.Join(dir, "stdout"), os.O_APPEND|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(filepath.Join(dir, runlog.Stdout), os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,16 +184,30 @@ func TestObserveLiveEventsMultipleWatchers(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.Close()
-	for i := 1; i < observers; i++ {
-		if got := receive(t, writes[i]); got != "live" {
-			t.Fatalf("live output %q", got)
-		}
-	}
 	publishCompletion(t, dir, id)
 	for i := 1; i < observers; i++ {
-		if err := receive(t, results[i]); err != nil {
-			t.Fatal(err)
+		if got := receive(t, results[i]); got.err != nil || got.completion.ExitCode != 7 {
+			t.Fatalf("observe completion: %+v %v", got.completion, got.err)
 		}
+	}
+}
+
+func TestObserveLogsAppearingAfterIdentity(t *testing.T) {
+	dir, id := liveFixture(t)
+	requireInotify(t, dir, id)
+	path := filepath.Join(dir, runlog.Stdout)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := startWaitingObserver(t, ctx, dir, id, observationBackup, true)
+	if err := os.WriteFile(path, []byte("appeared"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	publishCompletion(t, dir, id)
+	if got := receive(t, result); got.err != nil || got.completion.ExitCode != 7 {
+		t.Fatalf("observe completion: %+v %v", got.completion, got.err)
 	}
 }
 
@@ -135,26 +220,14 @@ func TestObserveLivePidfdDeath(t *testing.T) {
 		t.Skipf("pidfd unavailable: %v", err)
 	}
 	_ = unix.Close(fd)
-	if err := os.WriteFile(filepath.Join(dir, "stdout"), []byte("ready"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ready := make(chan struct{}, 1)
-	result := make(chan error, 1)
-	go func() {
-		_, err := Observe(ctx, dir, id, writerFunc(func(p []byte) (int, error) {
-			ready <- struct{}{}
-			return len(p), nil
-		}), io.Discard)
-		result <- err
-	}()
-	receive(t, ready)
+	result := startWaitingObserver(t, ctx, dir, id, observationBackup, true)
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()
-	if err := receive(t, result); err == nil || !strings.Contains(err.Error(), "unknown") {
+	if err := receive(t, result).err; err == nil || !strings.Contains(err.Error(), "unknown") {
 		t.Fatalf("live wrapper death: %v", err)
 	}
 }
@@ -187,7 +260,7 @@ func TestObserveCancellationWhileIdle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	_, err := Observe(ctx, dir, id, io.Discard, io.Discard)
+	_, err := observeFresh(ctx, dir, id)
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > time.Second {
 		t.Fatalf("idle cancellation: %v after %v", err, time.Since(started))
 	}
@@ -197,22 +270,10 @@ func TestObservePollingFallback(t *testing.T) {
 	dir, id := liveFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ready := make(chan struct{}, 1)
-	result := make(chan error, 1)
-	if err := os.WriteFile(filepath.Join(dir, "stdout"), []byte("ready"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		_, err := observe(ctx, dir, id, writerFunc(func(p []byte) (int, error) {
-			ready <- struct{}{}
-			return len(p), nil
-		}), io.Discard, 80*time.Millisecond, false)
-		result <- err
-	}()
-	receive(t, ready)
+	result := startWaitingObserver(t, ctx, dir, id, 80*time.Millisecond, false)
 	publishCompletion(t, dir, id)
-	if err := receive(t, result); err != nil {
-		t.Fatal(err)
+	if got := receive(t, result); got.err != nil || got.completion.ExitCode != 7 {
+		t.Fatalf("observe completion: %+v %v", got.completion, got.err)
 	}
 }
 

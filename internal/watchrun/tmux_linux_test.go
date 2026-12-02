@@ -3,13 +3,14 @@ package watchrun
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"ttc/internal/runlog"
 )
 
 // TestTmuxRecorderHelper supplies the production recorder entrypoint from the
@@ -90,10 +91,10 @@ func TestTmuxLaunchDurable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out, stderr strings.Builder
-	c, err := Observe(ctx, dir, id, &out, &stderr)
-	if err != nil || c.ExitCode != 7 || out.String() != "host-current\nunset\n"+root+"\n"+v.PaneID+"\n" || stderr.String() != "stderr\n" {
-		t.Fatalf("completion %+v %v %q %q", c, err, out.String(), stderr.String())
+	c, err := observeFresh(ctx, dir, id)
+	out, stderr := recordedLog(t, dir, runlog.Stdout), recordedLog(t, dir, runlog.Stderr)
+	if err != nil || c.ExitCode != 7 || out != "host-current\nunset\n"+root+"\n"+v.PaneID+"\n" || stderr != "stderr\n" {
+		t.Fatalf("completion %+v %v %q %q", c, err, out, stderr)
 	}
 	// Completion publication precedes recorder exit by a small scheduling gap.
 	for {
@@ -128,10 +129,9 @@ func TestTmuxLaunchCancellationAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out strings.Builder
-	c, err := Observe(observe, dir, id, &out, io.Discard)
-	if err != nil || c.ExitCode != 0 || out.String() != "survived" {
-		t.Fatalf("survival %+v %v %q", c, err, out.String())
+	c, err := observeFresh(observe, dir, id)
+	if out := recordedLog(t, dir, runlog.Stdout); err != nil || c.ExitCode != 0 || out != "survived" {
+		t.Fatalf("survival %+v %v %q", c, err, out)
 	}
 	if !v.Started {
 		t.Fatal("not launched")

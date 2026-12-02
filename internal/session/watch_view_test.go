@@ -36,14 +36,14 @@ func TestWatchInspectorExpandsCapturedTails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := captureJobID("watch", result); got != id {
+	if got := captureJobID("tmux_run_reattach", result); got != id {
 		t.Fatalf("watch inspector did not identify capture: %q", got)
 	}
 	if got := captureJobID("job_read", result); got != "" {
 		t.Fatalf("page inspector incorrectly expanded capture: %q", got)
 	}
-	base := render.InspectedTool("watch", []byte(`{"record_dir":"external-record"}`), result).Detail
-	detail := r.JobDetail(captureJobID("watch", result), base)
+	base := render.InspectedTool("tmux_run_reattach", []byte(`{"record_dir":"external-record"}`), result).Detail
+	detail := r.JobDetail(captureJobID("tmux_run_reattach", result), base)
 	for _, inspected := range []string{detail, r.JobDetail(id, "")} {
 		for _, want := range []string{"**Record dir:**", dir, "**Command:**", "printf stdout-prefix", "**Running time:**", "0h0m"} {
 			if !strings.Contains(inspected, want) {

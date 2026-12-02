@@ -43,13 +43,13 @@ func batchIntents(t *testing.T, r *Runtime, actor string, calls []llm.ToolCall) 
 }
 
 func TestTmuxWatchRunIsOrderedControlWithInspectableJob(t *testing.T) {
-	if readOnlyTool("tmux_watch_run") || fileMutation("tmux_watch_run") {
+	if readOnlyTool("tmux_run") || fileMutation("tmux_run") {
 		t.Fatal("durable launch must be ordered control work")
 	}
-	if id := captureJobID("tmux_watch_run", json.RawMessage(`{"job_id":"job_observer","status":"watching"}`)); id != "job_observer" {
+	if id := captureJobID("tmux_run", json.RawMessage(`{"job_id":"job_observer","status":"watching"}`)); id != "job_observer" {
 		t.Fatal("durable launch lost watcher inspection", id)
 	}
-	if id := captureJobID("tmux_watch_run", json.RawMessage(`{"status":"launched_unobserved"}`)); id != "" {
+	if id := captureJobID("tmux_run", json.RawMessage(`{"status":"launched_unobserved"}`)); id != "" {
 		t.Fatal("unobserved launch invented a watcher", id)
 	}
 }

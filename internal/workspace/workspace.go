@@ -26,6 +26,9 @@ import (
 // Transform callers must check expansion before allocating their result.
 const MaxFileBytes = 8 << 20
 
+// ErrFileTooLarge reports a file that exceeds a bounded workspace read.
+var ErrFileTooLarge = errors.New(prompts.WorkspaceMutationTooLarge)
+
 // State represents absence or immutable bytes and permission bits.
 type State struct {
 	Exists bool   `json:"exists"`
@@ -136,6 +139,10 @@ func safePath(path string) error {
 }
 func hash(data []byte) string { h := sha256.Sum256(data); return hex.EncodeToString(h[:]) }
 func readFile(path string) ([]byte, error) {
+	return readFileUpTo(path, MaxFileBytes)
+}
+
+func readFileUpTo(path string, maxBytes int) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
@@ -148,15 +155,15 @@ func readFile(path string) ([]byte, error) {
 	if !st.Mode().IsRegular() {
 		return nil, fmt.Errorf(prompts.WorkspaceNotRegularFile, path)
 	}
-	if st.Size() > MaxFileBytes {
-		return nil, errors.New(prompts.WorkspaceMutationTooLarge)
+	if st.Size() > int64(maxBytes) {
+		return nil, ErrFileTooLarge
 	}
-	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > MaxFileBytes {
-		return nil, errors.New(prompts.WorkspaceMutationTooLarge)
+	if len(data) > maxBytes {
+		return nil, ErrFileTooLarge
 	}
 	return data, nil
 }
@@ -222,10 +229,16 @@ func missingDirs(path string) []string {
 	return out
 }
 func snapshotData(s State) ([]byte, error) {
+	return ReadSnapshot(s, MaxFileBytes)
+}
+
+// ReadSnapshot returns size-bounded, hash-verified saved bytes, never live
+// workspace contents. An absent state has no bytes to read.
+func ReadSnapshot(s State, maxBytes int) ([]byte, error) {
 	if !s.Exists {
 		return nil, nil
 	}
-	data, err := readFile(s.Blob)
+	data, err := readFileUpTo(s.Blob, min(maxBytes, MaxFileBytes))
 	if err != nil {
 		return nil, err
 	}

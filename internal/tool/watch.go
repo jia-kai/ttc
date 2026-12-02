@@ -53,13 +53,13 @@ func normalizeWatchLabel(label *string) []InputWarning {
 	return AdjustedInput("label", original, value)
 }
 
-// AddTmuxWatchRun registers durable detached launches with runtime-local observation.
-func AddTmuxWatchRun(r *Registry, m *jobs.Manager, w *workspace.Manager) {
-	addTmuxWatchRun(r, m, w, watchrun.TmuxLauncher{})
+// AddTmuxRun registers durable detached launches with runtime-local observation.
+func AddTmuxRun(r *Registry, m *jobs.Manager, w *workspace.Manager) {
+	addTmuxRun(r, m, w, watchrun.TmuxLauncher{})
 }
 
-func addTmuxWatchRun(r *Registry, m *jobs.Manager, w *workspace.Manager, launcher watchrun.TmuxLauncher) {
-	Register(r, "tmux_watch_run", prompts.ToolDescription("tmux_watch_run"), map[string]any{"command": Property("string"), "label": Property("string"), "record_dir": Property("string"), "workdir": Property("string"), "strip_ansi": Property("boolean")}, []string{"command", "record_dir"}, func(a tmuxWatchArgs) error {
+func addTmuxRun(r *Registry, m *jobs.Manager, w *workspace.Manager, launcher watchrun.TmuxLauncher) {
+	Register(r, "tmux_run", prompts.ToolDescription("tmux_run"), map[string]any{"command": Property("string"), "label": Property("string"), "record_dir": Property("string"), "workdir": Property("string"), "strip_ansi": Property("boolean")}, []string{"command", "record_dir"}, func(a tmuxWatchArgs) error {
 		if err := Required("command", a.Command); err != nil {
 			return err
 		}
@@ -116,10 +116,10 @@ func addTmuxWatchRun(r *Registry, m *jobs.Manager, w *workspace.Manager, launche
 	}, func(a *tmuxWatchArgs) []InputWarning { return normalizeWatchLabel(&a.Label) })
 }
 
-// AddWatch registers observation of externally owned watch-run records. The
+// AddTmuxRunReattach registers observation of externally owned watch-run records. The
 // resulting job supports job_read/list/stop; stopping it never kills workload.
-func AddWatch(r *Registry, m *jobs.Manager, w *workspace.Manager) {
-	Register(r, "watch", prompts.ToolDescription("watch"), map[string]any{"record_dir": Property("string"), "label": Property("string"), "strip_ansi": Property("boolean")}, []string{"record_dir"}, func(a watchArgs) error { return Required("record_dir", a.RecordDir) }, func(ctx context.Context, x Execution, a watchArgs) (any, error) {
+func AddTmuxRunReattach(r *Registry, m *jobs.Manager, w *workspace.Manager) {
+	Register(r, "tmux_run_reattach", prompts.ToolDescription("tmux_run_reattach"), map[string]any{"record_dir": Property("string"), "label": Property("string"), "strip_ansi": Property("boolean")}, []string{"record_dir"}, func(a watchArgs) error { return Required("record_dir", a.RecordDir) }, func(ctx context.Context, x Execution, a watchArgs) (any, error) {
 		id, err := m.StartWatch(x.Actor, w.Path(a.RecordDir), a.Label, capture.OutputOptions{StripANSI: a.StripANSI})
 		if err != nil {
 			return nil, jobToolError(err)

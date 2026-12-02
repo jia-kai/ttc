@@ -42,8 +42,9 @@ type Snapshot struct {
 	Kind                  string             `json:"kind"`
 	Owner                 string             `json:"owner_actor_id"`
 	Label                 string             `json:"label"`
-	RecordDir             string             `json:"record_dir,omitempty"`  // Watch-run records observed by a watch job.
-	Grep                  *GrepOrigin        `json:"grep_origin,omitempty"` // Immutable filter and source snapshot bounds.
+	RecordDir             string             `json:"record_dir,omitempty"`   // Raw logs owned by the shell recorder or external run.
+	RecordError           string             `json:"record_error,omitempty"` // Recording or observation failure, independent of exit status.
+	Grep                  *GrepOrigin        `json:"grep_origin,omitempty"`  // Immutable filter and source snapshot bounds.
 	Status                string             `json:"status"`
 	Stdout                string             `json:"stdout"`
 	Stderr                string             `json:"stderr"`
@@ -67,6 +68,8 @@ type job struct {
 	promoted                chan struct{} // Closed once when foreground shell ownership moves to background.
 	foregroundResultPending bool          // Reserved at launch; the original foreground call owns the first handoff.
 	stdout, stderr          *capture.Buffer
+	recordLogs              *recordLogs
+	recordPreview           recordedPreview
 	cancelReason            string // Protected by Manager.mu; first cancellation wins.
 	client                  *lsp.Client
 	output                  *capture.OutputOptions // Nil retains compact previews for non-shell tasks.
@@ -149,7 +152,13 @@ func (m *Manager) canReadLocked(actor string, j *job) bool {
 // Foreground launches reserve their original result for WaitForeground before
 // the process becomes visible to concurrent promotion or completion.
 func (m *Manager) Start(owner, command, workdir string, timeout time.Duration, strict, background bool, output capture.OutputOptions, label string) (string, error) {
-	return m.start(owner, command, workdir, timeout, strict, background, false, output, label)
+	return m.start(owner, command, workdir, "", timeout, strict, background, false, output, label)
+}
+
+// StartRecorded launches an ordinary shell and preserves its raw streams and
+// completion metadata in a new directory. The command remains runtime-owned.
+func (m *Manager) StartRecorded(owner, command, workdir, recordDir string, timeout time.Duration, strict, background bool, output capture.OutputOptions, label string) (string, error) {
+	return m.start(owner, command, workdir, recordDir, timeout, strict, background, false, output, label)
 }
 
 // StartLSP launches a background stdio server. Protocol stdout is owned by the
@@ -157,10 +166,10 @@ func (m *Manager) Start(owner, command, workdir string, timeout time.Duration, s
 // output selects bounded stderr diagnostics; protocol stdout is never presented.
 // label follows Start's rules, with "Language server" as fallback.
 func (m *Manager) StartLSP(owner, command, workdir string, timeout time.Duration, strict bool, output capture.OutputOptions, label string) (string, error) {
-	return m.start(owner, command, workdir, timeout, strict, true, true, output, label)
+	return m.start(owner, command, workdir, "", timeout, strict, true, true, output, label)
 }
 
-func (m *Manager) start(owner, command, workdir string, timeout time.Duration, strict, background, protocol bool, options capture.OutputOptions, label string) (string, error) {
+func (m *Manager) start(owner, command, workdir, recordDir string, timeout time.Duration, strict, background, protocol bool, options capture.OutputOptions, label string) (string, error) {
 	options, err := options.Normalize()
 	if err != nil {
 		return "", err
@@ -208,7 +217,7 @@ func (m *Manager) start(owner, command, workdir string, timeout time.Duration, s
 	}
 	cmd.WaitDelay = time.Second
 	startedAt := time.Now().UTC()
-	j := &job{startedAt: startedAt, view: Snapshot{command: command, ID: history.NewID("job"), Kind: "shell", Owner: owner, Label: label, Status: "running", StartedAt: startedAt.Format(time.RFC3339Nano), Background: background}, cmd: cmd, cancel: cancel, done: make(chan struct{}), promoted: make(chan struct{}), stdout: m.pool.NewBuffer(capture.CallLimit / 2), stderr: m.pool.NewBuffer(capture.CallLimit / 2)}
+	j := &job{startedAt: startedAt, view: Snapshot{command: command, ID: history.NewID("job"), Kind: "shell", Owner: owner, Label: label, Status: "running", StartedAt: startedAt.Format(time.RFC3339Nano), Background: background, RecordDir: recordDir}, cmd: cmd, cancel: cancel, done: make(chan struct{}), promoted: make(chan struct{}), stdout: m.pool.NewBuffer(capture.CallLimit / 2), stderr: m.pool.NewBuffer(capture.CallLimit / 2)}
 	j.view.referenceLabel = referenceLabel
 	if timeout > 0 {
 		seconds := timeout.Seconds()
@@ -226,6 +235,23 @@ func (m *Manager) start(owner, command, workdir string, timeout time.Duration, s
 	cmd.Stdout = j.stdout
 	j.output = &options
 	cmd.Stderr = j.stderr
+	var record *shellRecord
+	fail := func(err error) (string, error) {
+		cancel()
+		close(j.published)
+		m.scopeLocked(owner).Release(j.published)
+		m.mu.Unlock()
+		if record != nil {
+			return "", errors.Join(fmt.Errorf(prompts.RunLogLaunchFailure, record.dir, err), record.launchFailed(j.view, err))
+		}
+		return "", err
+	}
+	if recordDir != "" {
+		record, err = prepareShellRecord(cmd, j)
+		if err != nil {
+			return fail(err)
+		}
+	}
 	var input io.WriteCloser
 	var output, writer *os.File
 	if protocol {
@@ -238,11 +264,7 @@ func (m *Manager) start(owner, command, workdir string, timeout time.Duration, s
 			if input != nil {
 				_ = input.Close()
 			}
-			cancel()
-			close(j.published)
-			m.scopeLocked(owner).Release(j.published)
-			m.mu.Unlock()
-			return "", fmt.Errorf(prompts.JobLSPPipeFailure, err)
+			return fail(fmt.Errorf(prompts.JobLSPPipeFailure, err))
 		}
 		cmd.Stdout = writer
 		j.view.Kind = "lsp"
@@ -253,11 +275,10 @@ func (m *Manager) start(owner, command, workdir string, timeout time.Duration, s
 			_ = output.Close()
 			_ = writer.Close()
 		}
-		cancel()
-		close(j.published)
-		m.scopeLocked(owner).Release(j.published)
-		m.mu.Unlock()
-		return "", e
+		return fail(e)
+	}
+	if record != nil {
+		record.start()
 	}
 	if protocol {
 		_ = writer.Close() // Only the child retains the stdout writer.
@@ -273,35 +294,58 @@ func (m *Manager) start(owner, command, workdir string, timeout time.Duration, s
 	go func() {
 		defer m.wg.Done()
 		defer func() { close(j.published); m.ReleaseOwned(owner, j.published) }()
-		e := cmd.Wait() // Kill lingering descendants even if the group leader exits first.
+		e := cmd.Wait()
+		var drainErr error
+		if record != nil {
+			drainErr = record.pipes.Drain(cmd.WaitDelay)
+		}
+		// Kill lingering descendants even if the group leader exits first.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		recordErr := drainErr
 		if j.client != nil {
 			j.client.Close()
 		}
 		m.mu.Lock()
-		j.view.Status = "completed"
+		final := j.view
+		final.Status = "completed"
 		if ctx.Err() != nil {
-			j.view.Status = "cancelled"
-			j.view.CancellationReason = cancellationReason(ctx, j)
+			final.Status = "cancelled"
+			final.CancellationReason = cancellationReason(ctx, j)
 		} else if e != nil {
 			var exit *exec.ExitError
 			if !errors.As(e, &exit) {
-				j.view.Status = "failed"
-				fmt.Fprintf(j.stderr, prompts.JobSupervisionFailure, e)
-				if errors.Is(e, exec.ErrWaitDelay) {
-					io.WriteString(j.stderr, prompts.ToolNote("shell", "descendant_pipes"))
+				final.Status = "failed"
+				if record != nil {
+					recordErr = errors.Join(recordErr, e)
+				} else {
+					fmt.Fprintf(j.stderr, prompts.JobSupervisionFailure, e)
+					if errors.Is(e, exec.ErrWaitDelay) {
+						io.WriteString(j.stderr, prompts.ToolNote("shell", "descendant_pipes"))
+					}
 				}
 			}
 		}
 		if cmd.ProcessState != nil {
 			code := cmd.ProcessState.ExitCode()
 			if code >= 0 {
-				j.view.ExitCode = &code
+				final.ExitCode = &code
 			} else if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok {
-				j.view.Signal = ws.Signal().String()
+				final.Signal = ws.Signal().String()
 			}
 		}
-		j.view.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		final.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		if record != nil {
+			// Don't publish a terminal status before the completion record. Avoid
+			// disk I/O under the manager lock; foreground promotion may still race.
+			m.mu.Unlock()
+			recordErr = errors.Join(recordErr, record.recorder.Finish())
+			final.RecordError = record.publish(final, recordErr)
+			selection := j.selectRecordOutput(m.ctx, record.dir, *j.output)
+			m.mu.Lock()
+			j.recordPreview = selection
+			final.Background, final.Promoted, final.ForegroundWaitSeconds = j.view.Background, j.view.Promoted, j.view.ForegroundWaitSeconds
+		}
+		j.view = final
 		view := preview(j)
 		notify := j.view.Background
 		m.mu.Unlock()
@@ -416,6 +460,9 @@ func (m *Manager) wait(ctx context.Context, owner, id string, budget *time.Durat
 			view := compactPreview(j)
 			m.mu.Unlock()
 			if view.Status == "running" {
+				if view.RecordDir != "" {
+					view = j.selectRecordOutput(ctx, view.RecordDir, j.recordTailOptions(1024)).apply(view)
+				}
 				update(view)
 			}
 		}
@@ -514,57 +561,10 @@ type ReadOptions struct {
 	StripANSI           *bool // Nil uses cleaned output; false selects raw capture.
 }
 
-// Read pages one named stream. EOF-relative cursors use eof:-N:bytes or eof:-N:lines.
-func (m *Manager) Read(ctx context.Context, owner, id string, options ReadOptions) (map[string]any, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if options.Grep != "" {
-		return m.grep(ctx, owner, id, options)
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	j, ok := m.jobs[id]
-	if !ok || !m.canReadLocked(owner, j) {
-		return nil, ErrNotFound
-	}
-	stream := options.Stream
-	if stream == "" {
-		stream = "stdout"
-		if j.client != nil {
-			stream = "stderr"
-		}
-	}
-	if j.client != nil && stream != "stderr" {
-		return nil, &lsp.Error{Code: "invalid_input", Message: prompts.JobLSPProtocolStdout}
-	}
-	buffer := j.stdout
-	if stream == "stderr" {
-		buffer = j.stderr
-	} else if stream != "stdout" {
-		return nil, errors.New(prompts.JobInvalidStream)
-	}
-	page, err := buffer.ReadView(options.Cursor, options.Limit, capture.StripEnabled(options.StripANSI))
-	if err != nil {
-		return nil, err
-	}
-	var next any
-	if page.NextCursor != fmt.Sprint(page.End) || j.view.Status == "running" {
-		next = page.NextCursor
-	}
-	out := map[string]any{"job_id": id, "kind": j.view.Kind, "status": j.view.Status, "stream": stream, "output": page.Output, "next_cursor": next, "truncated": page.Truncated, "start_byte": page.Start}
-	if j.view.Grep != nil {
-		origin := *j.view.Grep
-		out["grep_origin"] = origin
-		out["truncated"] = page.Truncated || origin.Truncated
-	}
-	if j.view.ExitCode != nil {
-		out["exit_code"] = *j.view.ExitCode
-	}
-	return out, nil
-}
-
 func preview(j *job) Snapshot {
+	if j.view.RecordDir != "" {
+		return j.recordPreview.apply(cloneSnapshot(j.view))
+	}
 	if j.output == nil {
 		return compactPreview(j)
 	}
@@ -579,6 +579,9 @@ func preview(j *job) Snapshot {
 
 func compactPreview(j *job) Snapshot {
 	v := cloneSnapshot(j.view)
+	if v.RecordDir != "" {
+		return v // The caller can acquire a file preview outside the manager lock.
+	}
 	strip := j.output == nil || capture.StripEnabled(j.output.StripANSI)
 	tail := func(buffer *capture.Buffer, lines, limit int, selection **capture.Selection) string {
 		text, err := buffer.TailView(lines, limit, strip)
@@ -645,7 +648,7 @@ func (m *Manager) StartTask(owner string, options TaskOptions, run func(context.
 		}
 		output = &normalized
 	}
-	j := &job{ctx: ctx, startedAt: startedAt, view: metadata, inspector: inspector, output: output, cancel: cancel, done: make(chan struct{}), stdout: m.pool.NewBuffer(capture.CallLimit / 2), stderr: m.pool.NewBuffer(capture.CallLimit / 2)}
+	j := &job{ctx: ctx, startedAt: startedAt, view: metadata, inspector: inspector, output: output, recordLogs: options.recordLogs, cancel: cancel, done: make(chan struct{}), stdout: m.pool.NewBuffer(capture.CallLimit / 2), stderr: m.pool.NewBuffer(capture.CallLimit / 2)}
 	j.published = make(chan struct{})
 	// An assignment supervisor closes its resource scope from its deferred
 	// completion path, so it must live outside that scope.
@@ -665,7 +668,14 @@ func (m *Manager) StartTask(owner string, options TaskOptions, run func(context.
 		defer m.wg.Done()
 		defer func() { close(j.published); m.ReleaseOwned(owner, j.published) }()
 		result, err := run(ctx, j.stdout, j.stderr)
+		var selection recordedPreview
+		if options.recordDir != "" {
+			// Read only the bounded terminal preview, outside the manager lock.
+			// The raw files remain authoritative for paging and searching.
+			selection = j.selectRecordOutput(m.ctx, options.recordDir, j.recordTailOptions(capture.DefaultOutputBytes))
+		}
 		m.mu.Lock()
+		j.recordPreview = selection
 		if result.ExitCode != nil {
 			code := *result.ExitCode
 			j.view.ExitCode = &code
@@ -677,7 +687,11 @@ func (m *Manager) StartTask(owner string, options TaskOptions, run func(context.
 			j.view.CancellationReason = cancellationReason(ctx, j)
 		} else if err != nil {
 			j.view.Status = "failed"
-			fmt.Fprintln(j.stderr, err)
+			if options.recordDir != "" {
+				j.view.RecordError = err.Error()
+			} else {
+				fmt.Fprintln(j.stderr, err)
+			}
 		}
 		j.view.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		view := preview(j)

@@ -82,7 +82,7 @@ func TestForceCompactCommandPreservesStructuredRequestAndPendingChildAnswer(t *t
 			return err
 		}
 		completion := history.ChildFinish{ChildID: actor, TurnID: turn, JobID: "job_force_finished", Outcome: "completed", ContextState: "closed", ResultEntry: result, Answer: "Measurements verified."}
-		finish, err = r.Store.FinishChildTurn(source, completion)
+		finish, err = r.Store.FinishChildTurn(source, &completion)
 		if err != nil {
 			return err
 		}

@@ -1,5 +1,5 @@
 RuntimeEventHistoryDetails: >-
-  Full event details remain in committed history. Use conversation_export and
-  inspect event_seq to recover omitted content.
+  To recover omitted event details, use conversation_export and search for
+  event_seq.
 SessionNotificationMetadataLimit:
   "notification metadata exceeds the %d-byte delivery limit"

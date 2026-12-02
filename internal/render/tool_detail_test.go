@@ -88,7 +88,7 @@ func TestToolParametersReadablePreciseAndSafe(t *testing.T) {
 
 func TestJobPreviewLeavesIdentityToInspection(t *testing.T) {
 	result := []byte(`{"job_id":"watch-job","kind":"watch","label":"python train.py","record_dir":"/runs/train"}`)
-	for _, tool := range []string{"watch", "job"} {
+	for _, tool := range []string{"tmux_run_reattach", "job"} {
 		md := InspectedTool(tool, []byte(`{"record_dir":"/runs/train"}`), result)
 		for _, want := range []string{"**Job id:**", "watch-job", "**Record dir:**", "/runs/train"} {
 			if !strings.Contains(md.Detail, want) {
@@ -107,7 +107,7 @@ func TestJobPreviewLeavesIdentityToInspection(t *testing.T) {
 
 func TestStandaloneJobRenderingRetainsIdentity(t *testing.T) {
 	result := []byte(`{"job_id":"watch-job","kind":"watch","label":"python train.py","record_dir":"/resolved/train"}`)
-	for _, name := range []string{"watch", "job_read", "job_stop"} {
+	for _, name := range []string{"tmux_run_reattach", "job_read", "job_stop"} {
 		detail := Tool(name, nil, result).Detail
 		for _, want := range []string{"**Label:**", "python train.py", "**Record dir:**", "/resolved/train"} {
 			if !strings.Contains(detail, want) {

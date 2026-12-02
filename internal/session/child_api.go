@@ -21,6 +21,7 @@ type childCompletionFields struct {
 	ChildState            string  `json:"child_state,omitempty"` // Unknown migrated state is omitted, not inferred.
 	Persistent            bool    `json:"persistent"`
 	ResultEntry           *int64  `json:"result_entry_id,omitempty"`
+	TrackedFileCount      *int    `json:"tracked_file_count,omitempty"`
 	Answer                *string `json:"answer,omitempty"` // Nil on launch; non-nil preserves an observed empty answer.
 	Truncated             bool    `json:"answer_truncated,omitempty"`
 	Error                 string  `json:"error,omitempty"`
@@ -64,7 +65,7 @@ func childCompletionAPI(record history.ChildFinish) childCompletionFields {
 	return childCompletionFields{
 		ChildID: record.ChildID, TurnID: record.TurnID, JobID: record.JobID,
 		AssignmentStatus: record.Outcome, ChildState: state, Persistent: record.Persistent,
-		ResultEntry: &record.ResultEntry, Answer: &record.Answer, Truncated: record.Truncated,
+		ResultEntry: &record.ResultEntry, TrackedFileCount: record.TrackedFileCount, Answer: &record.Answer, Truncated: record.Truncated,
 		Error: record.Error, Warning: record.Warning,
 		TranscriptPath: record.TranscriptPath, TranscriptJSONLPath: record.TranscriptJSONLPath,
 		TranscriptExportError: record.TranscriptExportError,

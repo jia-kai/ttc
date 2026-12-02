@@ -1,4 +1,4 @@
-// Package capture owns bounded output rings shared by one active runtime.
+// Package capture provides shared stream rings, file snapshots, and bounded output views.
 package capture
 
 import (
@@ -71,14 +71,18 @@ func (b *Buffer) at(i int) byte {
 // boundary adjusts only positions inside valid runes. Invalid source bytes are
 // retained verbatim so absolute offsets remain meaningful for binary output.
 func (b *Buffer) boundary(pos int, forward bool) int {
-	if pos == 0 || pos == b.size {
+	return byteBoundary(b.at, b.size, pos, forward)
+}
+
+func byteBoundary(at func(int) byte, length, pos int, forward bool) int {
+	if pos == 0 || pos == length {
 		return pos
 	}
-	for start := max(0, pos-3); start < pos; start++ {
+	for start := max(0, pos-(utf8.UTFMax-1)); start < pos; start++ {
 		var encoded [utf8.UTFMax]byte
-		n := min(len(encoded), b.size-start)
+		n := min(len(encoded), length-start)
 		for i := range n {
-			encoded[i] = b.at(start + i)
+			encoded[i] = at(start + i)
 		}
 		_, size := utf8.DecodeRune(encoded[:n])
 		if size > 1 && start+size > pos {
@@ -276,50 +280,39 @@ func (b *Buffer) read(cursor string, limit int) (Page, error) {
 	if cursor == "eof:0:bytes" || cursor == "eof:0:lines" {
 		return Page{NextCursor: fmt.Sprint(b.total), Start: b.total, End: b.total, Line: b.totalLines + 1, Truncated: b.truncated}, nil
 	}
+	c, err := parseCursor(cursor)
+	if err != nil {
+		return Page{}, err
+	}
 	base := b.total - int64(b.size)
 	pos := base
 	lost := b.truncated
-	if strings.HasPrefix(cursor, "eof:") {
-		parts := strings.Split(cursor, ":")
-		if len(parts) != 3 {
-			return Page{}, errors.New(prompts.CaptureEOFCursorFormat)
+	switch c.unit {
+	case cursorAbsolute:
+		if cursor != "" {
+			pos = c.offset
 		}
-		n, err := strconv.ParseInt(parts[1], 10, 64)
-		if err != nil || n > 0 || n == (-1<<63) {
-			return Page{}, errors.New(prompts.CaptureEOFOffset)
+	case cursorTailBytes:
+		pos = max(0, b.total-c.offset)
+	case cursorTailLines:
+		if c.offset == 0 {
+			pos = b.total
+			break
 		}
-		switch parts[2] {
-		case "bytes":
-			pos = max(0, b.total+n)
-		case "lines":
-			if n == 0 {
-				pos = b.total
-			} else {
-				end := b.size
-				if end > 0 && b.at(end-1) == '\n' {
-					end--
+		end := b.size
+		if end > 0 && b.at(end-1) == '\n' {
+			end--
+		}
+		left := c.offset
+		for i := end - 1; i >= 0; i-- {
+			if b.at(i) == '\n' {
+				left--
+				if left == 0 {
+					pos += int64(i + 1)
+					break
 				}
-				left, start := -n, 0
-				for i := end - 1; i >= 0; i-- {
-					if b.at(i) == '\n' {
-						left--
-						if left == 0 {
-							start = i + 1
-							break
-						}
-					}
-				}
-				pos = base + int64(start)
 			}
-		default:
-			return Page{}, errors.New(prompts.CaptureEOFUnit)
 		}
-	} else if cursor != "" {
-		n, err := strconv.ParseInt(cursor, 10, 64)
-		if err != nil || n < 0 {
-			return Page{}, errors.New(prompts.CaptureAbsoluteCursor)
-		}
-		pos = n
 	}
 	if pos < base {
 		pos = base
@@ -340,6 +333,48 @@ func (b *Buffer) read(cursor string, limit int) (Page, error) {
 	}
 	line := b.lineAt(start)
 	return Page{Output: string(data), NextCursor: fmt.Sprint(base + int64(end)), Start: base + int64(start), End: b.total, Line: line, Truncated: lost}, nil
+}
+
+type cursorUnit uint8
+
+const (
+	cursorAbsolute cursorUnit = iota
+	cursorTailBytes
+	cursorTailLines
+)
+
+type readCursor struct {
+	unit   cursorUnit
+	offset int64 // Nonnegative absolute position or distance back from EOF.
+}
+
+func parseCursor(cursor string) (readCursor, error) {
+	if cursor == "" {
+		return readCursor{}, nil
+	}
+	if !strings.HasPrefix(cursor, "eof:") {
+		n, err := strconv.ParseInt(cursor, 10, 64)
+		if err != nil || n < 0 {
+			return readCursor{}, errors.New(prompts.CaptureAbsoluteCursor)
+		}
+		return readCursor{offset: n}, nil
+	}
+	parts := strings.Split(cursor, ":")
+	if len(parts) != 3 {
+		return readCursor{}, errors.New(prompts.CaptureEOFCursorFormat)
+	}
+	n, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || n > 0 || n == (-1<<63) {
+		return readCursor{}, errors.New(prompts.CaptureEOFOffset)
+	}
+	switch parts[2] {
+	case "bytes":
+		return readCursor{unit: cursorTailBytes, offset: -n}, nil
+	case "lines":
+		return readCursor{unit: cursorTailLines, offset: -n}, nil
+	default:
+		return readCursor{}, errors.New(prompts.CaptureEOFUnit)
+	}
 }
 
 // Release removes an unpublished buffer and its allocation from the pool.

@@ -60,7 +60,5 @@ raw RPC through shell or read protocol stdout. Queries default to a 30-second
 timeout; increase `timeout_seconds` up to 120 for a cold index. On a stopped or
 failed initialization, inspect diagnostics, then reuse another queryable server
 or restart with available lifecycle tools; otherwise report the missing server.
-Compaction preserves these live handles; session switching or exit closes them.
-A disposable subagent also stops its owned server on completion. Queries are
-read-only; use file-mutation tools when available for changes, otherwise report
-proposed changes.
+Queries are read-only; use file-mutation tools when available for changes,
+otherwise report proposed changes.

@@ -50,7 +50,7 @@ func TestHistoryChildCompletionMessages(t *testing.T) {
 		})
 	}
 	s, v, _, _ := historyFixture(t)
-	_, err := s.FinishChildTurn(v.ID, valid)
+	_, err := s.FinishChildTurn(v.ID, &valid)
 	requireHistoryMessage(t, err, "child turn child-turn is missing or already terminal")
 }
 

@@ -129,6 +129,8 @@ ToolSearchResponseTooLarge:
 ToolSearchStreamNoResult: "search stream contains no matching result"
 ToolShellProtocol:
   "protocol must be lsp for a language server; omit it for an ordinary command"
+ToolShellRecordProtocol:
+  record_dir is only available for ordinary shell commands.
 ToolSkillUnavailable:
   "%s; use an exact catalog name from runtime context; if its source is
   unreadable, report that limitation"
@@ -187,20 +189,20 @@ WatchInvalidProcessStat: invalid recorder process stat.
 WatchShortProcessStat: short recorder process stat.
 WatchInvalidIdentity: invalid recorder identity.
 WatchReadLog: "read %s external-run log: %w"
-WatchLogTruncated: external-run log was truncated.
-WatchLogReplaced: external-run log file was replaced during observation.
+RunLogTruncated: recorded output file was truncated.
+RunLogReplaced: recorded output file was replaced.
 WatchInvalidCompletion: invalid external-run completion.
 WatchOutcomeUnknown: recorder is gone; command outcome is unknown.
-WatchDrainIncomplete:
-  recorder output drain exceeded 5 seconds after command exit; captured output
-  is incomplete.
-WatchNonregularFile:
-  external-run records and logs must be regular files, not special files.
-WatchMetadataTooLarge: external-run metadata exceeds the 64 KiB limit.
+RunLogDrainIncomplete:
+  "output drain exceeded %s after command exit; recorded output is incomplete"
+RunLogChanged: "recorded output changed outside the recorder: %s"
+RunLogLaunchFailure: "could not launch shell with record directory %s: %w"
+RunLogNonregularFile: recorded output and metadata must be regular files.
+RunLogMetadataTooLarge: run metadata exceeds the 64 KiB limit.
 TmuxWatchReadinessTimeout:
   recorder did not become ready within 5 seconds; the workload may still be
   running. Inspect the returned session and record_dir before retrying; use
-  watch when records become available.
+  tmux_run_reattach when records become available.
 
 # Compact job-label fallbacks; exact commands are available through inspection.
 JobLabelShell: Shell command

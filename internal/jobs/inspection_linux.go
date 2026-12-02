@@ -63,8 +63,9 @@ type TaskOptions struct {
 	Output      *capture.OutputOptions // Optional model-facing source selection; nil retains compact task previews.
 	// StartWatch retains record_dir in Snapshot for the tool JSON contract.
 	recordDir    string
-	command      string // Exact command retained by watch tasks for explicit detail lists.
-	defaultLabel string // Automatic display label for watches; not an explicit stop identity.
+	recordLogs   *recordLogs // Shared by a file-backed task and its readers.
+	command      string      // Exact command retained by watch tasks for explicit detail lists.
+	defaultLabel string      // Automatic display label for watches; not an explicit stop identity.
 }
 
 const inspectionMaxBytes = 65536
@@ -82,7 +83,11 @@ func taskInspector(view Snapshot) InspectionSpec {
 }
 
 func commandInspector(view Snapshot) InspectionSpec {
-	return InspectionSpec{Fields: []InspectionField{{Name: "Command", Value: view.command, Language: "sh"}}, Streams: defaultInspectionStreams(view.Kind == "lsp")}
+	fields := []InspectionField{{Name: "Command", Value: view.command, Language: "sh"}}
+	if view.RecordDir != "" {
+		fields = append(fields, InspectionField{Name: "Record dir", Value: view.RecordDir})
+	}
+	return InspectionSpec{Fields: fields, Streams: defaultInspectionStreams(view.Kind == "lsp")}
 }
 
 // Inspect enforces live-handle ownership and checks cancellation before invoking
@@ -129,11 +134,28 @@ func (m *Manager) Inspect(ctx context.Context, owner, id string) (Inspection, er
 		inspection.Output[i] = output
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	// Close may have discarded the handle while the callback ran.
 	if m.jobs[id] != j || !allowed(owner, j.view.Owner) {
+		m.mu.Unlock()
 		return Inspection{}, ErrNotFound
 	}
+	if view.RecordDir != "" {
+		m.mu.Unlock()
+		for i := range inspection.Output {
+			output := &inspection.Output[i]
+			if output.Error != "" {
+				continue
+			}
+			text, omitted, err := j.recordTail(ctx, view.RecordDir, output.Name, output.LimitBytes)
+			if err != nil {
+				output.Error = err.Error()
+				continue
+			}
+			output.Text, output.Truncated = text, omitted
+		}
+		return inspection, ctx.Err()
+	}
+	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return Inspection{}, err
 	}

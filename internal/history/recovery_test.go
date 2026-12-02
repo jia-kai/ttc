@@ -29,7 +29,7 @@ func appendRecoveryChild(t *testing.T, s *Store, session string) int64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := s.FinishChildTurn(session, ChildFinish{ChildID: "main/child", TurnID: turn, JobID: "job_child", Outcome: "completed", ContextState: "closed", Answer: "durable child answer"})
+	id, err := s.FinishChildTurn(session, &ChildFinish{ChildID: "main/child", TurnID: turn, JobID: "job_child", Outcome: "completed", ContextState: "closed", Answer: "durable child answer"})
 	if err != nil {
 		t.Fatal(err)
 	}

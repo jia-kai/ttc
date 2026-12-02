@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -30,7 +31,7 @@ func TestGenericChildJobExitCannotExposeDiagnostics(t *testing.T) {
 func TestBackgroundCompletionDeliversSelectedOutputAndExitCode(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	seedRuntime(t, r, "Observe the background command")
-	record := r.Tools.Invoke(context.Background(), tool.Execution{Actor: "main"}, "shell", []byte(`{"command":"printf 'begin-middle-end'; printf 'error' >&2; exit 7","background":true,"output_mode":"head_tail","output_bytes":10}`))
+	record := r.Tools.Invoke(context.Background(), tool.Execution{Actor: "main"}, "shell", []byte(`{"command":"printf 'begin-middle-end'; printf 'error' >&2; exit 7","record_dir":"run","background":true,"output_mode":"head_tail","output_bytes":10}`))
 	var launch struct {
 		OK bool   `json:"ok"`
 		ID string `json:"job_id"`
@@ -67,6 +68,7 @@ func TestBackgroundCompletionDeliversSelectedOutputAndExitCode(t *testing.T) {
 	}
 	var body struct {
 		Type            string `json:"type"`
+		RecordDir       string `json:"record_dir"`
 		Stdout          string `json:"stdout"`
 		Stderr          string `json:"stderr"`
 		ExitCode        int    `json:"exit_code"`
@@ -78,7 +80,7 @@ func TestBackgroundCompletionDeliversSelectedOutputAndExitCode(t *testing.T) {
 	if err := json.Unmarshal([]byte(content), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Type != "job_exit" || body.Stdout != final.Stdout || body.Stderr != final.Stderr || body.ExitCode != 7 || !body.Truncated || body.StdoutSelection.Omitted == 0 {
+	if body.Type != "job_exit" || body.RecordDir != filepath.Join(r.Workspace.Root, "run") || body.Stdout != final.Stdout || body.Stderr != final.Stderr || body.ExitCode != 7 || !body.Truncated || body.StdoutSelection.Omitted == 0 {
 		t.Fatalf("completion did not deliver exact selected outcome: %s", content)
 	}
 }

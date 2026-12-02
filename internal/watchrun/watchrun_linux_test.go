@@ -15,7 +15,22 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"ttc/internal/runlog"
 )
+
+func observeFresh(ctx context.Context, dir string, id Identity) (Completion, error) {
+	return Observe(ctx, dir, id, new(runlog.Source), new(runlog.Source))
+}
+
+func recordedLog(t *testing.T, dir, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
 
 func TestRunAndObserve(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run")
@@ -31,10 +46,12 @@ func TestRunAndObserve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var a, b bytes.Buffer
-	c, err := Observe(context.Background(), dir, id, &a, &b)
-	if err != nil || c.ExitCode != 7 || a.String() != out.String() || b.String() != stderr.String() {
-		t.Fatalf("observe: %+v %v %q %q", c, err, a.String(), b.String())
+	c, err := observeFresh(context.Background(), dir, id)
+	if err != nil || c.ExitCode != 7 {
+		t.Fatalf("observe: %+v %v", c, err)
+	}
+	if a, b := recordedLog(t, dir, runlog.Stdout), recordedLog(t, dir, runlog.Stderr); a != out.String() || b != stderr.String() {
+		t.Fatalf("raw logs: %q %q", a, b)
 	}
 	if _, err := Run(dir, []string{"true"}, nil, io.Discard, io.Discard); err == nil {
 		t.Fatal("reused directory")
@@ -52,10 +69,9 @@ func TestCompletionAfterDescendantDrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var captured bytes.Buffer
-	_, err = Observe(context.Background(), dir, id, &captured, io.Discard)
-	if err != nil || captured.String() != "earlylate" {
-		t.Fatalf("record: %q %v", captured.String(), err)
+	_, err = observeFresh(context.Background(), dir, id)
+	if raw := recordedLog(t, dir, runlog.Stdout); err != nil || raw != "earlylate" {
+		t.Fatalf("record: %q %v", raw, err)
 	}
 }
 
@@ -103,7 +119,7 @@ func TestForcedWrapperDeath(t *testing.T) {
 	_ = cmd.Wait()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, err := Observe(ctx, dir, id, io.Discard, io.Discard)
+	_, err := observeFresh(ctx, dir, id)
 	if err == nil || !strings.Contains(err.Error(), "unknown") {
 		t.Fatalf("expected unknown: %v", err)
 	}
@@ -146,7 +162,7 @@ func TestForwardSignal(t *testing.T) {
 	if err == nil || cmd.ProcessState.ExitCode() != 143 {
 		t.Fatalf("exit: %v %v", cmd.ProcessState, err)
 	}
-	c, err := Observe(context.Background(), dir, id, io.Discard, io.Discard)
+	c, err := observeFresh(context.Background(), dir, id)
 	if err != nil || c.ExitCode != 143 || c.Signal == "" {
 		t.Fatalf("completion %+v %v", c, err)
 	}
@@ -162,19 +178,19 @@ func TestStaleIdentityAndMissingLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := Identity{Version: 1, ID: "record", PID: os.Getpid(), Start: start + "0", Boot: strings.TrimSpace(string(boot)), Command: []string{"true"}}
-	if err := atomicJSON(dir, "identity.json", id); err != nil {
+	if err := runlog.AtomicJSON(dir, "identity.json", id); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Observe(context.Background(), dir, id, io.Discard, io.Discard)
+	_, err = observeFresh(context.Background(), dir, id)
 	if err == nil || !strings.Contains(err.Error(), "unknown") {
 		t.Fatalf("stale: %v", err)
 	}
-	if err := atomicJSON(dir, "completion.json", Completion{ID: id.ID, FinishedAt: time.Now().Format(time.RFC3339)}); err != nil {
+	if err := runlog.AtomicJSON(dir, "completion.json", Completion{ID: id.ID, FinishedAt: time.Now().Format(time.RFC3339)}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Observe(context.Background(), dir, id, io.Discard, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "log") {
-		t.Fatalf("missing log: %v", err)
+	c, err := observeFresh(context.Background(), dir, id)
+	if !errors.Is(err, os.ErrNotExist) || c.ID != id.ID {
+		t.Fatalf("missing log with known completion: %+v %v", c, err)
 	}
 }
 
@@ -218,7 +234,7 @@ func TestNonregularRecordsAndLogs(t *testing.T) {
 				} else {
 					ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 					defer cancel()
-					_, err = Observe(ctx, dir, id, io.Discard, io.Discard)
+					_, err = observeFresh(ctx, dir, id)
 				}
 				if err == nil || errors.Is(err, context.DeadlineExceeded) || time.Since(started) > time.Second {
 					t.Fatalf("special file was not promptly rejected: %v", err)
@@ -237,7 +253,7 @@ func TestCompletionRequiresKnownExitCode(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(dir, "completion.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Observe(context.Background(), dir, id, io.Discard, io.Discard)
+	_, err = observeFresh(context.Background(), dir, id)
 	if err == nil || !strings.Contains(err.Error(), "invalid") {
 		t.Fatalf("inferred exit success: %v", err)
 	}
@@ -267,7 +283,7 @@ func TestCompletionTimestampAndExitDomain(t *testing.T) {
 			if err = os.WriteFile(filepath.Join(dir, "completion.json"), data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			completion, err := Observe(context.Background(), dir, id, io.Discard, io.Discard)
+			completion, err := observeFresh(context.Background(), dir, id)
 			if test.valid {
 				if err != nil || completion.ID != id.ID {
 					t.Fatalf("valid completion: %+v %v", completion, err)
@@ -283,14 +299,14 @@ func TestMetadataLimit(t *testing.T) {
 	for _, name := range []string{"identity.json", "completion.json"} {
 		t.Run(name, func(t *testing.T) {
 			dir, id := completedFixture(t)
-			if err := os.WriteFile(filepath.Join(dir, name), bytes.Repeat([]byte("x"), metadataLimit+1), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, name), bytes.Repeat([]byte("x"), runlog.MetadataLimit+1), 0600); err != nil {
 				t.Fatal(err)
 			}
 			var err error
 			if name == "identity.json" {
 				_, err = ReadIdentity(dir)
 			} else {
-				_, err = Observe(context.Background(), dir, id, io.Discard, io.Discard)
+				_, err = observeFresh(context.Background(), dir, id)
 			}
 			if err == nil || !strings.Contains(err.Error(), "64 KiB") {
 				t.Fatalf("metadata: %v", err)
@@ -299,83 +315,52 @@ func TestMetadataLimit(t *testing.T) {
 	}
 }
 
-type countWriter struct{ bytes int }
-
-func (w *countWriter) Write(p []byte) (int, error) { w.bytes += len(p); return len(p), nil }
-
-type cancelWriter struct {
-	cancel context.CancelFunc
-	bytes  int
-}
-
-func (w *cancelWriter) Write(p []byte) (int, error) {
-	w.bytes += len(p)
-	w.cancel()
-	return len(p), nil
-}
-
-func TestBoundedDrainPassAndCancellation(t *testing.T) {
+func TestObserveLargeHistoricalLog(t *testing.T) {
 	dir, id := completedFixture(t)
-	if err := os.Truncate(filepath.Join(dir, "stdout"), 64<<20); err != nil {
+	// A sparse log tests observation latency independently of historical size.
+	if err := os.Truncate(filepath.Join(dir, runlog.Stdout), 64<<30); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "stderr"), []byte("cancel"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	out := new(countWriter)
-	stderr := &cancelWriter{cancel: cancel}
-	_, err := Observe(ctx, dir, id, out, stderr)
-	if !errors.Is(err, context.Canceled) || out.bytes != drainPassLimit || stderr.bytes != len("cancel") {
-		t.Fatalf("pass stdout=%d stderr=%d err=%v", out.bytes, stderr.bytes, err)
+	if c, err := observeFresh(ctx, dir, id); err != nil || c.ID != id.ID {
+		t.Fatalf("long historical log: %+v %v", c, err)
 	}
 }
 
-type writerFunc func([]byte) (int, error)
-
-func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
-
-func TestObservationDetectsLogReplacement(t *testing.T) {
-	dir, id := completedFixture(t)
-	path := filepath.Join(dir, "stdout")
-	if err := os.Truncate(path, 1<<20); err != nil {
-		t.Fatal(err)
-	}
-	replacement := filepath.Join(dir, "replacement")
-	f, err := os.Create(replacement)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Truncate(1 << 20); err != nil {
-		_ = f.Close()
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	replaced := false
-	out := writerFunc(func(p []byte) (int, error) {
-		if !replaced {
-			replaced = true
-			if err := os.Rename(replacement, path); err != nil {
-				return 0, err
+func TestObservationDetectsLogDamage(t *testing.T) {
+	for _, damage := range []string{"replaced", "truncated"} {
+		t.Run(damage, func(t *testing.T) {
+			dir, id := liveFixture(t)
+			requireInotify(t, dir, id)
+			path := filepath.Join(dir, runlog.Stdout)
+			if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
 			}
-		}
-		return len(p), nil
-	})
-	_, err = Observe(context.Background(), dir, id, out, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "replaced") {
-		t.Fatalf("log replacement undetected: %v", err)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			result := startWaitingObserver(t, ctx, dir, id, observationBackup, true)
+			if damage == "replaced" {
+				replacement := filepath.Join(dir, "replacement")
+				if err := os.WriteFile(replacement, []byte("original"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(replacement, path); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Truncate(path, 2); err != nil {
+				t.Fatal(err)
+			}
+			if err := receive(t, result).err; err == nil || !strings.Contains(err.Error(), damage) {
+				t.Fatalf("log %s: %v", damage, err)
+			}
+		})
 	}
 }
 
 func TestHotProducerObservationCancellation(t *testing.T) {
-	dir, id := completedFixture(t)
-	if err := os.Remove(filepath.Join(dir, "completion.json")); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.OpenFile(filepath.Join(dir, "stdout"), os.O_WRONLY|os.O_APPEND, 0600)
+	dir, id := liveFixture(t)
+	f, err := os.OpenFile(filepath.Join(dir, runlog.Stdout), os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,39 +370,18 @@ func TestHotProducerObservationCancellation(t *testing.T) {
 	producerDone := make(chan struct{})
 	go func() {
 		defer close(producerDone)
-		data := make([]byte, 32768)
 		for ctx.Err() == nil {
-			if _, err := f.Write(data); err != nil {
+			if _, err := f.WriteString("x"); err != nil {
 				return
 			}
 		}
 	}()
 	started := time.Now()
-	_, err = Observe(ctx, dir, id, io.Discard, io.Discard)
+	_, err = observeFresh(ctx, dir, id)
 	cancel()
 	<-producerDone
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > time.Second {
 		t.Fatalf("hot producer stop: %v %v", time.Since(started), err)
-	}
-}
-
-func TestLogFailureStillDrainsTerminal(t *testing.T) {
-	f, err := os.CreateTemp(t.TempDir(), "log")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	var terminal bytes.Buffer
-	writer := &tee{log: f, terminal: &terminal}
-	for i := 0; i < 3; i++ {
-		if n, err := writer.Write([]byte("data")); err != nil || n != 4 {
-			t.Fatalf("drain %d %v", n, err)
-		}
-	}
-	if !errors.Is(writer.err, os.ErrClosed) || terminal.String() != "datadatadata" {
-		t.Fatalf("log failure hidden: %v %q", writer.err, terminal.String())
 	}
 }
 
@@ -438,7 +402,7 @@ func TestShortWriteRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := Observe(context.Background(), dir, id, io.Discard, io.Discard)
+	c, err := observeFresh(context.Background(), dir, id)
 	if err == nil || !strings.Contains(c.Error, "short write") || c.ExitCode != 8 {
 		t.Fatalf("record: %+v %v", c, err)
 	}
@@ -544,10 +508,9 @@ func TestDescendantPipeDrainBound(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var out bytes.Buffer
-			c, err := Observe(context.Background(), dir, id, &out, io.Discard)
-			if err == nil || c.ExitCode != code || !strings.Contains(c.Error, "incomplete") || out.String() != "early" {
-				t.Fatalf("completion: %+v %v output=%q", c, err, out.String())
+			c, err := observeFresh(context.Background(), dir, id)
+			if out := recordedLog(t, dir, runlog.Stdout); err == nil || c.ExitCode != code || !strings.Contains(c.Error, "incomplete") || out != "early" {
+				t.Fatalf("completion: %+v %v output=%q", c, err, out)
 			}
 		})
 	}

@@ -88,6 +88,20 @@ func TestToolResultDeliveryPreservesExecutionAndSuppressesNativeFiles(t *testing
 	}
 }
 
+func TestToolResultDeliveryKeepsChildAssignmentAndTrackedCount(t *testing.T) {
+	r, _ := runtimeFixture(t, nil)
+	seedRuntime(t, r, "inspect child edits")
+	for _, name := range []string{"subagent", "child_diff"} {
+		original := tool.Record{Name: name, Arguments: json.RawMessage(`{}`), Result: json.RawMessage(`{"ok":true,"child_id":"main/child_test","child_turn_id":"ct_closed","tracked_file_count":0}`)}
+		budget := toolResultBudget{limit: 1}
+		withheld, err := budget.deliver(r, r.Current(), original)
+		if err != nil || !strings.Contains(string(withheld.Result), `"result_too_large"`) ||
+			!strings.Contains(string(withheld.Result), `"child_turn_id":"ct_closed"`) || !strings.Contains(string(withheld.Result), `"tracked_file_count":0`) {
+			t.Fatal(string(withheld.Result), err)
+		}
+	}
+}
+
 func TestToolResultByteLimitRetainsOriginalFilesAndWarnings(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	seedRuntime(t, r, "inspect output")

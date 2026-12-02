@@ -86,6 +86,22 @@ func TestChildFailureHandoffForegroundLastAssistantNotCapturedTranscript(t *test
 	if result["ok"] != true || result["error"] != "upstream exhausted" || r.HasNotifications() {
 		t.Fatal("foreground completion incorrectly delivered", result)
 	}
+	if result["tracked_file_count"] != float64(1) {
+		t.Fatal("failure handoff lost applied TTC writes", result)
+	}
+	diffArgs, err := json.Marshal(map[string]any{"child_id": result["child_id"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff := r.Tools.Invoke(t.Context(), tool.Execution{SessionID: r.Current(), Actor: "main"}, "child_diff", diffArgs)
+	var tracked struct {
+		OK    bool   `json:"ok"`
+		Turn  string `json:"child_turn_id"`
+		Count int    `json:"tracked_file_count"`
+	}
+	if err := json.Unmarshal(diff.Result, &tracked); err != nil || !tracked.OK || tracked.Count != 1 || tracked.Turn != result["child_turn_id"] {
+		t.Fatal("cannot inspect closed failed child", string(diff.Result), err)
+	}
 	if raw, err := os.ReadFile(filepath.Join(r.Workspace.Root, "partial.txt")); err != nil || string(raw) != "a side effect\n" {
 		t.Fatal("partial side effect missing", string(raw), err)
 	}
@@ -151,7 +167,13 @@ func TestChildFailureHandoffBackgroundFailureAndCancellation(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
 			r.Emit = nil
 			started, release := make(chan struct{}), make(chan struct{})
+			wrote := false
 			r.Provider = &childProvider{stream: func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
+				if !wrote {
+					wrote = true
+					call := llm.ToolCall{ID: "bg-effect", Name: "write", Arguments: []byte(`{"path":"background.txt","content":"saved\n"}`)}
+					return emit(llm.StreamEvent{Kind: "call", Call: &call})
+				}
 				if err := emit(llm.StreamEvent{Kind: "text", Text: "Background partial evidence"}); err != nil {
 					return err
 				}
@@ -166,7 +188,7 @@ func TestChildFailureHandoffBackgroundFailureAndCancellation(t *testing.T) {
 			args := `{"persistent":true,"prompt":"investigate","label":"audit","background":true}`
 			_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(args)}})
 			launch := childInvocation(t, r, ids[0], args)
-			if launch["answer"] != nil || launch["stdout"] != nil || launch["warning"] != nil || launch["transcript_path"] != nil {
+			if launch["answer"] != nil || launch["stdout"] != nil || launch["warning"] != nil || launch["transcript_path"] != nil || launch["tracked_file_count"] != nil {
 				t.Fatal("background launch duplicated handoff", launch)
 			}
 			receive(t, started)
@@ -195,7 +217,7 @@ func TestChildFailureHandoffBackgroundFailureAndCancellation(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertChildFailureHandoff(t, r, finish, status, "Background partial evidence")
-			if finish["type"] != "child_turn_finished" || finish["error"] == nil || finish["result_entry_id"] == nil {
+			if finish["type"] != "child_turn_finished" || finish["error"] == nil || finish["result_entry_id"] == nil || finish["tracked_file_count"] != float64(1) {
 				t.Fatal("incomplete background failure", finish)
 			}
 		})

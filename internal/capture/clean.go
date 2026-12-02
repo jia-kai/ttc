@@ -166,6 +166,16 @@ func (b *Buffer) cleanRangeMapped(start, end int, physicalLine int64) (string, [
 	for i := from; i < start; i++ {
 		p.Advance(b.at(i))
 	}
+	text, lines := renderClean(p, b.at, b.size, base, start, end, physicalLine)
+	return text, lines, nil
+}
+
+// renderClean presents a selected byte range without including the lexical
+// replay prefix. The byte accessor provides at most three bytes of lookahead.
+func renderClean(p *ansi.Parser, at func(int) byte, size int, base int64, start, end int, physicalLine int64) (string, []PresentedLine) {
+	if start == end {
+		return "", nil
+	}
 	var out strings.Builder
 	// Cells grow only to the page's high-water cursor position. Erasing a line
 	// changes its generation instead of rematerializing an increasing blank
@@ -176,6 +186,7 @@ func (b *Buffer) cleanRangeMapped(start, end int, physicalLine int64) (string, [
 	column := 0
 	blankPrefix := 0 // Avoid repeatedly clearing the same long prefix for CSI 1 K.
 	var lines []PresentedLine
+	mapLines := physicalLine > 0
 	sourcePos, origin, originLine := base+int64(start), base+int64(start), physicalLine
 	rawLineStart := sourcePos
 	haveOrigin := false
@@ -200,7 +211,7 @@ func (b *Buffer) cleanRangeMapped(start, end int, physicalLine int64) (string, [
 			text += "\n"
 		}
 		out.WriteString(text)
-		if text != "" {
+		if mapLines && text != "" {
 			lines = append(lines, PresentedLine{Text: text, Start: origin, Line: originLine})
 		}
 		extent = 0
@@ -265,13 +276,13 @@ func (b *Buffer) cleanRangeMapped(start, end int, physicalLine int64) (string, [
 	invalidRun := false
 	for i := start; i < end; i++ {
 		sourcePos = base + int64(i)
-		v := b.at(i)
+		v := at(i)
 		if p.State() == parser.GroundState {
 			if v >= 0xa0 {
 				var encoded [utf8.UTFMax]byte
-				n := min(len(encoded), b.size-i)
+				n := min(len(encoded), size-i)
 				for j := range n {
-					encoded[j] = b.at(i + j)
+					encoded[j] = at(i + j)
 				}
 				r, size := utf8.DecodeRune(encoded[:n])
 				if r == utf8.RuneError && size == 1 {
@@ -291,7 +302,7 @@ func (b *Buffer) cleanRangeMapped(start, end int, physicalLine int64) (string, [
 		}
 	}
 	emit(false)
-	return out.String(), lines, nil
+	return out.String(), lines
 }
 
 // ReadView selects the same source range as Read, optionally cleaning its model

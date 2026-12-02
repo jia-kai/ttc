@@ -1,4 +1,5 @@
-# Active-assignment steering diagnostics. Receiver guidance lives in system.yaml.
+# Coding-child diagnostics. Receiver guidance lives in system.yaml.
+ChildDiffNotFound: No matching finished child assignment.
 ChildMessageNonempty: message must be nonempty UTF-8
 ChildMessageTarget: >-
   child_steer requires job_id OR both child_id and child_turn_id from
@@ -11,6 +12,5 @@ ChildAdmissionAfterCompaction: child request input does not fit after compaction
 ChildMessageEvidenceTarget:
   child message evidence does not match the admitted assignment
 ChildMessageQueueCapacity:
-  "message was not queued: pending guidance has at most %d estimated wire tokens
-  remaining and %d messages total; shorten it or wait for delivery before
-  sending more (markers and grant notices count)"
+  "message was not queued: about %d tokens remain and at most %d messages can be
+  pending; shorten the message or wait for delivery before retrying"

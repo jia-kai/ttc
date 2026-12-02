@@ -22,6 +22,7 @@ const maxChildSlots = 16
 
 func (r *Runtime) addSubagentTool() {
 	r.addChildSteerTool()
+	tool.AddChildDiff(r.Tools, r.Store)
 	type args struct {
 		Prompt        string   `json:"prompt"`
 		ChildID       string   `json:"child_id,omitempty"`
@@ -97,7 +98,9 @@ func (r *Runtime) addSubagentTool() {
 				r.coordinator.childMu.Unlock()
 				return nil, tool.Fail("capacity", fmt.Sprintf(prompts.ChildCapacity, maxChildSlots))
 			}
-			child = &codingChild{id: "main/" + history.NewID("child"), label: strings.Join(strings.Fields(a.Label), " "), easy: easy, tools: r.Tools.Filter(func(name string) bool { return name != "subagent" && name != "child_steer" && name != "question" })}
+			child = &codingChild{id: "main/" + history.NewID("child"), label: strings.Join(strings.Fields(a.Label), " "), easy: easy, tools: r.Tools.Filter(func(name string) bool {
+				return name != "subagent" && name != "child_steer" && name != "child_diff" && name != "question"
+			})}
 			r.addNotifyParentTool(child.tools, child.id)
 			r.coordinator.children[child.id] = child
 		}
@@ -272,7 +275,7 @@ func (r *Runtime) runChild(ctx context.Context, task childTask, stdout, stderr i
 	if task.aside {
 		// Keep the request schemas identical to main's for prefix reuse, but
 		// never trust the model to enforce the read-only instruction itself.
-		executionTools = task.tools.Filter(readOnlyTool)
+		executionTools = task.tools.Filter(func(name string) bool { return name != "child_diff" && readOnlyTool(name) })
 		policy = &asideAgentPolicy{stdout: stdout}
 		output.textLimit, output.streamText, output.showReply = 64<<10, false, false
 	}

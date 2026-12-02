@@ -349,7 +349,7 @@ Input: `{path, format?, scope?}`.
 ### `shell`
 
 - Input:
-  `{command:string, label?:string, workdir?:string, timeout_seconds?:integer, max_fg_wait_seconds?:integer, background?:boolean, protocol?:"lsp", strict?:boolean, output_mode?:"head"|"tail"|"head_tail", output_bytes?:integer, strip_ansi?:boolean}`.
+  `{command:string, label?:string, workdir?:string, record_dir?:string, timeout_seconds?:integer, max_fg_wait_seconds?:integer, background?:boolean, protocol?:"lsp", strict?:boolean, output_mode?:"head"|"tail"|"head_tail", output_bytes?:integer, strip_ansi?:boolean}`.
   `strict` defaults to true: `/bin/sh -eu -c` enables POSIX errexit and nounset,
   without pipefail. Set `strict:false` for commands requiring neither behavior;
   handle expected failures with conditionals or `||` when appropriate. The
@@ -376,25 +376,36 @@ Input: `{path, format?, scope?}`.
   (omitted when unlimited), `max_fg_wait_seconds` when waiting was requested,
   `background` and `promoted` when true. A cancelled job reports
   `cancellation_reason`: `execution_deadline`, `explicit_stop`,
-  `caller_cancelled` or `runtime_cleanup`. Each call retains at most 64 MiB (32
-  MiB per stream), sharing a 1 GiB runtime ring-capacity pool. Pressure evicts
-  the least recently written other ring and marks its loss. `output_bytes` is a
-  combined stdout/stderr payload budget, default 8192, range 1–8192. Complete
-  retained source output is selected whenever it fits. Otherwise `output_mode`
-  selects `head`, `tail`, or `head_tail` (default). Both streams share the
-  budget; unused allowance goes to the other stream. Selection respects UTF-8
-  character boundaries. `stdout_selection` and `stderr_selection` report
-  total/omitted/lost-prefix source bytes and head/tail segment lengths. Head and
-  tail are concatenated without an inserted separator; the lengths identify the
-  omitted gap. `truncated` includes selection omission or retained loss. Raw
-  output and `job_read` cursors remain independent of selection. The same job
-  settings govern its completion snapshot; TUI summary rows remain short.
+  `caller_cancelled` or `runtime_cleanup`. Without recording, each call retains
+  at most 64 MiB (32 MiB per stream) in a 1 GiB shared ring pool. Pressure
+  evicts the least recently written other ring and marks its loss.
+  `output_bytes` is a combined stdout/stderr payload budget, default 8192, range
+  1–8192. Complete retained source output is selected whenever it fits.
+  Otherwise `output_mode` selects `head`, `tail`, or `head_tail` (default). Both
+  streams share the budget; unused allowance goes to the other stream. Selection
+  respects UTF-8 character boundaries. `stdout_selection` and `stderr_selection`
+  report total/omitted/lost-prefix source bytes and head/tail segment lengths.
+  Head and tail are concatenated without an inserted separator; the lengths
+  identify the omitted gap. `truncated` includes selection omission or retained
+  loss. Raw output and `job_read` cursors remain independent of selection. The
+  same job settings govern its completion snapshot; TUI summary rows remain
+  short.
 - Foreground completion returns its terminal result without a duplicate async
   event. Automatic or manual promotion produces exactly one terminal background
   event, including when completion races promotion. Background completions
   always notify; teardown retains diagnostics but suppresses model wakeups.
   Cancellation reasons distinguish execution deadline, explicit stop, caller
   interruption and scope/runtime cleanup.
+- `record_dir` saves raw `stdout`, `stderr`, and `completion.json` in a new
+  private directory. A relative path uses the workspace, not `workdir`; the
+  parent must exist and the directory must not. Timeout and cancellation are
+  unchanged. Results and completion events report the absolute path and a
+  bounded preview (`tail` by default when recording). `record_error` reports
+  incomplete recording or metadata publication independently of the observed
+  exit status. `job_read` pages and searches the saved streams, not the memory
+  capture. Files are not size-capped and remain after TTC exits; inspect them
+  directly once the job handle is gone. `protocol:"lsp"` does not support
+  `record_dir`.
 - `strip_ansi` defaults to true for model-facing results. A stateful ANSI parser
   removes escape sequences and applies carriage returns, backspaces and
   erase-line controls within each selected page/segment. Normal newlines/tabs
@@ -523,12 +534,38 @@ Input: `{path, format?, scope?}`.
   `job_read`. Each assignment owns fresh bounded stdout/stderr captures: replies
   go to stdout, tool summaries/errors to stderr. Automatic foreground results,
   progress updates and background completion notifications omit captured stderr
-  and edit-history logs. Diagnostics remain in execution inspectors and explicit
-  `job_read(stream="stderr")`; errors, warnings and failure-artifact references
-  remain delivered. Final results reference immutable retained output, never a
-  later assignment's buffers. Live child handles survive main compaction but not
-  explicit session changes, restoration or exit. Reloading history cannot resume
-  a child.
+  and edit-history logs. Handoffs include `tracked_file_count`; use
+  [`child_diff`](#child_diff) to inspect those edits. Diagnostics remain in
+  execution inspectors and explicit `job_read(stream="stderr")`; errors,
+  warnings and failure-artifact references remain delivered. Final results
+  reference immutable retained output, never a later assignment's buffers. Live
+  child handles survive main compaction but not explicit session changes,
+  restoration or exit. Reloading history cannot resume a child.
+
+### `child_diff`
+
+- Main only. Input:
+  `{child_id:string,child_turn_id?:string,summary_only?:boolean}`. Omit
+  `child_turn_id` for that child's latest finished assignment (completed,
+  failed, or cancelled). Closed children and earlier assignments in this
+  session, including its compaction history, remain reviewable. The result
+  describes recorded actions even after `/undo`; a `/load` fork does not reopen
+  imported assignments for review.
+- Returns the resolved `child_turn_id`, `child_id`, `scope:"ttc_tracked"`,
+  `summary_only`, `tracked_file_count`, and sorted `paths` with change types.
+  The count covers all distinct paths in applied TTC file edits. Shell, editor,
+  and other external writes are not tracked. An empty list does not prove the
+  workspace was unchanged.
+- `summary_only` defaults to true and includes per-path `insertions` and
+  `deletions` when countable. Counts sum the child's separate edit segments;
+  they are not a net worktree diff. Unchanged segments contribute zero. Both
+  counts are omitted if any changed segment is binary, unavailable, or exceeds a
+  review limit.
+- With `summary_only:false`, paths contain bounded unified diff segments instead
+  of line counts. Both modes use recorded snapshots, never the live worktree.
+  Discontinuous edits stay separate to exclude other writers' work. Segment
+  status explains omitted text; `paths_truncated` and `segments_truncated`
+  identify omitted paths or segments. There is no pagination for this result.
 
 ### `child_steer`
 
@@ -568,7 +605,7 @@ Input: `{path, format?, scope?}`.
   guidance or wait for admission to free capacity. Request admission, evidence
   acknowledgments and delivery reports commit in one transaction.
 
-### `tmux_watch_run`
+### `tmux_run`
 
 - Input:
   `{command:string,record_dir:string,label?:string,workdir?:string,strip_ansi?:boolean}`.
@@ -589,23 +626,23 @@ Input: `{path, format?, scope?}`.
   snapshot. `launch_failed` indicates a definite pre-launch failure;
   `launch_unknown` means launch may have happened. `launched_unobserved` means
   launch succeeded but readiness or watcher setup failed. Inspect the returned
-  session/records before retrying ambiguous launches; use `watch` to establish
-  observation.
+  session/records before retrying ambiguous launches; use `tmux_run_reattach` to
+  establish observation.
 - Incomplete launch staging expires after 60 seconds. This is not a workload
   timeout and never terminates a successfully respawned workload.
-- `job_read` reads local capture and `job_stop` stops observation only. TTC exit
-  or session switching does not terminate the external workload. Use `watch`
-  with the saved record directory in a later session.
+- `job_read` reads saved output, and `job_stop` stops observation only. TTC exit
+  or session switching does not terminate the external workload. Use
+  `tmux_run_reattach` with the saved record directory in a later session.
 
-### `watch`
+### `tmux_run_reattach`
 
 - Input: `{record_dir:string,label?:string,strip_ansi?:boolean}`. Reattach to
-  saved runs created by `tmux_watch_run`. Relative paths use the workspace.
-  Returns a background job snapshot with kind `watch`. There is no execution
-  deadline; completion always notifies except during teardown. `label` supplies
-  a short job name; omission uses `External run`.
+  saved runs created by `tmux_run`, without starting a command. Relative paths
+  use the workspace. Returns a background job snapshot with kind `watch`. There
+  is no execution deadline; completion always notifies except during teardown.
+  `label` supplies a short job name; omission uses `External run`.
 - `strip_ansi` defaults to true for previews, without changing raw record files.
-  `job_read` pages captured stdout/stderr; `job_list` shows the watcher and
+  `job_read` pages saved stdout/stderr; `job_list` shows the watcher and
   `job_stop` cancels observation. Session changes and TTC exit also stop only
   observation, never signal the external wrapper/workload. A new runtime can
   watch the same saved run, including one already completed. Observers are
@@ -621,9 +658,9 @@ Input: `{path, format?, scope?}`.
   changes may not generate events. Notifications trigger a rescan of durable
   records, not a separate source of completion status.
 - Wrapper artifacts are durable externally owned files, not TTC process adoption
-  or a durable scheduler. Logs are unbounded on disk; watcher capture uses the
-  ordinary bounded job rings. See
-  [external workloads](../README.md#external-workloads).
+  or a durable scheduler. Logs are unbounded on disk; completion previews are
+  bounded. See
+  [external workloads and saved logs](../README.md#external-workloads-and-saved-logs).
 
 ### `job_list`
 
@@ -662,17 +699,22 @@ Input: `{path, format?, scope?}`.
 
 - Input:
   `{job_id:string, stream?:"stdout"|"stderr", cursor?:string, limit_bytes?:integer, grep?:string, literal?:boolean, case_sensitive?:boolean, strip_ansi?:boolean}`.
-  Stream defaults to stdout. Empty cursor begins at the oldest retained byte. A
-  decimal cursor is an absolute byte offset from stream creation. `eof:-N:bytes`
-  starts N bytes before the observed EOF; `eof:-N:lines` starts at the newest N
-  physical lines. `eof:0:bytes` and `eof:0:lines` begin at EOF. A final newline
-  does not add a spurious tail line. EOF is resolved from one locked snapshot;
-  discarded prefixes clamp to the oldest retained byte with `truncated=true`.
-  Offsets beyond EOF are invalid. `limit_bytes` is a source-byte budget, default
-  16384, range 1–65536. Valid UTF-8 boundaries are respected; a budget too small
-  for a character fails.
-- Nonempty `grep` searches **the entire retained raw stream snapshot**, using Go
-  RE2 syntax on physical lines without their terminating newline. `literal=true`
+  Stream defaults to stdout. For a recorded shell or tmux job, reads use the
+  saved raw stream starting at byte zero; a missing or invalid record is an
+  error. Bounded completion previews clean ANSI using nearby bytes; a cleaned
+  page may scan preceding bytes to find the correct ANSI state. Without records,
+  an empty cursor begins at the oldest retained byte. A decimal cursor is an
+  absolute byte offset from stream creation. `eof:-N:bytes` starts N bytes
+  before the observed EOF; `eof:-N:lines` starts at the newest N physical lines.
+  `eof:0:bytes` and `eof:0:lines` begin at EOF. A final newline does not add a
+  spurious tail line. EOF is resolved from one locked snapshot; discarded
+  prefixes clamp to the oldest retained byte with `truncated=true`. Offsets
+  beyond EOF are invalid. `limit_bytes` is a source-byte budget, default 16384,
+  range 1–65536. Valid UTF-8 boundaries are respected; a budget too small for a
+  character fails.
+- Nonempty `grep` searches **the entire available raw stream snapshot**, using
+  the saved file when recorded and retained capture otherwise. It uses Go RE2
+  syntax on physical lines without their terminating newline. `literal=true`
   quotes the pattern; `case_sensitive` defaults to true. Raw ANSI sequences
   participate in matching. Long lines are searched whole, independent of page
   boundaries. If retention has cut the first line, its retained fragment is
@@ -696,20 +738,21 @@ Input: `{path, format?, scope?}`.
   `grep_origin`, also exposed in job metadata and inspection, records
   `{source_job_id,stream,pattern,literal,case_sensitive,start_byte,end_byte,truncated,match_count}`.
   Its byte bounds describe the searched source snapshot, end-exclusive; its
-  truncation flag reports source retention loss. Output positions are local to
-  the grep job's concatenated matches, not original source line/byte positions.
-  `status` is scheduler job status, including for `kind:"subagent"`, not the
-  semantic child assignment outcome. `truncated` describes retained loss in the
-  selected stream or grep source, rather than whether another page exists.
-  EOF-relative requests extending before the original stream start clamp to zero
-  without reporting loss; actual eviction still reports truncation. A running
-  job always returns a next cursor; a finished stream at EOF returns null.
-  Captured bytes disappear when the runtime ends and are never revived from
-  history. Saved `job_read` results remain inspectable after reload; their
-  output is fenced literal text, with large inspector records paged
-  independently of the capture cursor. Paging preserves split code delimiters;
-  fence-row metadata over 64 KiB switches to explicitly labeled plain-text
-  display rather than accumulating unbounded hints.
+  truncation flag reports source retention loss. `record_error`, when present,
+  separately reports known recording errors for the source. Output positions are
+  local to the grep job's concatenated matches, not original source line/byte
+  positions. `status` is scheduler job status, including for `kind:"subagent"`,
+  not the semantic child assignment outcome. `truncated` describes retained loss
+  in the selected stream or grep source, rather than whether another page
+  exists. EOF-relative requests extending before the original stream start clamp
+  to zero without reporting loss; actual eviction still reports truncation. A
+  running job always returns a next cursor; a finished stream at EOF returns
+  null. Memory-only capture disappears when the runtime ends; saved stream files
+  remain. Saved `job_read` results remain inspectable after reload; their output
+  is fenced literal text, with large inspector records paged independently of
+  the capture cursor. Paging preserves split code delimiters; fence-row metadata
+  over 64 KiB switches to explicitly labeled plain-text display rather than
+  accumulating unbounded hints.
 
 ### `job_stop`
 

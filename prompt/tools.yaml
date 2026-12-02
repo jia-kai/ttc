@@ -1,46 +1,45 @@
 await:
   description: >-
-    Pause inference without ending this turn or child assignment. Resume on an
-    eligible job completion, timer firing, parent guidance, user input, or the
-    optional deadline_seconds timeout. Already pending input returns
-    immediately. No polling is needed. Available to main and coding children,
-    not asides. This wait begins after sibling foreground tools settle and their
-    results are saved. The result is saved after waking and includes
-    wait_time_seconds, elapsed seconds since tool-batch admission formatted as
-    %.2f (including all sibling settlement). Ensure an event source exists, use
-    a deadline, or expect to wait for user/parent input. This wait is transient
-    and is not resumed after session reload.
+    Wait without ending this turn or assignment. Resumes on an eligible job
+    completion, timer, parent guidance, user input, or optional
+    deadline_seconds. Pending input returns immediately. Sibling foreground
+    calls finish first; wait_time_seconds includes that time. Ensure an event
+    source exists or set a deadline. Prefer this to polling.
 conversation_export:
   description: >-
-    Generate the calling actor's selected conversation from durable history,
-    including earlier compactions. Write to a new absolute path inside
-    runtime_context.scratch_directory; parent directory must exist. Output is
-    opened atomically and fails if the path exists, including a symlink. format
-    is markdown (default) or jsonl for exact records. scope is full (default,
-    through a frozen invocation cut) or before_compaction (through the latest
-    successful compaction cut; fails if none). Children see their own history;
-    asides also include their frozen main prefix. Returns path and export
-    metadata, not transcript text; inspect with grep/read.
+    Export your conversation, including history before compaction, to a new
+    absolute path inside runtime_context.scratch_directory. The parent directory
+    must exist. format is markdown (default) or jsonl for exact records. scope
+    is full (default) or before_compaction (through the last successful
+    compaction cut; fails if none). Aside exports include their
+    main-conversation context. The result contains the path, not transcript
+    text; use grep/read.
 notify_parent:
   description: >-
     Notify the parent of an actionable milestone or blocker without ending your
     assignment. message must be nonblank UTF-8, at most 2048 bytes. Each
-    assignment allows 32 notifications total. Notifications wake the parent's
-    await and arrive at its next settled request boundary, after any in-flight
-    response and foreground tool batch finish. Sending does not release the
-    parent's foreground wait for your assignment or complete your job.
+    assignment allows 32 notifications. Notifications wake the parent's await
+    but do not interrupt its current response or foreground tools, or release a
+    foreground subagent call.
+child_diff:
+  description: >-
+    Inspect TTC-tracked file changes for a finished coding-child assignment,
+    including closed children. Omit child_turn_id for the latest completed,
+    failed or cancelled assignment; use the handoff's child_turn_id to review
+    that exact assignment. By default, summary_only=true lists paths, change
+    types and per-file insertions and deletions from the child's edits. Missing
+    counts are not zero. Use summary_only=false for bounded patches instead.
+    Shell, tmux and editor writes are not tracked.
 child_steer:
   description: >-
     Steer a running child assignment with message: corrections, new evidence or
     revised priorities. Requires job_id OR both child_id and child_turn_id from
     subagent/job_list. To start a new assignment, use subagent instead. Queued
-    guidance reaches the child's next settled model request, not its current
-    response or tools. Completion reports undelivered guidance; it never carries
-    into another assignment. Optional job_read_grants lists job IDs for
-    read-only access, cumulative for the child on delivery, not on queueing.
-    Grants do not allow stop or LSP queries or subscribe the child to
-    completion. message_queue_capacity means nothing was queued: shorten the
-    message or wait for delivery to free capacity.
+    guidance arrives after the current response and foreground calls. Check
+    completion for undelivered guidance; it does not carry into a follow-up.
+    Optional job_read_grants adds read-only job access when delivered.
+    message_queue_capacity means nothing was queued: shorten the message or wait
+    for delivery before retrying.
 edit:
   description: >-
     Replace old_text with new_text in path using exact matching. Read current
@@ -61,47 +60,41 @@ grep:
     matching lines; limit defaults to 100. Narrow the search when truncated.
 image_show:
   description: >-
-    Display an immutable snapshot of local PNG/JPEG/GIF path to the user (GIF
-    first frame); this does not send image pixels to you. request_click=true
-    asks the user to select and confirm a point. Returns immediately;
-    coordinates or cancellation arrive later in a separate message. Coordinates
-    are zero-based source pixels, with terminal-cell precision.
+    Display a local PNG/JPEG/GIF to the user (GIF first frame); this does not
+    send image pixels to you. request_click=true asks the user to select and
+    confirm a point. Returns immediately; coordinates or cancellation arrive
+    later in a separate message. Coordinates are zero-based source pixels, with
+    terminal-cell precision.
 job_list:
   description: >-
     List readable jobs and accessible coding children. Main can read all jobs;
-    children can read their own and descendant jobs plus jobs granted by main.
-    Read grants do not confer stop or LSP access. state defaults to running;
-    state=all also includes finished jobs and idle retained children. Default
-    results are compact metadata with labels, never captured output. jobs keep
-    scheduler status even for subagents; children expose child_state and
-    current/latest assignment_status. details=true adds exact commands; use
-    job_read for output.
+    children can read their own and descendant jobs plus grants from main. state
+    defaults to running; state=all includes finished jobs and idle retained
+    children. For child outcomes use children.assignment_status, not
+    jobs.status. details=true adds exact commands; use job_read for output.
 job_read:
   description: >-
     Read captured output from a readable job_id, including a job granted by
     main. Read access does not subscribe to completion or change await. stream
-    defaults to stdout, or stderr for LSP diagnostics. cursor defaults to the
-    oldest retained byte, accepts an absolute byte offset or eof:-N:bytes /
-    eof:-N:lines. limit_bytes defaults to 16384. Nonempty grep searches the
-    entire retained raw stream snapshot as a case-sensitive RE2 expression;
+    defaults to stdout, or stderr for LSP diagnostics. Recorded jobs read the
+    full saved stream from byte zero; other jobs start at the oldest retained
+    byte. cursor accepts an absolute byte offset or eof:-N:bytes / eof:-N:lines.
+    limit_bytes defaults to 16384. Nonempty grep searches all available raw
+    bytes in a fixed stream snapshot as a case-sensitive RE2 expression;
     literal=true matches text and case_sensitive=false ignores case. With grep,
     omit cursor. It creates a completed virtual job containing matching physical
     lines and returns its new job_id, grep_origin metadata and first page. Page
-    that new job's stdout using next_cursor without repeating grep. Cursors
-    refer to the virtual output, not original source positions. Later source
-    writes do not change matches; normal capture eviction can still discard
-    output. truncated and grep_origin.truncated disclose retention loss. status
-    is scheduler status, not assignment_status. strip_ansi defaults to true for
-    presentation only; matching always uses raw bytes. Set false to read raw
-    output.
+    that new job's stdout using next_cursor without repeating grep; offsets are
+    in the matching output, not the source. Matches do not update with the
+    source. truncated and grep_origin.truncated signal retention loss. status is
+    scheduler status, not a child's assignment outcome. strip_ansi defaults to
+    true for display; grep always matches raw bytes.
 job_stop:
   description: >-
-    Stop an accessible command process group with job_id. With child_id, main
-    can close a retained coding child and its owned jobs, returning label,
-    child_id, child_turn_id, job_id, child_state closed and latest
-    assignment_status. job_id results keep scheduler status even for subagents,
-    not semantic assignment status. For watch jobs, stops observation only,
-    never the external workload. Supply exactly one identifier.
+    Supply exactly one identifier. Use job_id to stop an accessible command
+    process group or active assignment; status is scheduler status. Main can use
+    child_id to close a coding child and its jobs, freeing the slot. For watch
+    jobs, stops observation only, not the external workload.
 lsp_query:
   description: >-
     Query an accessible live language server by job_id; use job_list to find
@@ -136,13 +129,10 @@ read:
   description: >-
     Read UTF-8 text, directory entries, or binary files supported by
     runtime_context.binary_files (formats and byte limits). Binary reads send
-    original bytes as native attachments without conversion; omit offset and
-    limit. PNG/JPEG/non-animated GIF images are detected from contents.
-    Previously read binary attachments may become unavailable; you receive an
-    explicit notice instead of silently substituted contents. For
-    text/directories, offset is a 1-based line or sorted entry number (default
-    1); limit defaults to 200. Continue with next_offset. Paths may be absolute
-    or relative to cwd. An empty binary_files catalog disables native reads.
+    native attachments; omit offset and limit. For text/directories, offset is a
+    1-based line or sorted entry number (default 1); limit defaults to 200.
+    Continue with next_offset. Paths may be absolute or relative to cwd. An
+    empty binary_files catalog disables native reads.
 shell:
   description: >-
     Run command with /bin/sh and set -eu; strict=false disables errexit/nounset.
@@ -156,21 +146,23 @@ shell:
     completion is delivered as a notification. Inspect exit_code: a nonzero
     command exit is a job result, not a tool error. Output returns complete
     stdout/stderr when within output_bytes (default 8192, range 1–8192
-    combined). Larger output uses output_mode: head, tail or head_tail
-    (default). Per-stream selection metadata identifies omitted bytes and
-    head/tail boundaries; use job_read for retained gaps. protocol=lsp runs in
-    background with no execution deadline unless supplied, and connects
-    stdin/stdout to lsp_query. Use tmux_watch_run for work that must survive TTC
-    exit. strip_ansi defaults to true for model output, including progress and
-    completion; false preserves raw presentation. Raw captures are always
-    retained. Selection budgets and metadata count source bytes, not cleaned
-    text; omitted head/tail ranges are cleaned independently. LSP stdout is
-    untouched.
+    combined). Larger output uses output_mode: head, tail or head_tail (default
+    without recording). Optional record_dir saves raw stdout, stderr and
+    completion metadata; its parent must exist and the directory must not.
+    Relative paths use cwd, not workdir. Recorded previews default to tail and
+    report the record path and any record_error independent of exit_code.
+    job_read can page or grep the full saved streams. Shell ownership and
+    deadlines are unchanged. record_dir is not supported for LSP. protocol=lsp
+    runs in background with no execution deadline unless supplied, and connects
+    the server to lsp_query. Use tmux_run for work that must survive TTC exit.
+    strip_ansi defaults to true for model output, including progress and
+    completion; false preserves raw presentation. Output limits count source
+    bytes; LSP stdout is not stripped.
   notes:
     descendant_pipes: >
       Descendants kept output pipes open after the shell exited. Run the long
-      command directly with background=true, or use tmux_watch_run for durable
-      work outside this runtime.
+      command directly with background=true, or use tmux_run for durable work
+      outside this runtime.
 skill:
   description: >-
     Load instructions from a SKILL.md by exact catalog name. Choose name from
@@ -184,34 +176,27 @@ subagent:
     children (including idle retained children) and running /btw asides share a
     limit of %d slots. Close unused retained children with
     job_stop(child_id=...) to free slots; follow-ups reuse the existing slot.
-    Set persistent on every assignment; it retains conversation context, not
-    executable work. Every assignment cleans up commands, watchers and timers
-    before finishing. Supply child_id to follow up on an idle retained child;
-    omit label or repeat its existing normalized label. Optional job_read_grants
-    lists job IDs to grant read-only access on delivery; grants accumulate for
-    the child's lifetime across assignments. They allow job_list and job_read
-    including grep, not job_stop or lsp_query, and do not subscribe to job
-    completion or change await. Calls wait for the answer by default;
-    background=true returns a job_id immediately and delivers the answer on
-    completion. easy defaults to false; set easy=true only for a new child when
-    the assignment is bounded, low-risk, and has clear, readily verifiable
-    success criteria. The easy model is shown in the runtime context; consider
-    its suitability, not just the task's length. Use the main model for
-    uncertain, subtle, cross-cutting or high-impact work, including critical
-    independent reviews. Verify results; completion does not imply correctness.
-    Follow-ups retain the child's model. Child-specific results and completion
-    notifications expose assignment_status and child_state; check
-    assignment_status, not ok, for the outcome. Background launch results may
-    observe fast completion, but the answer arrives only in the completion
-    notification. Failed or cancelled assignments return the last assistant text
-    with a partial-work/side-effect warning and durable full-transcript paths,
-    or an explicit export error. Use job_read for bounded raw output. Generic
-    job surfaces retain scheduler status even for subagents. Outcomes and child
-    states are snapshots, not current-state guarantees. Success normally leaves
-    a persistent child idle; failure or cancellation closes it. Background
-    controls waiting, not lifespan. Steer running assignments with child_steer.
-    Child handles survive compaction, not session changes, restoration or exit.
-tmux_watch_run:
+    Set persistent on every assignment. With persistent=true, success normally
+    leaves the child idle for follow-up; failure or cancellation closes it.
+    Child commands, watchers and timers end with the assignment, regardless of
+    persistent or background. Follow up with an idle child_id and omit label or
+    reuse its label; use child_steer for running assignments. Optional
+    job_read_grants gives the child job_list and job_read access across
+    follow-ups, not job_stop, lsp_query or completion notifications. Calls wait
+    for the answer by default. With background=true, use the completion
+    notification for the answer even if the launch result already says finished.
+    Set easy=true only for a new child when the assignment is bounded, low-risk,
+    and has clear, readily verifiable success criteria. The easy model is shown
+    in the runtime context; consider its suitability, not just the task's
+    length. Use the main model for uncertain, subtle, cross-cutting or
+    high-impact work, including critical independent reviews. Verify results;
+    completion does not imply correctness. Follow-ups retain the child's model.
+    Check assignment_status, not ok, for the outcome; use job_list if current
+    child_state is uncertain. Failed or cancelled assignments can leave partial
+    changes: inspect the warning and any transcript paths. Handoffs include
+    tracked_file_count; use child_diff to inspect TTC-tracked edits and job_read
+    for bounded raw output.
+tmux_run:
   description: >-
     Launch command (a shell string) in a new detached tmux session and
     automatically observe it with a local background job. record_dir is absolute
@@ -222,19 +207,17 @@ tmux_watch_run:
     record_dir, tmux session/pane and local job_id for job_read, job_list and
     job_stop. The session closes when the workload exits. Stopping the watcher
     or exiting TTC stops observation only, not the workload. Reattach later with
-    watch(record_dir=...). strip_ansi defaults to true for model views; false
-    preserves raw output. Durable record files always retain raw bytes.
-watch:
+    tmux_run_reattach(record_dir=...). strip_ansi defaults to true for model
+    views; false preserves raw output. Durable record files always retain raw
+    bytes.
+tmux_run_reattach:
   description: >-
-    Reattach to a saved run created by tmux_watch_run. record_dir is absolute or
+    Reattach to a saved run created by tmux_run. record_dir is absolute or
     relative to cwd. Returns a background job_id usable with job_read, job_list
-    and job_stop. Completion is delivered as a notification. No execution
-    deadline is imposed. Stopping the watcher or exiting TTC stops observation
-    only, never the recorder or workload. A missing completion record after
-    recorder death means unknown outcome, not success. Runs and logs in tmux
-    survive TTC exit; watcher handles do not. strip_ansi defaults to true for
-    model views; false preserves raw output. Durable record files always retain
-    raw bytes.
+    and job_stop. Completion is delivered as a notification. Stopping the
+    watcher or exiting TTC stops observation only, not the workload. A missing
+    completion record after recorder death means unknown outcome, not success.
+    strip_ansi defaults to true for model output; saved logs stay raw.
 wakeup_update:
   description: >-
     Atomically update an active reminder identified by wakeup_id or name; both
@@ -258,10 +241,10 @@ wakeup_schedule:
   description: >-
     Schedule reminder message under name, using exactly one of at (RFC3339
     timestamp with timezone) or delay_seconds. repeat_seconds makes it
-    recurring; omit for a one-shot reminder. Reminders arrive as runtime
-    messages to the owning actor. Child assignments cancel and join their timers
-    before finishing; main timers last until canceled or the runtime ends. Use
-    tmux for durable scheduling.
+    recurring; omit for a one-shot reminder. Reminders reach the scheduling
+    actor. Child timers end with their assignment; main timers end when canceled
+    or when TTC exits or switches sessions. Use tmux for scheduling that must
+    outlive TTC.
 web_fetch:
   description: >-
     Fetch HTTP(S) url as format markdown (default), text or html. Returns a

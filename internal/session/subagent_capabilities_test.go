@@ -23,7 +23,7 @@ func assertChildCapabilities(t *testing.T, r *Runtime, request llm.Request) {
 	mainQuestion := false
 	for _, definition := range r.Tools.Definitions() {
 		mainQuestion = mainQuestion || definition.Name == "question"
-		if definition.Name != "question" && definition.Name != "subagent" && definition.Name != "child_steer" {
+		if definition.Name != "question" && definition.Name != "subagent" && definition.Name != "child_steer" && definition.Name != "child_diff" {
 			want = append(want, definition)
 		}
 	}
@@ -35,7 +35,7 @@ func assertChildCapabilities(t *testing.T, r *Runtime, request llm.Request) {
 		t.Error("main lost the question tool")
 	}
 	if !reflect.DeepEqual(request.Tools, want) {
-		t.Errorf("child capabilities differ from main minus question/subagent/child_steer plus notify_parent: %v", request.Tools)
+		t.Errorf("child capabilities differ from main minus question/subagent/child_steer/child_diff plus notify_parent: %v", request.Tools)
 	}
 	if request.System != prompts.System+"\n"+prompts.Coding+"\n"+prompts.Child {
 		t.Error("child system does not contain only shared, coding and child guidance")
@@ -130,13 +130,24 @@ func TestSubagentQuestionCallRejectedAndGapReportedToMain(t *testing.T) {
 						// must get the ordinary missing-tool error, not a dialog or
 						// an implicit conversion into a message to the main agent.
 						call := llm.ToolCall{ID: "forbidden-question", Name: "question", Arguments: []byte(`{"questions":[{"id":"dataset","prompt":"Which dataset?"}]}`)}
-						return emit(llm.StreamEvent{Kind: "call", Call: &call})
+						if err := emit(llm.StreamEvent{Kind: "call", Call: &call}); err != nil {
+							return err
+						}
+						diff := llm.ToolCall{ID: "forbidden-diff", Name: "child_diff", Arguments: []byte(`{"child_id":"main/child_test"}`)}
+						return emit(llm.StreamEvent{Kind: "call", Call: &diff})
 					}
 					var last llm.Message
+					var diffRejected bool
 					for _, message := range request.Messages {
 						if message.Type == llm.TypeToolResult && message.CallID == "forbidden-question" {
 							last = message
 						}
+						if message.Type == llm.TypeToolResult && message.CallID == "forbidden-diff" {
+							diffRejected = strings.Contains(message.Content, `"code":"unknown_tool"`)
+						}
+					}
+					if !diffRejected {
+						return fmt.Errorf("child_diff was not rejected by the child dispatcher")
 					}
 					var failure struct {
 						OK    bool `json:"ok"`

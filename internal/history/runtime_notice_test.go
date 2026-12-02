@@ -102,7 +102,7 @@ func TestOmittedChildNoticeViewRestoresOnlyPresentation(t *testing.T) {
 				t.Fatal(err)
 			}
 			finish.TurnID = childTurn
-			seq, err := s.FinishChildTurn(v.ID, finish)
+			seq, err := s.FinishChildTurn(v.ID, &finish)
 			if err != nil {
 				t.Fatal(err)
 			}

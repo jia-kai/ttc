@@ -32,7 +32,7 @@ func TestChildFinishValidationMatchesRecovery(t *testing.T) {
 			case "failed answer":
 				finish.Outcome, finish.Answer = "failed", "unexpected answer"
 			}
-			if _, err := s.FinishChildTurn(source.ID, finish); err == nil {
+			if _, err := s.FinishChildTurn(source.ID, &finish); err == nil {
 				t.Fatal("accepted invalid durable finish")
 			}
 			body, err := json.Marshal(finish)

@@ -52,7 +52,7 @@ func TestFinishChildTurnStateInvariants(t *testing.T) {
 						t.Fatal(err)
 					}
 					finish := ChildFinish{ChildID: "main/child", TurnID: turn, JobID: "job", Outcome: status, Persistent: persistent, ContextState: state}
-					id, err := s.FinishChildTurn(session.ID, finish)
+					id, err := s.FinishChildTurn(session.ID, &finish)
 					validStatus := status == "completed" || status == "failed" || status == "cancelled"
 					validState := state == "closed" || state == "idle" && persistent && status == "completed"
 					if !validStatus || !validState {
@@ -76,7 +76,7 @@ func TestFinishChildTurnStateInvariants(t *testing.T) {
 					if err != nil || decoded.Outcome != status || decoded.ContextState != state {
 						t.Fatal("incorrect saved contract", string(entry.Content), err)
 					}
-					if _, err := s.FinishChildTurn(session.ID, finish); err == nil {
+					if _, err := s.FinishChildTurn(session.ID, &finish); err == nil {
 						t.Fatal("accepted duplicate terminal write")
 					}
 				})

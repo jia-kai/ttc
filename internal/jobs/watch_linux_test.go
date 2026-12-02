@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
 	"ttc/internal/capture"
+	"ttc/internal/prompts"
 	"ttc/internal/watchrun"
 )
 
@@ -82,6 +84,41 @@ func TestWatchCompletionReadAndNotification(t *testing.T) {
 	}
 }
 
+func TestWatchUsesIdentityFromReadBeforeObserverStarts(t *testing.T) {
+	dir, _ := watchFixture(t, true)
+	m := New(context.Background(), nil)
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	m.OnState = func(s Snapshot) {
+		if s.Status != "running" {
+			return
+		}
+		// The launch callback can read the published job before observation begins.
+		page, err := m.Read(ctx, "main", s.ID, ReadOptions{Limit: 100})
+		if err != nil || page["output"] != "complete output\n" {
+			t.Errorf("initial page: %+v %v", page, err)
+			return
+		}
+		path := filepath.Join(dir, "stdout")
+		if err := os.Rename(path, path+".original"); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := os.WriteFile(path, []byte("replacement log\n"), 0600); err != nil {
+			t.Error(err)
+		}
+	}
+	id, err := m.StartWatch("main", dir, "", capture.OutputOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := m.Wait(ctx, "main", id, nil)
+	if err != nil || view.Status != "failed" || !strings.Contains(view.RecordError, prompts.RunLogReplaced) || view.Stdout != "" {
+		t.Fatalf("replacement: %+v %v", view, err)
+	}
+}
+
 func TestWatchLabelAndDetailedCommand(t *testing.T) {
 	dir, identity := watchFixture(t, true)
 	m := New(context.Background(), nil)
@@ -135,8 +172,11 @@ func TestWatchIncompleteOutputPreservesStatusButFails(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	view, err := m.Wait(ctx, "main", id, nil)
-	if err != nil || view.Status != "failed" || view.ExitCode == nil || *view.ExitCode != 0 || !strings.Contains(view.Stderr, "incomplete output") {
+	if err != nil || view.Status != "failed" || view.ExitCode == nil || *view.ExitCode != 0 || !strings.Contains(view.RecordError, "incomplete output") {
 		t.Fatalf("result: %+v %v", view, err)
+	}
+	if view.Stderr != "error stream\n" {
+		t.Fatalf("recording error changed stderr preview: %q", view.Stderr)
 	}
 }
 

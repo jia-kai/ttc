@@ -20,10 +20,13 @@ history/ reversible edits. This defines the complete v1 target;
   process adoption or durable scheduler. Long-lived work belongs in tmux;
   detaching keeps TTC running. `rail` has a separate ephemeral sandbox
   supervisor/ tmux socket registry, not agent-job or conversation restoration.
-  `watch-run` records externally owned work in durable files; runtime watchers
-  only observe those files and never adopt or signal the external workload.
+  `tmux_run` launches an externally owned recorder; runtime watchers only
+  observe its files and never adopt or signal the external workload.
+  `shell(record_dir=...)` uses the same raw-stream recorder but retains its
+  runtime-owned process group. Recorded `job_read` pages and searches a file
+  snapshot at its observed EOF; previews never determine what remains readable.
 - Exit, `/new`, `/clear` and main-session loads cancel/join model work,
-  children, shell/LSP groups and timers. Child inspection stays in the current
+  children, shell/LSP groups and timers. Live child handles stay in the current
   runtime.
 - Compaction preserves live state. Completion handlers resolve the current
   session at commit. A routing read lock covers child commits/file tools; main
@@ -124,8 +127,9 @@ One Go module uses direct construction and small interfaces at their consumers:
 | `internal/context`           | Request projection and budgets                       |
 | `internal/tui`               | Composer, windows, sidebar and login rendering       |
 | `internal/jobs`              | Process groups, managed tasks and external observers |
-| `internal/watchrun`          | External wrapper records, byte logs and observation  |
-| `internal/capture`           | Shared bounded stream rings and cursors              |
+| `internal/watchrun`          | External workload launch and observation             |
+| `internal/runlog`            | Raw stream recording, file identity and metadata     |
+| `internal/capture`           | Stream paging and previews over rings or saved files |
 | `internal/scratch`           | Sticky root and verified private UID directory       |
 | `internal/rail`              | Workdir-scoped Bubblewrap mounts and tmux lifecycle  |
 | `internal/skills`            | Local/embedded discovery and precedence              |

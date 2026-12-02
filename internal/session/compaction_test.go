@@ -233,7 +233,7 @@ func TestChildHistoryExportPreservesModelVisibleJobOutput(t *testing.T) {
 
 func TestChildHistoryExportPreservesWatchIdentityWithoutLiveInspector(t *testing.T) {
 	messages := []llm.Message{
-		{Type: llm.TypeAssistant, Calls: []llm.ToolCall{{ID: "watch", Name: "watch", Arguments: json.RawMessage(`{"record_dir":"relative-run"}`)}}},
+		{Type: llm.TypeAssistant, Calls: []llm.ToolCall{{ID: "watch", Name: "tmux_run_reattach", Arguments: json.RawMessage(`{"record_dir":"relative-run"}`)}}},
 		{Type: llm.TypeToolResult, CallID: "watch", Content: `{"job_id":"job_watch","kind":"watch","label":"python train.py --epochs=10","record_dir":"/resolved/relative-run","status":"running"}`},
 	}
 	r, _ := runtimeFixture(t, nil)

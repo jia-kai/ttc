@@ -351,11 +351,9 @@ func TestInspectWatchIdentityIsCapturedBeforeLaunch(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), `"record_dir":`) {
 		t.Fatal("watch JSON contract lost record_dir", string(data), err)
 	}
-	// Presentation is based on the captured identity, not mutable snapshots.
-	m.mu.Lock()
-	m.jobs[id].view.RecordDir = "changed"
-	m.jobs[id].view.Label = "changed"
-	m.mu.Unlock()
+	// Editing a returned snapshot cannot redirect later recorded reads.
+	launch.Job.RecordDir = "changed"
+	launch.Job.Label = "changed"
 	inspection, err := m.Inspect(ctx, "main", id)
 	if err != nil || !reflect.DeepEqual(inspection.Spec.Fields, want) || inspection.Output[0].Text != "complete output\n" {
 		t.Fatalf("watch inspector refreshed immutable identity: %+v, %v", inspection, err)

@@ -1,0 +1,199 @@
+package capture
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func fileFixture(t *testing.T, raw string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "stdout")
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestFilePagesMatchRingWithoutEviction(t *testing.T) {
+	for _, suffix := range []string{"", "\n"} {
+		raw := "empty\n\n你好A\xff\x1b[31mred\x1b[0m\n" + strings.Repeat("x", fileReadChunk+1) + "\nlast" + suffix
+		file, err := OpenFile(fileFixture(t, raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = file.Close() })
+		ring := NewPool(2 * len(raw)).NewBuffer(len(raw))
+		_, _ = io.WriteString(ring, raw)
+		cursors := []string{"", "9", "17", "eof:0:bytes", "eof:0:lines", "eof:-3:bytes", "eof:-1:lines", "eof:-2:lines", "eof:-100:lines", "eof:-999999:bytes", "eof:1:bytes", "eof:-2", "eof:-2:runes", "-1", strconv.Itoa(len(raw) + 1)}
+		for _, cursor := range cursors {
+			for _, limit := range []int{1, 2, 3, 5, 4096, 65536} {
+				for _, strip := range []bool{false, true} {
+					want, wantErr := ring.ReadView(cursor, limit, strip)
+					got, gotErr := file.ReadView(context.Background(), cursor, limit, strip)
+					if (wantErr == nil) != (gotErr == nil) || wantErr != nil && wantErr.Error() != gotErr.Error() || got.Output != want.Output || got.NextCursor != want.NextCursor || got.Start != want.Start || got.End != want.End || got.Truncated {
+						t.Fatalf("cursor=%q limit=%d strip=%t: got [%d,%s) (%d bytes) %v; want [%d,%s) (%d bytes) %v", cursor, limit, strip, got.Start, got.NextCursor, len(got.Output), gotErr, want.Start, want.NextCursor, len(want.Output), wantErr)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestFileSnapshotIdentityAndEOF(t *testing.T) {
+	ctx := context.Background()
+	path := fileFixture(t, "one\n")
+	var log FileLog
+	old, err := log.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	writer, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.WriteString("two\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	current, err := log.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current.Close()
+	for f, want := range map[*FileSnapshot]string{old: "one\n", current: "one\ntwo\n"} {
+		page, err := f.ReadView(ctx, "", 64, false)
+		if err != nil || page.Output != want || page.End != int64(len(want)) {
+			t.Fatal(page, err)
+		}
+	}
+	if err := os.Truncate(path, 4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := log.Open(path); err == nil {
+		t.Fatal("accepted log shrink")
+	}
+	if _, err := current.ReadView(ctx, "", 64, false); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal("expected fixed EOF to surface shrink", err)
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := log.Open(path); err == nil {
+		t.Fatal("accepted replaced log")
+	}
+	page, err := old.ReadView(ctx, "", 64, false)
+	if err != nil || page.Output != "one\n" {
+		t.Fatal(page, err)
+	}
+}
+
+func TestFileRejectsSpecialFilesAndReportsMissing(t *testing.T) {
+	regular := fileFixture(t, "target")
+	dir := filepath.Dir(regular)
+	symlink, fifo := filepath.Join(dir, "symlink"), filepath.Join(dir, "fifo")
+	if err := os.Symlink(regular, symlink); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(fifo, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{fifo, dir, symlink} {
+		if f, err := OpenFile(path); err == nil {
+			_ = f.Close()
+			t.Fatalf("opened special file %s", path)
+		}
+	}
+	if _, err := OpenFile(filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
+
+func TestFileOutputSelectionMatchesFullRing(t *testing.T) {
+	ctx := context.Background()
+	const out = "\x1b[31m世head\x1b[0m\n" + "middle output\n" + "\x1b[32m尾end\x1b[0m\n"
+	const errout = "error\n"
+	stdout, err := OpenFile(fileFixture(t, out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdout.Close()
+	stderr, err := OpenFile(fileFixture(t, errout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stderr.Close()
+	pool := NewPool(1024)
+	a, b := pool.NewBuffer(512), pool.NewBuffer(512)
+	_, _ = io.WriteString(a, out)
+	_, _ = io.WriteString(b, errout)
+	for _, mode := range []string{"head", "tail", "head_tail"} {
+		for _, budget := range []int{1, 8, 16, 23, 4096} {
+			for _, strip := range []bool{false, true} {
+				opts := OutputOptions{Mode: mode, Bytes: budget, StripANSI: &strip}
+				gotA, gotB := SelectFileOutput(ctx, stdout, stderr, opts)
+				wantA, wantB := SelectOutput(a, b, opts)
+				if gotA != wantA || gotB != wantB {
+					t.Fatalf("mode=%s budget=%d strip=%t: got %+v %+v, want %+v %+v", mode, budget, strip, gotA, gotB, wantA, wantB)
+				}
+			}
+		}
+	}
+	gotA, gotB := SelectFileOutput(ctx, stdout, nil, OutputOptions{Mode: "head", Bytes: 8})
+	if gotA.Output != "世" || gotA.HeadBytes != 8 || gotA.TotalBytes != int64(len(out)) || gotA.OmittedBytes != int64(len(out)-8) || gotB != (Selection{}) {
+		t.Fatal(gotA, gotB)
+	}
+	if err := stdout.Close(); err != nil {
+		t.Fatal(err)
+	}
+	gotA, _ = SelectFileOutput(ctx, stdout, nil, OutputOptions{})
+	if gotA.CleaningError == "" || gotA.OmittedBytes != int64(len(out)) {
+		t.Fatal(gotA)
+	}
+}
+
+func TestFileExactCleanReplayAndBoundedTail(t *testing.T) {
+	ctx := context.Background()
+	prefix := strings.Repeat("x", 2*MaxCleanReplayBytes)
+	raw := prefix + "\x1b]0;secret" + strings.Repeat("y", MaxCleanReplayBytes+10) + "\x07\x1b[31mword\x1b[0m\n\n "
+	file, err := OpenFile(fileFixture(t, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.ReadView(ctx, strconv.Itoa(len(prefix)+30), 4, true); err != nil {
+		t.Fatal(err)
+	}
+	cursor := strconv.Itoa(len(raw) - 25)
+	if _, err := file.ReadView(ctx, cursor, 4, true); !errors.Is(err, errCleanReplay) {
+		t.Fatalf("expected explicit long-control replay error, got %v", err)
+	}
+	page, err := file.ReadView(ctx, cursor, 4, false)
+	if err != nil || page.Output != "yyyy" {
+		t.Fatal(page, err)
+	}
+	page, err = file.ReadView(ctx, "eof:-3:bytes", 64, true)
+	if err != nil || page.Output != "\n\n " {
+		t.Fatal(page, err)
+	}
+	rawTail, err := file.TailView(ctx, 0, 3, false)
+	if err != nil || rawTail != "\n\n " {
+		t.Fatal(rawTail, err)
+	}
+	tail, err := file.TailView(ctx, 1, 14, true)
+	if err != nil || tail != "word\n" {
+		t.Fatal(tail, err)
+	}
+}

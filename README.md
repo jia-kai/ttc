@@ -80,8 +80,9 @@ status, and captured output.
 
 Build on Linux with Go 1.26.5 or later. `make` generates embedded
 [prompt assets](prompt/README.md) before compiling. Install `rg` for recursive
-file search and GNU `diff` (`diffutils` on Arch) for edit previews. If `diff` is
-unavailable, edits still work, but previews are unavailable.
+file search and GNU `diff` (`diffutils` on Arch) for edit previews and child
+diffs. If `diff` is unavailable, edits still work, but previews and text line
+counts may be unavailable.
 
 OpenAI is the only compiled production provider and the default
 (`--provider openai`). TTC uses ChatGPT subscription authentication, not API

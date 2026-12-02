@@ -80,8 +80,8 @@ cleaner.
 
 ## Long-running work
 
-When available, use `tmux_watch_run` for work that must outlive TTC. It creates
-a detached session, captures stdout/stderr and completion records, and starts a
+When available, use `tmux_run` for work that must outlive TTC. It creates a
+detached session, captures stdout/stderr and completion records, and starts a
 local watcher automatically. Choose a durable record directory with an existing
 parent and an absent final directory; do not add manual logging or status-file
 wrappers. Keep ordinary builds and tests in `shell(background=true)` instead.
@@ -98,11 +98,11 @@ TTC sessions:
 ```
 
 Use the returned `job_id` with `job_read` for captured output. To resume
-observation in a later TTC session, pass the saved `record_dir` to `watch`.
-Session/pane IDs are available for direct tmux inspection or control. The
-session closes when the workload exits, but records remain. Stopping a watcher
-stops observation only, never the workload. Missing completion after recorder
-death means unknown outcome, not success.
+observation in a later TTC session, pass the saved `record_dir` to
+`tmux_run_reattach`. Session/pane IDs are available for direct tmux inspection
+or control. The session closes when the workload exits, but records remain.
+Stopping a watcher stops observation only, never the workload. Missing
+completion after recorder death means unknown outcome, not success.
 
 Keep interactive editors, debuggers and shells in ordinary tmux panes using the
 inspection/input workflow above. For an existing workload without durable
@@ -120,7 +120,6 @@ task-specific message and the requested or appropriate interval. Cancel it with
 that recurring monitoring was not established. Do not use a blocking foreground
 sleep as a progress timer.
 
-TTC jobs and timers survive compaction but end on session switch or exit; tmux
-work continues. Reestablish monitoring when requested after returning. Keep
+Reestablish monitoring when requested after returning to a tmux run. Keep
 complete failure diagnostics before reproducing a problem, then fix and verify
 within the user's scope. Do not stop the tmux task just because monitoring ends.

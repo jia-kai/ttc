@@ -80,17 +80,34 @@ func SelectOutput(stdout, stderr *Buffer, options OutputOptions) (Selection, Sel
 	p := stdout.pool
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	a, b := min(stdout.size, (options.Bytes+1)/2), min(stderr.size, options.Bytes/2)
-	spare := options.Bytes - a - b
-	extra := min(spare, stdout.size-a)
-	a += extra
-	b += min(spare-extra, stderr.size-b)
+	a, b := outputBudgets(int64(stdout.size), int64(stderr.size), options.Bytes)
 	x, y := stdout.selectOutput(options.Mode, a), stderr.selectOutput(options.Mode, b)
 	if StripEnabled(options.StripANSI) {
 		stdout.cleanSelection(&x)
 		stderr.cleanSelection(&y)
 	}
 	return x, y
+}
+
+func outputBudgets(stdoutSize, stderrSize int64, budget int) (int, int) {
+	a, b := min(stdoutSize, int64((budget+1)/2)), min(stderrSize, int64(budget/2))
+	spare := int64(budget) - a - b
+	extra := min(spare, stdoutSize-a)
+	return int(a + extra), int(b + min(spare-extra, stderrSize-b))
+}
+
+func outputSegments(mode string, size int64, budget int) (head, tail int) {
+	if size <= int64(budget) {
+		return int(size), 0
+	}
+	switch mode {
+	case "head":
+		return budget, 0
+	case "tail":
+		return 0, budget
+	default: // head_tail
+		return (budget + 1) / 2, budget / 2
+	}
 }
 
 func (b *Buffer) cleanSelection(s *Selection) {
@@ -111,19 +128,9 @@ func (b *Buffer) cleanSelection(s *Selection) {
 
 func (b *Buffer) selectOutput(mode string, budget int) Selection {
 	s := Selection{TotalBytes: b.total, LostPrefixBytes: b.total - int64(b.size)}
-	if b.size <= budget {
-		s.HeadBytes = b.size
-	} else {
-		switch mode {
-		case "head":
-			s.HeadBytes = b.boundary(budget, false)
-		case "tail":
-			s.TailBytes = b.size - b.boundary(b.size-budget, true)
-		case "head_tail":
-			s.HeadBytes = b.boundary((budget+1)/2, false)
-			s.TailBytes = b.size - b.boundary(b.size-budget/2, true)
-		}
-	}
+	head, tail := outputSegments(mode, int64(b.size), budget)
+	s.HeadBytes = b.boundary(head, false)
+	s.TailBytes = b.size - b.boundary(b.size-tail, true)
 	data := make([]byte, s.HeadBytes+s.TailBytes)
 	for i := 0; i < s.HeadBytes; i++ {
 		data[i] = b.at(i)

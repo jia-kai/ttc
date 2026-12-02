@@ -38,7 +38,7 @@ func TestLoadCompactionBoundaryDeliversPendingChildAnswer(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					finish, err = r.Store.FinishChildTurn(source, history.ChildFinish{ChildID: actor, TurnID: turn, JobID: "job_completed", Outcome: "completed", ContextState: "closed", ResultEntry: result, Answer: "Storage verified; 35 tests passed."})
+					finish, err = r.Store.FinishChildTurn(source, &history.ChildFinish{ChildID: actor, TurnID: turn, JobID: "job_completed", Outcome: "completed", ContextState: "closed", ResultEntry: result, Answer: "Storage verified; 35 tests passed."})
 					cancel()
 					if err != nil {
 						return err

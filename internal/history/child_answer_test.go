@@ -29,7 +29,7 @@ func TestReadChildAnswerUsesImmutableAssignmentMetadata(t *testing.T) {
 			}
 			easy := true
 			finish := ChildFinish{ChildID: child, Label: "Original label", Easy: &easy, TurnID: turn, JobID: "job_old", Outcome: "completed", ContextState: "idle", Persistent: true, ResultEntry: response, Answer: "preview"}
-			seq, err := s.FinishChildTurn(session.ID, finish)
+			seq, err := s.FinishChildTurn(session.ID, &finish)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -271,7 +271,7 @@ func TestReadChildAnswerPointLookupPlansAndLineageScale(t *testing.T) {
 	}
 	easy := false
 	finish := ChildFinish{ChildID: child, Label: "Saved label", Easy: &easy, TurnID: turn, JobID: "saved-job", Outcome: "completed", ContextState: "closed", ResultEntry: response}
-	seq, err := s.FinishChildTurn(session.ID, finish)
+	seq, err := s.FinishChildTurn(session.ID, &finish)
 	if err != nil {
 		t.Fatal(err)
 	}

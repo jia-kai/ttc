@@ -49,6 +49,8 @@ func (b *toolResultBudget) deliver(r *Runtime, session string, original tool.Rec
 	var fields struct {
 		JobID            json.RawMessage `json:"job_id"`
 		ChildID          json.RawMessage `json:"child_id"`
+		ChildTurnID      json.RawMessage `json:"child_turn_id"`
+		TrackedFileCount json.RawMessage `json:"tracked_file_count"`
 		Status           json.RawMessage `json:"status"`
 		ExitCode         json.RawMessage `json:"exit_code"`
 		Signal           json.RawMessage `json:"signal"`
@@ -62,6 +64,7 @@ func (b *toolResultBudget) deliver(r *Runtime, session string, original tool.Rec
 		}
 		for key, field := range map[string]json.RawMessage{
 			"job_id": fields.JobID, "child_id": fields.ChildID, "status": fields.Status,
+			"child_turn_id": fields.ChildTurnID, "tracked_file_count": fields.TrackedFileCount,
 			"exit_code": fields.ExitCode, "signal": fields.Signal,
 			"assignment_status": fields.AssignmentStatus, "child_state": fields.ChildState,
 		} {

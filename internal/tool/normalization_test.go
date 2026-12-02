@@ -31,12 +31,17 @@ func TestWatchLabelNormalization(t *testing.T) {
 	r, w, _, _ := toolFixture(t)
 	manager := jobs.New(context.Background(), nil)
 	defer manager.Close()
-	AddWatch(r, manager, w)
-	AddTmuxWatchRun(r, manager, w)
-	for _, name := range []string{"watch", "tmux_watch_run"} {
+	AddTmuxRunReattach(r, manager, w)
+	AddTmuxRun(r, manager, w)
+	for _, obsolete := range []string{"watch", "tmux_watch_run"} {
+		if _, ok := r.Get(obsolete); ok {
+			t.Fatalf("registered compatibility alias %q", obsolete)
+		}
+	}
+	for _, name := range []string{"tmux_run_reattach", "tmux_run"} {
 		codec, _ := r.Get(name)
 		arguments := json.RawMessage(`{"command":"true","record_dir":"record","label":"line\nbreak"}`)
-		if name == "watch" {
+		if name == "tmux_run_reattach" {
 			arguments = json.RawMessage(`{"record_dir":"record","label":"line\nbreak"}`)
 		}
 		call, err := codec.DecodeCall(1, arguments)
