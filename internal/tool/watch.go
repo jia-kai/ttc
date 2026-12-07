@@ -53,7 +53,7 @@ func normalizeWatchLabel(label *string) []InputWarning {
 	return AdjustedInput("label", original, value)
 }
 
-// AddTmuxRun registers durable detached launches with runtime-local observation.
+// AddTmuxRun registers durable launches in new tmux windows with local observation.
 func AddTmuxRun(r *Registry, m *jobs.Manager, w *workspace.Manager) {
 	addTmuxRun(r, m, w, watchrun.TmuxLauncher{})
 }
@@ -73,13 +73,7 @@ func addTmuxRun(r *Registry, m *jobs.Manager, w *workspace.Manager, launcher wat
 			dir = w.Path(a.Workdir)
 		}
 		launch, err := launcher.Launch(ctx, a.Command, a.Label, w.Path(a.RecordDir), dir)
-		result := map[string]any{"session_name": launch.SessionName, "record_dir": launch.RecordDir}
-		if launch.SessionID != "" {
-			result["session_id"] = launch.SessionID
-		}
-		if launch.PaneID != "" {
-			result["pane_id"] = launch.PaneID
-		}
+		result := map[string]any{"record_dir": launch.RecordDir}
 		if err != nil {
 			result["status"] = "launch_failed"
 			if launch.Started {
@@ -114,6 +108,27 @@ func addTmuxRun(r *Registry, m *jobs.Manager, w *workspace.Manager, launcher wat
 		result["watcher"] = view
 		return result, nil
 	}, func(a *tmuxWatchArgs) []InputWarning { return normalizeWatchLabel(&a.Label) })
+}
+
+// AddTmuxRunStop registers termination of the workload identified by its records.
+func AddTmuxRunStop(r *Registry, w *workspace.Manager) {
+	type args struct {
+		RecordDir string `json:"record_dir"`
+	}
+	Register(r, "tmux_run_stop", prompts.ToolDescription("tmux_run_stop"), map[string]any{"record_dir": Property("string")}, []string{"record_dir"}, func(a args) error {
+		return Required("record_dir", a.RecordDir)
+	}, func(ctx context.Context, _ Execution, a args) (any, error) {
+		dir := w.Path(a.RecordDir)
+		finished, err := watchrun.Stop(ctx, dir)
+		if err != nil {
+			return nil, err
+		}
+		status := "signal_sent"
+		if finished {
+			status = "already_finished"
+		}
+		return map[string]string{"record_dir": dir, "status": status}, nil
+	})
 }
 
 // AddTmuxRunReattach registers observation of externally owned watch-run records. The

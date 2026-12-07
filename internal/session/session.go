@@ -212,6 +212,7 @@ func (r *Runtime) resetLiveWork() {
 	tool.AddShell(r.Tools, r.Jobs, r.Workspace, r)
 	tool.AddTmuxRunReattach(r.Tools, r.Jobs, r.Workspace)
 	tool.AddTmuxRun(r.Tools, r.Jobs, r.Workspace)
+	tool.AddTmuxRunStop(r.Tools, r.Workspace)
 	tool.AddWeb(r.Tools, httpClient(), r.searchConfig)
 	tool.AddSkills(r.Tools, r.Skills)
 	r.addWakeupTools()

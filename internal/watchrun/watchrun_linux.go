@@ -19,6 +19,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"ttc/internal/prompts"
 	"ttc/internal/runlog"
 )
@@ -29,6 +31,8 @@ import (
 // duration. The known command status is preserved; descendants are not adopted
 // or killed by this deadline.
 const DrainTimeout = 5 * time.Second
+
+const escalatedStopIdentityVersion = 2
 
 // Identity is written once before launching a workload. Linux boot and process
 // start identities prevent PID reuse from being mistaken for a live wrapper.
@@ -55,20 +59,28 @@ type Completion struct {
 }
 
 func processIdentity(pid int) (start, state string, err error) {
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	fields, err := readProcessStat(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
 		return "", "", err
+	}
+	return fields[19], fields[0], nil
+}
+
+func readProcessStat(path string) ([]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
 	}
 	// comm is parenthesized and may itself contain spaces and parentheses.
 	end := strings.LastIndexByte(string(b), ')')
 	if end < 0 {
-		return "", "", errors.New(prompts.WatchInvalidProcessStat)
+		return nil, errors.New(prompts.WatchInvalidProcessStat)
 	}
 	fields := strings.Fields(string(b[end+1:]))
 	if len(fields) < 20 {
-		return "", "", errors.New(prompts.WatchShortProcessStat)
+		return nil, errors.New(prompts.WatchShortProcessStat)
 	}
-	return fields[19], fields[0], nil
+	return fields, nil
 }
 
 // processGone reports whether a /proc/<pid>/stat lookup lost its process.
@@ -97,17 +109,24 @@ func Run(recordDir string, argv []string, stdin io.Reader, stdout, stderr io.Wri
 	if _, err := rand.Read(token[:]); err != nil {
 		return 1, fmt.Errorf("generate watch-run identity: %w", err)
 	}
-	id := Identity{Version: 1, ID: hex.EncodeToString(token[:]), PID: os.Getpid(), Start: start, Boot: strings.TrimSpace(string(boot)), Command: argv, StartedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	id := Identity{Version: escalatedStopIdentityVersion, ID: hex.EncodeToString(token[:]), PID: os.Getpid(), Start: start, Boot: strings.TrimSpace(string(boot)), Command: argv, StartedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	record, err := runlog.Create(recordDir)
 	if err != nil {
 		return 1, fmt.Errorf("create unique record directory: %w", err)
 	}
+	// Once the identity is published, a stop request may arrive immediately.
+	// Queue it until the child starts instead of taking the default action.
+	signals := make(chan os.Signal, 16)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, stopRequestSignal)
+	defer signal.Stop(signals)
 	if err = runlog.AtomicJSON(recordDir, "identity.json", id); err != nil {
 		return 1, errors.Join(err, record.Finish())
 	}
 	c := Completion{ID: id.ID, ExitCode: 1}
 	out, errout := record.Writers(stdout, stderr)
-	code, runErr := execute(argv, stdin, out, errout, &c)
+	code, runErr := execute(argv, stdin, out, errout, signals, &c, func() error {
+		return runlog.AtomicJSON(recordDir, stopAcknowledgementFile, id.ID)
+	})
 	runErr = errors.Join(runErr, record.Finish())
 	c.ExitCode = code
 	c.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -120,7 +139,7 @@ func Run(recordDir string, argv []string, stdin io.Reader, stdout, stderr io.Wri
 	return code, runErr
 }
 
-func execute(argv []string, stdin io.Reader, stdout, stderr io.Writer, c *Completion) (int, error) {
+func execute(argv []string, stdin io.Reader, stdout, stderr io.Writer, signals <-chan os.Signal, c *Completion, acknowledgeStop func() error) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin = stdin
 	pipes, err := runlog.AttachPipes(cmd)
@@ -134,42 +153,52 @@ func execute(argv []string, stdin io.Reader, stdout, stderr io.Writer, c *Comple
 	// also checks the parent PID after installing Pdeathsig to close the fork race.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	signals := make(chan os.Signal, 16)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
-	defer signal.Stop(signals)
 	if err = cmd.Start(); err != nil {
 		pipes.Close()
 		return 1, err
 	}
 	pipes.Start(stdout, stderr)
-	done := make(chan struct{})
-	joined := make(chan struct{})
+	done := make(chan error, 1)
+	joined := make(chan error, 1)
+	drainUntil := make(chan time.Time, 1)
 	go func() {
-		defer close(joined)
-		for {
-			select {
-			case s := <-signals:
-				_ = syscall.Kill(-cmd.Process.Pid, s.(syscall.Signal))
-			case <-done:
-				return
-			}
-		}
+		joined <- superviseGroup(cmd.Process.Pid, signals, done, drainUntil, acknowledgeStop)
 	}()
+	// Keep the leader's PID reserved until forwarding stops. cmd.Wait can
+	// reap the child before returning (for example, while draining stdin).
+	var exited unix.Siginfo
+	var waitErr error
+	for {
+		waitErr = unix.Waitid(unix.P_PID, cmd.Process.Pid, &exited, unix.WEXITED|unix.WNOWAIT, nil)
+		if !errors.Is(waitErr, syscall.EINTR) {
+			break
+		}
+	}
+	if waitErr != nil {
+		// No WNOWAIT result means we cannot assert that the PID is reserved.
+		done <- waitErr
+	}
+	// Keep supervision active while draining: the leader may have exited but
+	// left children in its group holding output pipes open.
+	drainErr := pipes.DrainWithExtension(DrainTimeout, drainUntil)
+	if waitErr == nil {
+		close(done)
+	}
+	stopErr := <-joined
 	err = cmd.Wait()
-	close(done)
-	<-joined
-	// Do not forward to the numeric process group after direct exit while draining.
-	drainErr := pipes.Drain(DrainTimeout)
-	code := cmd.ProcessState.ExitCode()
-	if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		c.Signal = ws.Signal().String()
-		code = 128 + int(ws.Signal())
+	code := 1
+	if state := cmd.ProcessState; state != nil {
+		code = state.ExitCode()
+		if ws, ok := state.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			c.Signal = ws.Signal().String()
+			code = 128 + int(ws.Signal())
+		}
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		err = nil
 	}
-	return code, errors.Join(err, drainErr)
+	return code, errors.Join(waitErr, stopErr, err, drainErr)
 }
 
 func readMetadata(path string) ([]byte, error) {
@@ -195,7 +224,7 @@ func ReadIdentity(dir string) (Identity, error) {
 	if err = json.Unmarshal(b, &id); err != nil {
 		return id, err
 	}
-	if id.Version != 1 || id.ID == "" || id.PID <= 0 || id.Start == "" || id.Boot == "" || len(id.Command) == 0 {
+	if (id.Version != 1 && id.Version != escalatedStopIdentityVersion) || id.ID == "" || id.PID <= 0 || id.Start == "" || id.Boot == "" || len(id.Command) == 0 {
 		return id, errors.New(prompts.WatchInvalidIdentity)
 	}
 	return id, nil

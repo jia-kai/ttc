@@ -193,16 +193,47 @@ RunLogTruncated: recorded output file was truncated.
 RunLogReplaced: recorded output file was replaced.
 WatchInvalidCompletion: invalid external-run completion.
 WatchOutcomeUnknown: recorder is gone; command outcome is unknown.
+WatchStopReadIdentity: "could not read run identity: %w"
+WatchStopPidFD:
+  "could not open a process descriptor for the run; safe signaling requires
+  Linux pidfd support: %w"
+WatchStopSignal: "could not signal the recorder: %w"
+WatchStopLegacyRecorder:
+  this older recorder does not support automatic escalation; no signal was sent.
+WatchStopSignalGroup: "could not send %s to the workload process group: %w"
+WatchStopInspectGroup: "could not inspect the workload process group: %w"
+WatchStopGroupStillLive:
+  the workload process group still has live members after SIGKILL.
+WatchStopInvalidAcknowledgement:
+  the recorder's stop acknowledgement does not match this run.
+WatchStopUnacknowledged:
+  the recorder did not acknowledge the stop request; check run status before
+  retrying.
+WatchStopUnverified:
+  could not verify that the recorder still owns the run logs; no signal was
+  sent.
 RunLogDrainIncomplete:
   "output drain exceeded %s after command exit; recorded output is incomplete"
 RunLogChanged: "recorded output changed outside the recorder: %s"
 RunLogLaunchFailure: "could not launch shell with record directory %s: %w"
 RunLogNonregularFile: recorded output and metadata must be regular files.
 RunLogMetadataTooLarge: run metadata exceeds the 64 KiB limit.
+TmuxRunInvalidServer:
+  could not verify the tmux server; check the inherited TMUX setting.
+TmuxRunFindServer: "could not connect to the tmux server: %w"
+TmuxRunFindSession: "could not inspect the managed tmux session: %w"
+TmuxRunCreateSession: "could not create the managed tmux session: %w"
+TmuxRunSessionMissing:
+  the managed tmux session did not remain available after creation.
+TmuxRunSessionConflict:
+  the managed session name is already in use by an unrecognized tmux session;
+  refusing to use it.
+TmuxRunSessionPending:
+  the managed tmux session did not finish initialization within 5 seconds.
 TmuxWatchReadinessTimeout:
   recorder did not become ready within 5 seconds; the workload may still be
-  running. Inspect the returned session and record_dir before retrying; use
-  tmux_run_reattach when records become available.
+  running. Inspect record_dir before retrying; use tmux_run_reattach when
+  records become available.
 
 # Compact job-label fallbacks; exact commands are available through inspection.
 JobLabelShell: Shell command

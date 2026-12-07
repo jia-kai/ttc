@@ -94,7 +94,7 @@ job_stop:
     Supply exactly one identifier. Use job_id to stop an accessible command
     process group or active assignment; status is scheduler status. Main can use
     child_id to close a coding child and its jobs, freeing the slot. For watch
-    jobs, stops observation only, not the external workload.
+    jobs, stops observation only; use tmux_run_stop to request a workload stop.
 lsp_query:
   description: >-
     Query an accessible live language server by job_id; use job_list to find
@@ -161,8 +161,8 @@ shell:
   notes:
     descendant_pipes: >
       Descendants kept output pipes open after the shell exited. Run the long
-      command directly with background=true, or use tmux_run for durable work
-      outside this runtime.
+      command directly with background=true, or use tmux_run for work that must
+      outlive TTC.
 skill:
   description: >-
     Load instructions from a SKILL.md by exact catalog name. Choose name from
@@ -198,18 +198,14 @@ subagent:
     for bounded raw output.
 tmux_run:
   description: >-
-    Launch command (a shell string) in a new detached tmux session and
-    automatically observe it with a local background job. record_dir is absolute
-    or relative to cwd; workdir defaults to cwd. Its parent must exist and its
-    final directory must not exist. Captures stdout, stderr and completion in
-    durable records. Optional label names the job. No execution deadline is
-    imposed. Completion is delivered as a notification. Returns the durable
-    record_dir, tmux session/pane and local job_id for job_read, job_list and
-    job_stop. The session closes when the workload exits. Stopping the watcher
-    or exiting TTC stops observation only, not the workload. Reattach later with
-    tmux_run_reattach(record_dir=...). strip_ansi defaults to true for model
-    views; false preserves raw output. Durable record files always retain raw
-    bytes.
+    Run a shell command that must survive TTC exit, without an execution
+    deadline. Works outside tmux; requires tmux 3.2+ on PATH. Supply command and
+    a new record_dir under an existing parent. Relative paths and the default
+    workdir use the workspace. Use job_read with the returned job_id to read
+    logs; the watcher notifies on completion. job_stop stops only observation;
+    use tmux_run_stop to stop the workload and tmux_run_reattach to resume
+    observation. Check saved records before retrying an ambiguous launch.
+    strip_ansi defaults to true for output views; saved logs stay raw.
 tmux_run_reattach:
   description: >-
     Reattach to a saved run created by tmux_run. record_dir is absolute or
@@ -218,6 +214,13 @@ tmux_run_reattach:
     watcher or exiting TTC stops observation only, not the workload. A missing
     completion record after recorder death means unknown outcome, not success.
     strip_ansi defaults to true for model output; saved logs stay raw.
+tmux_run_stop:
+  description: >-
+    Request a workload stop using only record_dir. No watcher is required or
+    stopped. signal_sent acknowledges the request, not exit; already_finished
+    means the records show completion. Check the watcher or use
+    tmux_run_reattach to confirm exit or before retrying an unacknowledged
+    request.
 wakeup_update:
   description: >-
     Atomically update an active reminder identified by wakeup_id or name; both

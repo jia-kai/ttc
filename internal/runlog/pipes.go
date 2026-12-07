@@ -65,20 +65,35 @@ func (p *Pipes) Start(stdout, stderr io.Writer) {
 // keep a stream open past timeout, close the read ends and report incompleteness.
 // A blocked sink can delay the join even after closing the pipes.
 func (p *Pipes) Drain(timeout time.Duration) error {
+	return p.DrainWithExtension(timeout, nil)
+}
+
+// DrainWithExtension also accepts an absolute deadline from the supervisor,
+// so a planned shutdown can finish before inherited streams are closed.
+func (p *Pipes) DrainWithExtension(timeout time.Duration, extend <-chan time.Time) error {
+	started := time.Now()
+	until := started.Add(timeout)
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	var err error
 	deadline := timer.C
-	for range 2 {
+	for remaining := 2; remaining > 0; {
 		select {
 		case e := <-p.done:
 			err = errors.Join(err, e)
+			remaining--
+		case later := <-extend:
+			extend = nil
+			if later.After(until) {
+				until = later
+				timer.Reset(time.Until(until))
+			}
 		case <-deadline:
-			err = errors.Join(err, fmt.Errorf(prompts.RunLogDrainIncomplete, timeout))
+			err = errors.Join(err, fmt.Errorf(prompts.RunLogDrainIncomplete, until.Sub(started)))
 			_ = p.out.read.Close()
 			_ = p.errout.read.Close()
 			deadline = nil
-			err = errors.Join(err, <-p.done)
+			extend = nil
 		}
 	}
 	return err

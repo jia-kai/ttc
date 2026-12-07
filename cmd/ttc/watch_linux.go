@@ -16,7 +16,7 @@ func newWatchCommand() *cobra.Command {
 	var dir string
 	cmd := &cobra.Command{
 		Use:   "watch-run --record-dir DIR -- COMMAND [ARG...]",
-		Short: "Run a command with durable output and completion records",
+		Short: "Run a command, stream its output, and save output and completion records",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if dir == "" {
 				return errors.New("watch-run requires --record-dir")

@@ -21,8 +21,8 @@ helpful to you:
 Besides conventional tools like file editing, web access, and shell execution,
 TTC also supports the following:
 
-- Background jobs (including long-running jobs managed by independent tmux
-  sessions), subagents, and wakeup timers.
+- Background jobs, subagents, wakeup timers, and
+  [durable runs in the `ttc-runs` tmux session](docs/tools.md#tmux_run).
 - Built-in planning, tmux, LSP and TTC-configuration skills.
 - Image display and confirmed point coordinates delivered to the LLM as a later
   runtime message. Native binary input through `read()`: original PNG/JPEG/
@@ -83,6 +83,9 @@ Build on Linux with Go 1.26.5 or later. `make` generates embedded
 file search and GNU `diff` (`diffutils` on Arch) for edit previews and child
 diffs. If `diff` is unavailable, edits still work, but previews and text line
 counts may be unavailable.
+
+For [durable runs](docs/tools.md#tmux_run), install tmux 3.2 or later on PATH.
+TTC does not need to run inside tmux to launch them.
 
 OpenAI is the only compiled production provider and the default
 (`--provider openai`). TTC uses ChatGPT subscription authentication, not API
@@ -282,9 +285,8 @@ running job in the background without restarting it or resetting its deadline.
 Background completions always notify the agent. See the [tool contracts]
 (docs/tools.md#shell) for limits and normalization warnings.
 
-Background jobs, subagents, and timers belong to the active runtime. Compaction
-preserves them; switching sessions or exiting cancels them. Agents use tmux for
-work that needs to outlive TTC, with the `tmux_watch_run` tool.
+Runtime-owned jobs, subagents, and timers belong to the active runtime.
+Compaction preserves them; switching TTC sessions or exiting cancels them.
 
 Main, child and aside compaction have a **10-minute timeout** and remain
 cancelable. A failed or interrupted main turn pauses automatic notification

@@ -39,11 +39,18 @@ func toolTmuxLauncher(t *testing.T) watchrun.TmuxLauncher {
 	}
 	root := t.TempDir()
 	socket := filepath.Join(root, "tmux.sock")
+	out, err := exec.Command("tmux", "-S", socket, "-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pid} #{session_id} #{pane_id}", "-s", "fixture", "/bin/sleep 60").CombinedOutput()
+	fields := strings.Fields(string(out))
+	if err != nil || len(fields) != 3 {
+		t.Fatalf("start tmux fixture: %v %s", err, out)
+	}
 	t.Cleanup(func() { _ = exec.Command("tmux", "-S", socket, "kill-server").Run() })
+	t.Setenv("TMUX", socket+","+fields[0]+","+strings.TrimPrefix(fields[1], "$"))
+	t.Setenv("TMUX_PANE", fields[2])
 	// An explicit integration run may exercise the built production executable;
 	// ordinary unit tests remain self-contained through the recorder helper.
 	if executable := os.Getenv("TTC_TEST_BINARY"); executable != "" {
-		return watchrun.TmuxLauncher{Executable: executable, TmuxArgs: []string{"-S", socket, "-f", "/dev/null"}}
+		return watchrun.TmuxLauncher{Executable: executable}
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -54,7 +61,7 @@ func toolTmuxLauncher(t *testing.T) watchrun.TmuxLauncher {
 		t.Fatal(err)
 	}
 	t.Setenv("TTC_TOOL_TMUX_HELPER", "1")
-	return watchrun.TmuxLauncher{Executable: helper, TmuxArgs: []string{"-S", socket, "-f", "/dev/null"}}
+	return watchrun.TmuxLauncher{Executable: helper}
 }
 
 func TestTmuxWatchTool(t *testing.T) {
@@ -73,14 +80,15 @@ func TestTmuxWatchTool(t *testing.T) {
 	defer cancel()
 	rec := r.Invoke(ctx, x, "tmux_run", []byte(`{"command":"sleep 0.2; printf durable; exit 9","record_dir":"record","label":"checks"}`))
 	var launch struct {
-		Status      string        `json:"status"`
-		JobID       string        `json:"job_id"`
-		RecordDir   string        `json:"record_dir"`
-		SessionName string        `json:"session_name"`
-		PaneID      string        `json:"pane_id"`
-		Watcher     jobs.Snapshot `json:"watcher"`
+		OK        bool          `json:"ok"`
+		Status    string        `json:"status"`
+		JobID     string        `json:"job_id"`
+		RecordDir string        `json:"record_dir"`
+		Watcher   jobs.Snapshot `json:"watcher"`
 	}
-	if err := json.Unmarshal(rec.Result, &launch); err != nil || launch.Status != "watching" || launch.JobID == "" || launch.PaneID == "" || launch.Watcher.Label != "checks" {
+	dec := json.NewDecoder(strings.NewReader(string(rec.Result)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&launch); err != nil || !launch.OK || launch.Status != "watching" || launch.JobID == "" || launch.Watcher.Label != "checks" {
 		t.Fatalf("launch %s %v", rec.Result, err)
 	}
 	if launch.RecordDir != filepath.Join(w.Root, "record") {
@@ -108,7 +116,7 @@ func TestTmuxWatchAttachmentFailureDoesNotRelaunch(t *testing.T) {
 	launcher := toolTmuxLauncher(t)
 	r, w, x, _ := toolFixture(t)
 	m := jobs.New(context.Background(), nil)
-	m.Close() // The detached launch can succeed even when observation is closed.
+	m.Close() // The launch can succeed even when observation is closed.
 	addTmuxRun(r, m, w, launcher)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -127,4 +135,42 @@ func TestTmuxWatchAttachmentFailureDoesNotRelaunch(t *testing.T) {
 	if out, err := os.ReadFile(filepath.Join(dir, runlog.Stdout)); err != nil || string(out) != "once" {
 		t.Fatalf("external run %q %v", out, err)
 	}
+}
+
+func TestTmuxRunStopTool(t *testing.T) {
+	launcher := toolTmuxLauncher(t)
+	r, w, x, _ := toolFixture(t)
+	m := jobs.New(context.Background(), nil)
+	defer m.Close()
+	addTmuxRun(r, m, w, launcher)
+	AddTmuxRunStop(r, w)
+	stop, _ := r.Get("tmux_run_stop")
+	for _, input := range []string{`{}`, `{"record_dir":""}`, `{"record_dir":"record","signal":"KILL"}`} {
+		if _, err := stop.DecodeCall(1, []byte(input)); err == nil {
+			t.Fatalf("accepted %s", input)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	rec := r.Invoke(ctx, x, "tmux_run", []byte(`{"command":"printf ready; exec sleep 60","record_dir":"record"}`))
+	var launch struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(rec.Result, &launch); err != nil || launch.JobID == "" {
+		t.Fatalf("launch %s: %v", rec.Result, err)
+	}
+	stopRun := func(want string) {
+		t.Helper()
+		rec := r.Invoke(ctx, x, "tmux_run_stop", []byte(`{"record_dir":"record"}`))
+		var result map[string]any
+		if err := json.Unmarshal(rec.Result, &result); err != nil || len(result) != 3 || result["ok"] != true || result["status"] != want || result["record_dir"] != filepath.Join(w.Root, "record") {
+			t.Fatalf("stop: want %s, got %s: %v", want, rec.Result, err)
+		}
+	}
+	stopRun("signal_sent")
+	v, err := m.Wait(ctx, x.Actor, launch.JobID, nil)
+	if err != nil || v.ExitCode == nil || *v.ExitCode != 143 {
+		t.Fatalf("watcher did not observe SIGTERM: %+v %v", v, err)
+	}
+	stopRun("already_finished")
 }

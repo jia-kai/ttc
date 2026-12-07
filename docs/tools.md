@@ -614,25 +614,38 @@ Input: `{path, format?, scope?}`.
   defaults to the workspace. The record parent must exist and its final
   directory must not. Cosmetic watch labels normalize controls/whitespace and
   truncate to at most 64 UTF-8 bytes, reporting changes in input warnings.
-- Requires `tmux` on PATH. Launches a new detached session and automatically
-  creates a local watch job. Records capture stdout, stderr and completion
-  without manual redirection. The session closes when the workload exits;
-  records remain on disk. There is no execution deadline; completion always
-  notifies the observing runtime except during teardown.
+- Requires tmux 3.2 or later on PATH, but not a live tmux pane or `$TMUX_PANE`.
+  If `$TMUX` is unset or empty, TTC uses the default server, starting it with a
+  detached session if needed. Otherwise, TTC uses the inherited socket and
+  verifies that the server PID matches `$TMUX`. Invalid or stale `$TMUX` fails
+  the launch without falling back to the default server.
+- Each launch opens one window without switching focus in `ttc-runs`, a
+  dedicated session created on demand. An existing `ttc-runs` must have the
+  exact session-local marker `@ttc-managed-runs=v1`; otherwise launch refuses to
+  use it. User tmux hooks still apply and can interfere with initialization.
+- The sole recorder pane displays live stdout and stderr and saves both raw
+  streams and completion metadata in `record_dir`. Use the tmux session chooser
+  or, from outside tmux, `tmux attach -t ttc-runs` (add `-S <socket>` for a
+  custom server).
+- There is no execution deadline. Run windows close when their sole panes exit;
+  the `info` window keeps the session open when no runs remain. TTC does not
+  automatically remove the session or records. Closing a run pane or window may
+  interrupt that run; closing `ttc-runs` may interrupt all runs in it. Launch
+  automatically starts a local watch job; completion notifies the observing
+  runtime except during teardown.
 - `strip_ansi` defaults to true for watcher output views. Durable stdout/stderr
   records always retain raw bytes; false selects raw model-facing previews.
-- Result includes absolute `record_dir`, `session_name`, available `session_id`
-  and `pane_id`, and `status`. `watching` includes `job_id` and `watcher`
-  snapshot. `launch_failed` indicates a definite pre-launch failure;
-  `launch_unknown` means launch may have happened. `launched_unobserved` means
-  launch succeeded but readiness or watcher setup failed. Inspect the returned
-  session/records before retrying ambiguous launches; use `tmux_run_reattach` to
-  establish observation.
-- Incomplete launch staging expires after 60 seconds. This is not a workload
-  timeout and never terminates a successfully respawned workload.
-- `job_read` reads saved output, and `job_stop` stops observation only. TTC exit
-  or session switching does not terminate the external workload. Use
-  `tmux_run_reattach` with the saved record directory in a later session.
+- Result includes absolute `record_dir` and `status`. `watching` includes
+  `job_id` and a `watcher` snapshot. No tmux names or IDs or recorder PID are
+  returned, including on failure. `launch_failed` indicates a definite
+  pre-launch failure; `launch_unknown` means launch may have happened.
+  `launched_unobserved` means the window opened but recorder readiness or
+  watcher setup was not confirmed. Check the durable records before retrying an
+  ambiguous launch. Use `tmux_run_reattach` to observe a saved run.
+- `job_read` reads saved output. `job_stop`, TTC exit, and TTC session changes
+  stop observation only. Detaching from tmux does not stop the watcher or the
+  workload; the workload can continue as long as its window remains. Use `shell`
+  for runtime-owned work.
 
 ### `tmux_run_reattach`
 
@@ -659,8 +672,25 @@ Input: `{path, format?, scope?}`.
   records, not a separate source of completion status.
 - Wrapper artifacts are durable externally owned files, not TTC process adoption
   or a durable scheduler. Logs are unbounded on disk; completion previews are
-  bounded. See
-  [external workloads and saved logs](../README.md#external-workloads-and-saved-logs).
+  bounded.
+
+### `tmux_run_stop`
+
+- Input: `{record_dir:string}`. Relative paths use the workspace. No signal,
+  PID, or tmux ID arguments. No watcher is required or stopped.
+- The verified recorder sends `SIGTERM` to the managed workload process group
+  and arms `SIGKILL` for 5 seconds later, even if the group leader exits first.
+  OS conditions can delay exit; processes detached from the group are not
+  covered. Stopping requires Linux pidfd support and access to the recorder's
+  `/proc` entries. Older live recorders without escalation support cannot be
+  stopped; their completed records are accepted.
+- Returns `{record_dir:string,status:"signal_sent"|"already_finished"}`.
+  `signal_sent` means the recorder acknowledged the stop request and armed
+  escalation, not that the workload exited. Canceling the tool call stops
+  waiting, not an accepted stop request. If no acknowledgement arrives, check
+  the watcher or use `tmux_run_reattach` before retrying. `already_finished`
+  means the records show completion; the recorded exit status belongs to the
+  direct command, not its descendants.
 
 ### `job_list`
 
@@ -763,7 +793,8 @@ Input: `{path, format?, scope?}`.
   preview, then job ID. Resolving it does not read captured output. This is
   scheduler job status even for subagent jobs, not semantic assignment status.
   Already-finished jobs return their existing state. Stopping a `watch` job
-  cancels observation only, not the external wrapper/workload.
+  cancels observation only, not the external wrapper/workload. Use
+  `tmux_run_stop` to request that a durable run stop.
 - Child result:
   `{label:string,child_id:string,child_turn_id:string,job_id:string,child_state:"closed",assignment_status:"completed"|"failed"|"cancelled"}`
   (the full child view). `assignment_status` describes the latest assignment,

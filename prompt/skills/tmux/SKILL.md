@@ -7,14 +7,9 @@ description:
 
 # tmux
 
-This workflow requires `shell`. If it is unavailable, report that tmux
-inspection or control cannot run in this role; inspect supplied logs or propose
-commands instead. With `shell`, use the commands below within the assigned
-scope.
-
-TTC's shell is noninteractive and has no PTY; send interactive input to a tmux
-pane instead. Check `command -v tmux` first. If it is missing, report the
-dependency rather than installing it for inspection.
+Pane inspection and control require `shell` and tmux on PATH. If either is
+unavailable, report it and inspect supplied logs or propose commands instead.
+TTC's shell has no PTY; send interactive input to a tmux pane instead.
 
 ## Find the target
 
@@ -80,46 +75,28 @@ cleaner.
 
 ## Long-running work
 
-When available, use `tmux_run` for work that must outlive TTC. It creates a
-detached session, captures stdout/stderr and completion records, and starts a
-local watcher automatically. Choose a durable record directory with an existing
-parent and an absent final directory; do not add manual logging or status-file
-wrappers. Keep ordinary builds and tests in `shell(background=true)` instead.
-For example, start a local test web server that should remain available across
-TTC sessions:
+Use `shell(background=true)` for ordinary builds and tests. Use `tmux_run` for
+work that must outlive TTC. The tool starts the job in a TTC-managed tmux
+session; it works even if TTC itself is outside tmux. The tool saves output and
+exit status; don't add your logging wrappers.
+
+For example, run a local HTTP server to preview files from a test directory:
 
 ```json
 {
   "command": "python3 -m http.server 8000 --bind 127.0.0.1",
-  "workdir": "/path/to/project",
+  "workdir": "/path/to/project/preview",
   "record_dir": "/path/to/project/runs/web-server-unique",
   "label": "Local test server"
 }
 ```
 
-Use the returned `job_id` with `job_read` for captured output. To resume
-observation in a later TTC session, pass the saved `record_dir` to
-`tmux_run_reattach`. Session/pane IDs are available for direct tmux inspection
-or control. The session closes when the workload exits, but records remain.
-Stopping a watcher stops observation only, never the workload. Missing
-completion after recorder death means unknown outcome, not success.
+Choose a `record_dir` that doesn't exist yet, under an existing parent. Use
+`job_read` for saved output, `tmux_run_reattach` to resume observation, and
+`tmux_run_stop` with `record_dir` to request a stop. `job_stop` only stops
+observation.
 
-Keep interactive editors, debuggers and shells in ordinary tmux panes using the
-inspection/input workflow above. For an existing workload without durable
-records, preserve logs and check its actual exit status; a vanished PID or
-missing success marker proves neither success nor failure. Verify a server with
-a health check or listening socket, not only a startup message.
+For requested periodic checks, use `wakeup_schedule` and cancel the timer with
+`wakeup_cancel` when done. Reattaching does not restore reminders.
 
-TTC scratch is for disposable experiments, not the only copy of important
-results. Use the supplied private scratch path for temporary scripts/sockets; do
-not change `/tmp/ttc` permissions or invent a shared scratch directory.
-
-For requested monitoring, use `wakeup_schedule` when available with a
-task-specific message and the requested or appropriate interval. Cancel it with
-`wakeup_cancel` when monitoring ends. If timer tools are unavailable, report
-that recurring monitoring was not established. Do not use a blocking foreground
-sleep as a progress timer.
-
-Reestablish monitoring when requested after returning to a tmux run. Keep
-complete failure diagnostics before reproducing a problem, then fix and verify
-within the user's scope. Do not stop the tmux task just because monitoring ends.
+Keep interactive editors, debuggers, and shells in ordinary tmux panes.
