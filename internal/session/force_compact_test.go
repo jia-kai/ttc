@@ -353,7 +353,7 @@ func testForceCompactContextRejection(t *testing.T, partialSSE bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, err := r.Jobs.Start("main", "sleep 30", r.Workspace.Root, 0, true, false, capture.OutputOptions{}, "")
+	job, err := r.Jobs().Start("main", "sleep 30", r.Workspace.Root, 0, true, false, capture.OutputOptions{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ func testForceCompactContextRejection(t *testing.T, partialSSE bool) {
 	if readErr != nil || !reflect.DeepEqual(retained, original) || !reflect.DeepEqual(pendingMainNotices(t, r), notices) || !reflect.DeepEqual(r.steers, steers) {
 		t.Fatal("upstream rejection changed prior context or consumed queues", readErr)
 	}
-	if live := r.Jobs.Live(); len(live) != 1 || live[0].ID != job {
+	if live := r.Jobs().Live(); len(live) != 1 || live[0].ID != job {
 		t.Fatal("upstream rejection canceled unrelated live job", live)
 	}
 	if live := r.timers.list(); len(live) != 1 || live[0].ID != timer.ID || live[0].Status != "scheduled" {

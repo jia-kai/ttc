@@ -266,14 +266,14 @@ func TestAdmissionUsesPublishedJobStateAtItsCutoff(t *testing.T) {
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
-	r.Jobs.OnState = func(v jobs.Snapshot) {
+	r.Jobs().OnState = func(v jobs.Snapshot) {
 		if v.Status != "running" {
 			close(entered)
 			<-release
 		}
 		r.publishJob(v)
 	}
-	id, err := r.Jobs.Start("main", "true", r.Workspace.Root, time.Second, true, false, capture.OutputOptions{}, "")
+	id, err := r.Jobs().Start("main", "true", r.Workspace.Root, time.Second, true, false, capture.OutputOptions{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestAdmissionUsesPublishedJobStateAtItsCutoff(t *testing.T) {
 		t.Fatal("terminal publication was not reached")
 	}
 	// The supervisor already observed exit, but its semantic event is unpublished.
-	observed, err := r.Jobs.View("main", id)
+	observed, err := r.Jobs().View("main", id)
 	if err != nil || observed.Status == "running" {
 		t.Fatal(observed, err)
 	}
@@ -303,7 +303,7 @@ func TestAdmissionUsesPublishedJobStateAtItsCutoff(t *testing.T) {
 		t.Fatal(lastStatus, err)
 	}
 	unblock()
-	if _, err := r.Jobs.Wait(context.Background(), "main", id, nil); err != nil {
+	if _, err := r.Jobs().Wait(context.Background(), "main", id, nil); err != nil {
 		t.Fatal(err)
 	}
 	_, cm, err = r.admitMain(context.Background(), turn, r.selection)
@@ -358,12 +358,12 @@ func TestClosingChildJoinsItsBackgroundCommands(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, job := range r.Jobs.Live() {
+			for _, job := range r.Jobs().Live() {
 				if job.Owner == childID {
 					t.Fatal("closed child left an owned process running", job)
 				}
 			}
-			all := r.Jobs.List("main", true)
+			all := r.Jobs().List("main", true)
 			found := false
 			for _, job := range all {
 				if job.Owner == childID && job.Kind == "shell" {

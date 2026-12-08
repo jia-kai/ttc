@@ -92,7 +92,7 @@ func (r *Runtime) prepareSession(id string, mode sessionOpenMode) (preparedSessi
 
 func (r *Runtime) stopLiveWork() {
 	r.stopNaming()
-	r.Jobs.Close()
+	r.Jobs().Close()
 	r.timers.close()
 	r.clearImages()
 }

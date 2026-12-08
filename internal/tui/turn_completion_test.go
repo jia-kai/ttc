@@ -257,7 +257,7 @@ func TestTurnCompletionAutomaticContinuationUsesFrozenReplayCut(t *testing.T) {
 					}
 				}
 				before := r.Current()
-				if _, err := r.Jobs.StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "notification turn", Background: true}, func(context.Context, io.Writer, io.Writer) (jobs.TaskResult, error) { return jobs.TaskResult{}, nil }); err != nil {
+				if _, err := r.Jobs().StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "notification turn", Background: true}, func(context.Context, io.Writer, io.Writer) (jobs.TaskResult, error) { return jobs.TaskResult{}, nil }); err != nil {
 					t.Fatal(err)
 				}
 				select {

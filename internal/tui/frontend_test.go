@@ -135,8 +135,8 @@ func TestSessionSwitchDrainsBackgroundCompletionEvents(t *testing.T) {
 	r.AutoName = false
 	defer func() { cancel(); r.Close() }()
 	closing, release := make(chan struct{}), make(chan struct{})
-	notify := r.Jobs.Notify
-	r.Jobs.Notify = func(v jobs.Snapshot) {
+	notify := r.Jobs().Notify
+	r.Jobs().Notify = func(v jobs.Snapshot) {
 		close(closing)
 		<-release
 		notify(v)
@@ -148,7 +148,7 @@ func TestSessionSwitchDrainsBackgroundCompletionEvents(t *testing.T) {
 			close(release)
 		}
 	}()
-	if _, err := r.Jobs.Start("main", "sleep 30", w.Root, 0, true, true, capture.OutputOptions{}, ""); err != nil {
+	if _, err := r.Jobs().Start("main", "sleep 30", w.Root, 0, true, true, capture.OutputOptions{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	input, writer := io.Pipe()

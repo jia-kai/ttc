@@ -260,7 +260,7 @@ func (r *Runtime) addWakeupTools() {
 			return nil, e
 		}
 		cancel := func() { _, _ = r.timers.stop(x.Actor, v.ID, "") }
-		if !r.Jobs.RegisterOwned(x.Actor, cancel, v.done) {
+		if !r.Jobs().RegisterOwned(x.Actor, cancel, v.done) {
 			cancel()
 			<-v.done
 			return nil, errors.New(prompts.RuntimeEnded)

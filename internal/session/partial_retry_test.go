@@ -348,7 +348,7 @@ func TestPartialRetryAsideRecoversWithoutLeakingOrPublishingPartialAnswer(t *tes
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	result, err := r.Jobs.Wait(ctx, "main", id, nil)
+	result, err := r.Jobs().Wait(ctx, "main", id, nil)
 	if err != nil || result.Status != "completed" || result.Stdout != "Recovered aside answer" || step != 2 {
 		t.Fatal(result, err, step)
 	}

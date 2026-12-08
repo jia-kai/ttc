@@ -69,7 +69,7 @@ func (r *Runtime) compactionFailure(session string, err error) error {
 	r.fatalCompaction = err.Error()
 	r.mu.Unlock()
 	invalid := r.Workspace.Admit(context.Background(), func() error { return r.Store.InvalidateContext(session, err.Error()) })
-	r.Jobs.Close()
+	r.Jobs().Close()
 	r.timers.close()
 	r.clearImages()
 	r.orderMu.Lock()

@@ -165,14 +165,14 @@ func TestTimerCoalescingAndSwitchStopsJobs(t *testing.T) {
 	if len(listed) != 1 || listed[0].ID != wake.ID || listed[0].Last != "delivered" {
 		t.Fatal(listed)
 	}
-	id, e := r.Jobs.Start("main", "sleep 20", r.Workspace.Root, 0, true, true, capture.OutputOptions{}, "")
+	id, e := r.Jobs().Start("main", "sleep 20", r.Workspace.Root, 0, true, true, capture.OutputOptions{}, "")
 	if e != nil {
 		t.Fatal(e)
 	}
 	if _, e = r.Command("/new"); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = r.Jobs.View("main", id); e == nil {
+	if _, e = r.Jobs().View("main", id); e == nil {
 		t.Fatal("old job handle revived")
 	}
 	if len(r.timers.list()) != 0 {
@@ -286,14 +286,14 @@ func TestNamingClaimIsFirstTurnAndDoesNotBlockNextTurn(t *testing.T) {
 func TestBackgroundCompletionNotifiesAndPersistsOutput(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	seedRuntime(t, r, "Start a background research command")
-	id, e := r.Jobs.Start("main", "printf retained-output", r.Workspace.Root, 0, true, true, capture.OutputOptions{}, "")
+	id, e := r.Jobs().Start("main", "printf retained-output", r.Workspace.Root, 0, true, true, capture.OutputOptions{}, "")
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = r.Jobs.Wait(context.Background(), "main", id, nil); e != nil {
+	if _, e = r.Jobs().Wait(context.Background(), "main", id, nil); e != nil {
 		t.Fatal(e)
 	}
-	r.Jobs.Close()
+	r.Jobs().Close()
 	if !r.HasNotifications() {
 		t.Fatal("background completion did not notify model")
 	}
@@ -327,7 +327,7 @@ func TestEarlyBackgroundCompletionHasIndependentDurableCard(t *testing.T) {
 	r.Tools = tool.NewRegistry()
 	tool.Register(r.Tools, "shell", "gated background launch", map[string]any{}, nil, func(struct{}) error { return nil }, func(ctx context.Context, x tool.Execution, _ struct{}) (any, error) {
 		release := make(chan struct{})
-		id, err := r.Jobs.StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "printf output", Background: true}, func(ctx context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
+		id, err := r.Jobs().StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "printf output", Background: true}, func(ctx context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
 			select {
 			case <-release:
 			case <-ctx.Done():
@@ -343,12 +343,12 @@ func TestEarlyBackgroundCompletionHasIndependentDurableCard(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		initial, err := r.Jobs.View("main", id)
+		initial, err := r.Jobs().View("main", id)
 		if err != nil {
 			return nil, err
 		}
 		close(release)
-		if _, err := r.Jobs.Wait(ctx, "main", id, nil); err != nil {
+		if _, err := r.Jobs().Wait(ctx, "main", id, nil); err != nil {
 			return nil, err
 		}
 		select {

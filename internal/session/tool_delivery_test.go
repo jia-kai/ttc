@@ -170,7 +170,7 @@ func TestToolDeliveryCompactsEarlierHistoryBeforeFreshBatch(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			job, err := r.Jobs.Start("main", "sleep 30", r.Workspace.Root, 0, true, true, capture.OutputOptions{}, "unrelated work")
+			job, err := r.Jobs().Start("main", "sleep 30", r.Workspace.Root, 0, true, true, capture.OutputOptions{}, "unrelated work")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -226,7 +226,7 @@ func TestToolDeliveryCompactsEarlierHistoryBeforeFreshBatch(t *testing.T) {
 			if coding != 2 || summaries != 1 || r.checkContext(false) != nil {
 				t.Fatal("continuation failed", coding, summaries)
 			}
-			view, err := r.Jobs.View("main", job)
+			view, err := r.Jobs().View("main", job)
 			if err != nil || view.Status != "running" {
 				t.Fatal("compaction terminated unrelated work", view, err)
 			}

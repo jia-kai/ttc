@@ -328,7 +328,7 @@ func TestConversationExportAsideFreezesMainPrefix(t *testing.T) {
 	close(advanceMain)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	job, err := r.Jobs.Wait(ctx, "main", id, nil)
+	job, err := r.Jobs().Wait(ctx, "main", id, nil)
 	if err != nil || job.Status != "completed" {
 		t.Fatalf("aside job=%+v err=%v", job, err)
 	}

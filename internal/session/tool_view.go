@@ -31,7 +31,7 @@ func (r *Runtime) JobDetail(id, detail string) string {
 	if id == "" {
 		return detail
 	}
-	inspection, err := r.Jobs.Inspect(context.Background(), "main", id)
+	inspection, err := r.Jobs().Inspect(context.Background(), "main", id)
 	if err != nil {
 		return detail + "\nOutput unavailable: " + render.Inline(err.Error())
 	}

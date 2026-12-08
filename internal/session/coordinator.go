@@ -533,8 +533,8 @@ func (c *SessionCoordinator) Close() {
 	c.finalizeOnce.Do(func() {
 		// No admission effect can launch work after this sweep. Assignment cleanup
 		// joins its owned work before its lifecycle entry is retired.
-		if c.runtime.Jobs != nil {
-			c.runtime.Jobs.Close()
+		if manager := c.runtime.Jobs(); manager != nil {
+			manager.Close()
 		}
 		c.runtime.stopNaming()
 		c.executions.mu.Lock()

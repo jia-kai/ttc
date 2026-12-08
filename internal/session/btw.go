@@ -89,7 +89,7 @@ func (r *Runtime) StartBTW(question string) (string, error) {
 	}
 	task := childTask{actor: actor, turn: turn, prompt: question, input: input, tools: tools, aside: true}
 	count := len(r.coordinator.children)
-	for _, v := range r.Jobs.Live() {
+	for _, v := range r.Jobs().Live() {
 		if v.Kind == "btw" {
 			count++
 		}
@@ -101,7 +101,7 @@ func (r *Runtime) StartBTW(question string) (string, error) {
 		return "", err
 	}
 	execution := r.coordinator.executions.begin(actor, "btw", "", r.Generation())
-	id, err := r.Jobs.StartTask(task.actor, jobs.TaskOptions{
+	id, err := r.Jobs().StartTask(task.actor, jobs.TaskOptions{
 		Kind: "btw", Label: string(label), Background: true,
 		Inspector: btwInspector,
 	}, func(ctx context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {

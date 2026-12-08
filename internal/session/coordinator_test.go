@@ -392,7 +392,7 @@ func TestCoordinatorCloseWithoutConsumerJoinsAllExecutionKinds(t *testing.T) {
 	seedRuntime(t, r, "seed")
 	for _, kind := range []string{"subagent", "btw"} {
 		r.coordinator.executions.begin("main/"+kind, kind, "", r.Generation())
-		_, err := r.Jobs.StartTask("main/"+kind, jobs.TaskOptions{Kind: kind, Label: kind, Background: true}, func(ctx context.Context, _ io.Writer, _ io.Writer) (jobs.TaskResult, error) {
+		_, err := r.Jobs().StartTask("main/"+kind, jobs.TaskOptions{Kind: kind, Label: kind, Background: true}, func(ctx context.Context, _ io.Writer, _ io.Writer) (jobs.TaskResult, error) {
 			<-ctx.Done()
 			return jobs.TaskResult{}, ctx.Err()
 		})

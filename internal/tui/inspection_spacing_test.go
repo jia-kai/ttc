@@ -9,9 +9,7 @@ import (
 
 	"ttc/internal/capture"
 	"ttc/internal/graphics"
-	"ttc/internal/jobs"
 	"ttc/internal/render"
-	"ttc/internal/session"
 )
 
 func TestToolInspectionDrawKeepsFieldsCompact(t *testing.T) {
@@ -49,8 +47,8 @@ func TestToolInspectionDrawKeepsFieldsCompact(t *testing.T) {
 }
 
 func TestShellInspectionDrawKeepsMetadataRowsAdjacent(t *testing.T) {
-	manager := jobs.New(context.Background(), nil)
-	defer manager.Close()
+	runtime := coordinatorFrontendFixture(t).frontend.Runtime
+	manager := runtime.Jobs()
 	id, err := manager.Start("main", "printf 'spacing-output'", t.TempDir(), 0, true, false, capture.OutputOptions{}, "spacing fixture")
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +56,6 @@ func TestShellInspectionDrawKeepsMetadataRowsAdjacent(t *testing.T) {
 	if _, err := manager.Wait(context.Background(), "main", id, nil); err != nil {
 		t.Fatal(err)
 	}
-	runtime := &session.Runtime{Jobs: manager}
 	detail := runtime.JobDetail(id, "")
 	for _, kitty := range []bool{false, true} {
 		for _, width := range []int{48, 100} {

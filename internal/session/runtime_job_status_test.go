@@ -79,26 +79,26 @@ func TestRuntimeCommandExitStatusMatchesJobSurfaces(t *testing.T) {
 				command := fmt.Sprintf("exit %d", code)
 				var id string
 				if kind == "shell" {
-					id, err = r.Jobs.Start("main", command, r.Workspace.Root, time.Second, true, false, capture.OutputOptions{}, "")
+					id, err = r.Jobs().Start("main", command, r.Workspace.Root, time.Second, true, false, capture.OutputOptions{}, "")
 				} else {
 					dir := filepath.Join(r.Workspace.Root, "run")
 					if _, err := watchrun.Run(dir, []string{"/bin/sh", "-c", command}, nil, io.Discard, io.Discard); err != nil {
 						t.Fatal(err)
 					}
-					id, err = r.Jobs.StartWatch("main", dir, "", capture.OutputOptions{})
+					id, err = r.Jobs().StartWatch("main", dir, "", capture.OutputOptions{})
 				}
 				if err != nil {
 					t.Fatal(err)
 				}
-				job, err := r.Jobs.Wait(ctx, "main", id, nil)
+				job, err := r.Jobs().Wait(ctx, "main", id, nil)
 				if err != nil || job.Status != "completed" || job.ExitCode == nil || *job.ExitCode != code {
 					t.Fatal("unexpected command completion", job, err)
 				}
-				listed := r.Jobs.List("main", true)
+				listed := r.Jobs().List("main", true)
 				if len(listed) != 1 || listed[0].Status != job.Status || !reflect.DeepEqual(listed[0].ExitCode, job.ExitCode) {
 					t.Fatal("job_list disagrees with completion", listed)
 				}
-				page, err := r.Jobs.Read(ctx, "main", id, jobs.ReadOptions{Limit: 100})
+				page, err := r.Jobs().Read(ctx, "main", id, jobs.ReadOptions{Limit: 100})
 				if err != nil || page["status"] != job.Status || page["exit_code"] != code {
 					t.Fatal("job_read disagrees with completion", page, err)
 				}

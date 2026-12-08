@@ -74,7 +74,7 @@ func TestBTWUsesCapturedModelInputWithoutRebuildingHeader(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	job, err := r.Jobs.Wait(ctx, "main", id, nil)
+	job, err := r.Jobs().Wait(ctx, "main", id, nil)
 	if err != nil || job.Status != "completed" {
 		t.Fatal(job, err)
 	}
@@ -183,7 +183,7 @@ func TestBTWParallelFrozenPrefixReadOnlyAndCounters(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	v, err := r.Jobs.Wait(ctx, "main", id, nil)
+	v, err := r.Jobs().Wait(ctx, "main", id, nil)
 	if err != nil || v.Status != "completed" || !strings.Contains(v.Stdout, "Verified evidence") {
 		t.Fatal(v, err)
 	}
@@ -265,7 +265,7 @@ func TestBTWAdmissionAndCancellation(t *testing.T) {
 	if _, err := r.Command("/new"); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Jobs.Live()) != 0 || r.UsageSnapshot().Totals.Requests != 0 {
+	if len(r.Jobs().Live()) != 0 || r.UsageSnapshot().Totals.Requests != 0 {
 		t.Fatal("reset retained aside jobs or counters")
 	}
 }
@@ -309,7 +309,7 @@ func TestBTWBypassesLocalCapacityAndReportsUpstreamFailure(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			job, err := r.Jobs.Wait(ctx, "main", id, nil)
+			job, err := r.Jobs().Wait(ctx, "main", id, nil)
 			wantStatus := "completed"
 			if rejected {
 				wantStatus = "failed"
@@ -371,7 +371,7 @@ func TestBTWPartialRecoveryDoesNotCompact(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	job, err := r.Jobs.Wait(ctx, "main", id, nil)
+	job, err := r.Jobs().Wait(ctx, "main", id, nil)
 	if err != nil || job.Status != "completed" || calls != 2 || job.Stdout != "Recovered aside answer" {
 		t.Fatal("aside recovery compacted or leaked partial output", job, err, calls)
 	}
@@ -423,7 +423,7 @@ func TestBTWRejectsReadOnlyAndPendingRedo(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, err := r.Store.Session(r.Current())
-	if err != nil || before.RedoTip != after.RedoTip || len(r.Jobs.Live()) != 0 {
+	if err != nil || before.RedoTip != after.RedoTip || len(r.Jobs().Live()) != 0 {
 		t.Fatal("aside changed redo or launched work", after, err)
 	}
 }

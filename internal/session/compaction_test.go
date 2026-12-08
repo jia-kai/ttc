@@ -165,7 +165,7 @@ func TestCompactionRejectsGenuinelyOversizedPrefixWithoutRequest(t *testing.T) {
 	compactionBudget(t, r)
 	seedCompactionHistory(t, r, strings.Repeat("Actual model history. ", 10000))
 	before := r.Current()
-	job, err := r.Jobs.Start("main", "sleep 30", r.Workspace.Root, 0, true, false, capture.OutputOptions{}, "")
+	job, err := r.Jobs().Start("main", "sleep 30", r.Workspace.Root, 0, true, false, capture.OutputOptions{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestCompactionRejectsGenuinelyOversizedPrefixWithoutRequest(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "estimated input") || calls != 0 || r.Current() != before || r.checkContext(false) != nil || !recoverableCompaction(err) {
 		t.Fatal("oversized canonical input was admitted", err, calls)
 	}
-	if live := r.Jobs.Live(); len(live) != 1 || live[0].ID != job {
+	if live := r.Jobs().Live(); len(live) != 1 || live[0].ID != job {
 		t.Fatal("capacity failure canceled unrelated job", live)
 	}
 	if live := r.timers.list(); len(live) != 1 || live[0].ID != timer.ID || live[0].Status != "scheduled" {

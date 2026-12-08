@@ -266,7 +266,7 @@ func TestSidebarInspectsQuietSubagentShellAndRefreshesOutput(t *testing.T) {
 	u.typeText("start child")
 	u.key(tcell.KeyEnter)
 	frame := u.wait(t, "Awaiting events")
-	live := u.runtime.Jobs.Live()
+	live := u.runtime.Jobs().Live()
 	for i := 0; i < len(live); {
 		if live[i].Kind != "shell" {
 			live = append(live[:i], live[i+1:]...)

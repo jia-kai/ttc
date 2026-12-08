@@ -78,11 +78,12 @@ func (c *SessionCoordinator) executeControl(r Request) OperationResult {
 	case RequestConfirmImage:
 		result.Err = c.runtime.ConfirmImage(r.ID, r.Point)
 	case RequestBackground:
+		manager := c.runtime.Jobs()
 		if r.ID != "" {
-			_, result.Err = c.runtime.Jobs.Promote("main", r.ID)
+			_, result.Err = manager.Promote("main", r.ID)
 		} else {
-			for _, job := range c.runtime.Jobs.Foreground("main") {
-				_, err := c.runtime.Jobs.Promote("main", job.ID)
+			for _, job := range manager.Foreground("main") {
+				_, err := manager.Promote("main", job.ID)
 				result.Err = errors.Join(result.Err, err)
 			}
 		}

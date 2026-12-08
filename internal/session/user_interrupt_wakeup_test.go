@@ -103,11 +103,11 @@ func TestUserInterruptNoticePrecedesNextNotificationRun(t *testing.T) {
 			case "job":
 				kind, key = "job_exit", "job_id"
 				var err error
-				id, err = r.Jobs.Start("main", "printf 'completed after interruption\\n'", r.Workspace.Root, time.Second, true, true, capture.OutputOptions{}, "interrupt completion")
+				id, err = r.Jobs().Start("main", "printf 'completed after interruption\\n'", r.Workspace.Root, time.Second, true, true, capture.OutputOptions{}, "interrupt completion")
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := r.Jobs.Wait(ctx, "main", id, nil); err != nil {
+				if _, err := r.Jobs().Wait(ctx, "main", id, nil); err != nil {
 					t.Fatal(err)
 				}
 				// Process exit precedes the completion callback; join its publication
@@ -135,7 +135,7 @@ func TestUserInterruptNoticePrecedesNextNotificationRun(t *testing.T) {
 				if err := r.Store.FinishTurn(turn, "completed"); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := r.Jobs.Wait(ctx, "main", result.JobID, nil); err != nil {
+				if _, err := r.Jobs().Wait(ctx, "main", result.JobID, nil); err != nil {
 					t.Fatal(err)
 				}
 			case "timer":

@@ -143,7 +143,7 @@ func TestSkillRolesAtActualReceivingAndToolBoundaries(t *testing.T) {
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				job, err := r.Jobs.Wait(ctx, "main", id, nil)
+				job, err := r.Jobs().Wait(ctx, "main", id, nil)
 				if err != nil || job.Status != "completed" {
 					t.Fatal(job, err)
 				}
@@ -226,7 +226,7 @@ func TestSkillRolesAsideInheritsRealMainAdmission(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			job, err := r.Jobs.Wait(ctx, "main", id, nil)
+			job, err := r.Jobs().Wait(ctx, "main", id, nil)
 			if err != nil || job.Status != "completed" {
 				t.Fatal(job, err)
 			}

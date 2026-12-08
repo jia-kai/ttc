@@ -42,7 +42,7 @@ func TestJobReadCompletedRowRendersOutputThroughClickInspectAndLoad(t *testing.T
 				output += strings.Repeat("captured fixture\n", 1200)
 			}
 			output += "```\n$x^2$\nOUTPUT-LAST\n"
-			job, err := u.runtime.Jobs.StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "inspector fixture"}, func(_ context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
+			job, err := u.runtime.Jobs().StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "inspector fixture"}, func(_ context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
 				if _, err := io.WriteString(stdout, output); err != nil {
 					return jobs.TaskResult{}, err
 				}
@@ -52,7 +52,7 @@ func TestJobReadCompletedRowRendersOutputThroughClickInspectAndLoad(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := u.runtime.Jobs.Wait(context.Background(), "main", job, nil); err != nil {
+			if _, err := u.runtime.Jobs().Wait(context.Background(), "main", job, nil); err != nil {
 				t.Fatal(err)
 			}
 			args, err := json.Marshal(map[string]any{"job_id": job, "limit_bytes": 22000})
@@ -203,7 +203,7 @@ func TestRealShellInspectorUpdatesExpandedCaptureAndInterrupts(t *testing.T) {
 	u.key(tcell.KeyEscape)
 	u.key(tcell.KeyEscape)
 	u.wait(t, "Turn interrupted")
-	jobs := u.runtime.Jobs.List("main", true)
+	jobs := u.runtime.Jobs().List("main", true)
 	if len(jobs) != 1 || jobs[0].Status != "cancelled" {
 		t.Fatal(jobs)
 	}

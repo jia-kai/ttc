@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	contextbuild "ttc/internal/context"
@@ -70,7 +71,7 @@ type Inference interface {
 // Runtime owns exactly one main session, and joins transient work before switching it.
 // SessionCoordinator serializes foreground execution and owns asynchronous human
 // admission. Synchronous Run/RunInput/Command remain serialized runtime entries;
-// Interrupt, CancelForeground and model preferences are concurrent-safe.
+// Interrupt, CancelForeground, job manager lookup and model preferences are concurrent-safe.
 type Runtime struct {
 	Store             *history.Store
 	Workspace         *workspace.Manager
@@ -83,7 +84,7 @@ type Runtime struct {
 	Tools             *tool.Registry
 	defaultTools      []llm.ToolDefinition // Owned immutable default schemas for this runtime config; never aliases Tools.
 	searchConfig      tool.WebSearchConfig // Operator settings, excluded from model context/history.
-	Jobs              *jobs.Manager
+	jobManager        atomic.Pointer[jobs.Manager]
 	coordinator       *SessionCoordinator // Owns live admission, publication and execution identities.
 	Emit              func(Event)         // Optional observer, configured before work. Coordinator dispatch invokes it outside shared locks.
 	ctx               context.Context
@@ -175,7 +176,7 @@ func (r *Runtime) resetLiveWork() {
 	r.namingCtx, r.namingCancel = context.WithCancel(r.ctx)
 	r.namingDone = nil
 	r.Tools = tool.NewRegistry()
-	r.Jobs = jobs.New(r.ctx, func(v jobs.Snapshot) {
+	manager := jobs.New(r.ctx, func(v jobs.Snapshot) {
 		result, _ := json.Marshal(v)
 		// Summary identity is independent of inspection customization.
 		args, _ := json.Marshal(map[string]string{"label": v.Label})
@@ -199,9 +200,9 @@ func (r *Runtime) resetLiveWork() {
 			r.emit(Event{Kind: "btw_result", Text: md.Detail, EntryID: entry, SessionID: sessionID})
 		}
 	})
-	r.Jobs.OnState = r.publishJob
+	manager.OnState = r.publishJob
 	w := newWakeups(r.ctx, r.publishTimer)
-	w.release = r.Jobs.ReleaseOwned
+	w.release = manager.ReleaseOwned
 	r.mu.Lock()
 	r.timers = w
 	r.mu.Unlock()
@@ -209,9 +210,9 @@ func (r *Runtime) resetLiveWork() {
 	r.questions.pending = nil
 	r.questions.mu.Unlock()
 	tool.AddFiles(r.Tools, r.Workspace)
-	tool.AddShell(r.Tools, r.Jobs, r.Workspace, r)
-	tool.AddTmuxRunReattach(r.Tools, r.Jobs, r.Workspace)
-	tool.AddTmuxRun(r.Tools, r.Jobs, r.Workspace)
+	tool.AddShell(r.Tools, manager, r.Workspace, r)
+	tool.AddTmuxRunReattach(r.Tools, manager, r.Workspace)
+	tool.AddTmuxRun(r.Tools, manager, r.Workspace)
 	tool.AddTmuxRunStop(r.Tools, r.Workspace)
 	tool.AddWeb(r.Tools, httpClient(), r.searchConfig)
 	tool.AddSkills(r.Tools, r.Skills)
@@ -228,7 +229,13 @@ func (r *Runtime) resetLiveWork() {
 	for i := range r.defaultTools {
 		r.defaultTools[i].Parameters = append(json.RawMessage(nil), r.defaultTools[i].Parameters...)
 	}
+	r.jobManager.Store(manager)
 }
+
+// Jobs returns the current job manager. A session reset closes and replaces the
+// manager; callers should fetch it for each operation rather than cache it.
+// Read-only operations may race with a reset and see the retiring manager.
+func (r *Runtime) Jobs() *jobs.Manager { return r.jobManager.Load() }
 
 // Current returns the conversation pointer used by completion writers.
 func (r *Runtime) Current() string { r.mu.Lock(); defer r.mu.Unlock(); return r.current }
@@ -627,7 +634,7 @@ func (r *Runtime) Command(text string) (string, error) {
 		b, err := json.MarshalIndent(tree, "", "  ")
 		return string(b), err
 	case "/jobs":
-		b, _ := json.MarshalIndent(r.Jobs.List("main", true), "", "  ")
+		b, _ := json.MarshalIndent(r.Jobs().List("main", true), "", "  ")
 		return string(b), nil
 	case "/timers":
 		b, _ := json.MarshalIndent(r.timers.list(), "", "  ")

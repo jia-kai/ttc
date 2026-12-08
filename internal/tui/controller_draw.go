@@ -90,7 +90,7 @@ func (c *frontendController) drawFrame() error {
 		width, height := c.screen.Size()
 		c.sidebar.bounds(width, height, c.fullscreen)
 		if !c.commandBusy && c.sidebar.width > 0 {
-			c.sidebar.update(c.frontend.Runtime.UsageSnapshot(), c.frontend.Runtime.Jobs.Live(), c.frontend.Runtime.LiveTimers())
+			c.sidebar.update(c.frontend.Runtime.UsageSnapshot(), c.frontend.Runtime.Jobs().Live(), c.frontend.Runtime.LiveTimers())
 		}
 		if c.renderer != nil {
 			var size tcell.WindowSize

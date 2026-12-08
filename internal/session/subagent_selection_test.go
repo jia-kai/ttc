@@ -19,7 +19,7 @@ func TestSubagentRequiresExplicitPersistence(t *testing.T) {
 		if !strings.Contains(string(record.Result), "persistent must be explicitly true or false") {
 			t.Fatalf("missing persistence: %s", record.Result)
 		}
-		if len(r.ChildViews("main")) != 0 || len(r.Jobs.List("main", true)) != 0 {
+		if len(r.ChildViews("main")) != 0 || len(r.Jobs().List("main", true)) != 0 {
 			t.Fatal("invalid assignment created live state")
 		}
 	}
@@ -88,7 +88,7 @@ func TestSubagentEasySelection(t *testing.T) {
 			if (first["easy"] == true) != tc.easy || r.ChildViews("main")[0].Easy != tc.easy {
 				t.Fatalf("creation lost easy attribution: %v", first)
 			}
-			job, err := r.Jobs.View("main", first["job_id"].(string))
+			job, err := r.Jobs().View("main", first["job_id"].(string))
 			if err != nil || job.Easy != tc.easy {
 				t.Fatalf("job lost easy attribution: %+v, %v", job, err)
 			}
@@ -137,7 +137,7 @@ func TestSubagentEasySelection(t *testing.T) {
 				if (result["easy"] == true) != tc.easy {
 					t.Fatalf("follow-up lost frozen easy attribution: %v", result)
 				}
-				job, err := r.Jobs.View("main", result["job_id"].(string))
+				job, err := r.Jobs().View("main", result["job_id"].(string))
 				if err != nil || job.Easy != tc.easy {
 					t.Fatalf("follow-up job lost easy attribution: %+v, %v", job, err)
 				}

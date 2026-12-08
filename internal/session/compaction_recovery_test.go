@@ -64,7 +64,7 @@ func TestLoadCompactionBoundaryDeliversPendingChildAnswer(t *testing.T) {
 				} else if _, err := r.Command("/load " + source); err != nil {
 					t.Fatal(err)
 				}
-				if !r.HasNotifications() || len(r.ChildViews("main")) != 0 || len(r.Jobs.Live()) != 0 {
+				if !r.HasNotifications() || len(r.ChildViews("main")) != 0 || len(r.Jobs().Live()) != 0 {
 					t.Fatal("load did not recover notices independently of live work")
 				}
 				var summaries, coding int
