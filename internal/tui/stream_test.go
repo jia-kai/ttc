@@ -142,7 +142,7 @@ func TestUnifiedStreamLiveReloadAndReadableRawActions(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var events []session.Event
-	r, err := session.New(ctx, store, w, &boundaryUIProvider{}, llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}, "", catalog, tool.WebSearchConfig{}, func(event session.Event) {
+	r, err := session.New(ctx, store, w, &boundaryUIProvider{}, llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}, session.StartupOptions{DisableAutoName: true}, catalog, tool.WebSearchConfig{}, func(event session.Event) {
 		mu.Lock()
 		defer mu.Unlock()
 		events = append(events, event)
@@ -151,7 +151,6 @@ func TestUnifiedStreamLiveReloadAndReadableRawActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	r.AutoName = false
 	if _, err := r.Run(&llm.Message{Type: llm.TypeUserInput, Content: "hello"}); err != nil {
 		t.Fatal(err)
 	}

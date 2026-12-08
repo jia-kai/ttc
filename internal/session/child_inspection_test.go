@@ -166,7 +166,7 @@ func TestChildJobInspectionAcceptedGuidanceAndPersistentReuse(t *testing.T) {
 	firstJob := first["job_id"].(string)
 	inspect := func(id string) jobs.Inspection {
 		t.Helper()
-		inspection, err := r.Jobs().Inspect(context.Background(), "main", id)
+		inspection, err := r.jobs().Inspect(context.Background(), "main", id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +210,7 @@ func TestChildJobInspectionAcceptedGuidanceAndPersistentReuse(t *testing.T) {
 	}
 	assertChildInspectionOutsideRuntimeLocks(t, r, firstJob)
 	releaseFirst()
-	if _, err := r.Jobs().Wait(context.Background(), "main", firstJob, nil); err != nil {
+	if _, err := r.jobs().Wait(context.Background(), "main", firstJob, nil); err != nil {
 		t.Fatal(err)
 	}
 	finished := inspect(firstJob)
@@ -238,7 +238,7 @@ func TestChildJobInspectionAcceptedGuidanceAndPersistentReuse(t *testing.T) {
 		t.Fatal("persistent reuse redirected finished job inspection", old.Spec.Fields)
 	}
 	releaseSecond()
-	if _, err := r.Jobs().Wait(context.Background(), "main", secondJob, nil); err != nil {
+	if _, err := r.jobs().Wait(context.Background(), "main", secondJob, nil); err != nil {
 		t.Fatal(err)
 	}
 	if old := inspect(firstJob); !reflect.DeepEqual(finished.Spec.Fields, old.Spec.Fields) {
@@ -252,7 +252,7 @@ func assertChildInspectionOutsideRuntimeLocks(t *testing.T, r *Runtime, id strin
 	r.routeMu.Lock()
 	r.orderMu.Lock()
 	done := make(chan error, 1)
-	go func() { _, err := r.Jobs().Inspect(context.Background(), "main", id); done <- err }()
+	go func() { _, err := r.jobs().Inspect(context.Background(), "main", id); done <- err }()
 	var err error
 	timedOut := false
 	select {

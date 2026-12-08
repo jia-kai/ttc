@@ -103,7 +103,7 @@ func TestSubagentCapabilitiesAcrossAssignmentsAndParentModelChange(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	if len(r.ChildViews("main")) != 0 || len(r.Jobs().Live()) != 0 || r.PendingQuestion() != nil {
+	if len(r.ChildViews("main")) != 0 || len(r.jobs().Live()) != 0 || r.PendingQuestion() != nil {
 		t.Fatal("disposable assignment retained live state")
 	}
 }
@@ -198,13 +198,13 @@ func TestSubagentQuestionCallRejectedAndGapReportedToMain(t *testing.T) {
 			if err := receive(t, done); err != nil {
 				t.Fatal(err)
 			}
-			jobs := r.Jobs().List("main", true)
+			jobs := r.jobs().List("main", true)
 			if len(jobs) != 1 {
 				t.Fatal(jobs)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			job, err := r.Jobs().Wait(ctx, "main", jobs[0].ID, nil)
+			job, err := r.jobs().Wait(ctx, "main", jobs[0].ID, nil)
 			if err != nil || job.Status != "completed" || !strings.Contains(job.Stdout, answer) {
 				t.Fatal("child failed to exit without user input", job, err)
 			}
@@ -219,7 +219,7 @@ func TestSubagentQuestionCallRejectedAndGapReportedToMain(t *testing.T) {
 			if childRequests.Load() != 2 || !surfaced.Load() {
 				t.Fatal("missing correction or answer in main context", childRequests.Load(), surfaced.Load())
 			}
-			if openedQuestion.Load() || r.PendingQuestion() != nil || len(r.ChildViews("main")) != 0 || len(r.Jobs().Live()) != 0 {
+			if openedQuestion.Load() || r.PendingQuestion() != nil || len(r.ChildViews("main")) != 0 || len(r.jobs().Live()) != 0 {
 				t.Fatal("rejected child call left a form or blocked worker")
 			}
 			var result string

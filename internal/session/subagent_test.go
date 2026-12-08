@@ -250,13 +250,13 @@ func TestBackgroundChildFrozenSelectionAcrossCompaction(t *testing.T) {
 		t.Fatal("compaction did not continue")
 	}
 	close(release)
-	list := r.Jobs().List("main", true)
+	list := r.jobs().List("main", true)
 	if len(list) != 1 {
 		t.Fatal(list)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	v, err := r.Jobs().Wait(ctx, "main", list[0].ID, nil)
+	v, err := r.jobs().Wait(ctx, "main", list[0].ID, nil)
 	if err != nil || v.Status != "completed" {
 		t.Fatal(v, err)
 	}

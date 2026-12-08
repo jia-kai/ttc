@@ -457,8 +457,8 @@ func TestHTTPMockOpenAIIntegrationTwentyToolTypes(t *testing.T) {
 	if len(r.ChildViews("main")) != 0 {
 		t.Fatal("closed child retained")
 	}
-	if len(r.Jobs().Live()) != 0 {
-		t.Fatal("integration left jobs running", r.Jobs().Live())
+	if len(r.jobs().Live()) != 0 {
+		t.Fatal("integration left jobs running", r.jobs().Live())
 	}
 	var owners int
 	if err := historytest.DB(t, r.Store).QueryRow("SELECT count(DISTINCT undo_owner_turn_id) FROM entries WHERE json_extract(content_json,'$.type')='file_changed'").Scan(&owners); err != nil || owners != 1 {

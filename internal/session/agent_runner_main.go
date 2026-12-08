@@ -90,7 +90,7 @@ func (*mainAgentPolicy) stage(llm.Message)            {}
 func (*mainAgentPolicy) committed(llm.Message, int64) {}
 
 func (p *mainAgentPolicy) complete(_ context.Context, selection llm.Selection, reply llm.Message) (bool, error) {
-	if !p.namingChecked && p.input != nil && p.runtime.AutoName {
+	if !p.namingChecked && p.input != nil && p.runtime.autoName {
 		p.namingChecked = true
 		p.runtime.startNaming(p.turn, selection, *p.input, reply)
 	}

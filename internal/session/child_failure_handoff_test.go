@@ -202,7 +202,7 @@ func TestChildFailureHandoffBackgroundFailureAndCancellation(t *testing.T) {
 				close(release)
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				if _, err := r.Jobs().Wait(ctx, "main", launch["job_id"].(string), nil); err != nil {
+				if _, err := r.jobs().Wait(ctx, "main", launch["job_id"].(string), nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -353,7 +353,7 @@ func TestChildFailureHandoffLocalLaunchFailureForegroundAndBackground(t *testing
 		t.Run(map[bool]string{true: "background", false: "foreground"}[background], func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
 			r.Emit = nil
-			r.Jobs().Close()
+			r.jobs().Close()
 			args, _ := json.Marshal(map[string]any{"persistent": false, "prompt": "investigate", "label": "audit", "background": background})
 			_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: args}})
 			result := childInvocation(t, r, ids[0], string(args))

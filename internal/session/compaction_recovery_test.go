@@ -54,17 +54,16 @@ func TestLoadCompactionBoundaryDeliversPendingChildAnswer(t *testing.T) {
 						t.Fatal(err)
 					}
 					r.Close()
-					restarted, err := New(context.Background(), r.Store, r.Workspace, r.Provider, r.CurrentSelection(), loaded.ID, r.Skills, tool.WebSearchConfig{}, nil)
+					restarted, err := New(context.Background(), r.Store, r.Workspace, r.Provider, r.CurrentSelection(), StartupOptions{AttachSession: loaded.ID, DisableAutoName: true}, r.Skills, tool.WebSearchConfig{}, nil)
 					if err != nil {
 						t.Fatal(err)
 					}
 					r = restarted
-					r.AutoName = false
 					t.Cleanup(r.Close)
 				} else if _, err := r.Command("/load " + source); err != nil {
 					t.Fatal(err)
 				}
-				if !r.HasNotifications() || len(r.ChildViews("main")) != 0 || len(r.Jobs().Live()) != 0 {
+				if !r.HasNotifications() || len(r.ChildViews("main")) != 0 || len(r.jobs().Live()) != 0 {
 					t.Fatal("load did not recover notices independently of live work")
 				}
 				var summaries, coding int
@@ -125,7 +124,7 @@ func TestLoadCompactionBoundaryDeliversPendingChildAnswer(t *testing.T) {
 
 func TestRuntimeInitializationReportsRecoveryReadFailure(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
-	if runtime, err := New(context.Background(), r.Store, r.Workspace, r.Provider, r.CurrentSelection(), "missing", r.Skills, tool.WebSearchConfig{}, nil); err == nil || runtime != nil {
+	if runtime, err := New(context.Background(), r.Store, r.Workspace, r.Provider, r.CurrentSelection(), StartupOptions{AttachSession: "missing"}, r.Skills, tool.WebSearchConfig{}, nil); err == nil || runtime != nil {
 		t.Fatal("missing persisted session did not fail initialization", runtime, err)
 	}
 }

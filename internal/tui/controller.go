@@ -149,7 +149,9 @@ func (c *frontendController) setup(ctx context.Context) error {
 	c.setupInput()
 	c.coordinator = c.frontend.Runtime.Coordinator()
 	c.updates = c.coordinator.Updates()
-	c.coordinator.Start(session.ControlEffects{Reconnect: c.frontend.Reconnect, Login: c.frontend.Login})
+	if err := c.coordinator.Start(session.ControlEffects{Reconnect: c.frontend.Reconnect, Login: c.frontend.Login}); err != nil {
+		return err
+	}
 	c.onClose(c.stopForeground)
 	c.queueGeneration = c.frontend.Runtime.Generation()
 	c.observedGeneration = c.queueGeneration

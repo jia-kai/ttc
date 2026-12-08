@@ -321,14 +321,14 @@ func TestConversationExportAsideFreezesMainPrefix(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("main did not start")
 	}
-	id, err := r.StartBTW("aside-own-question-marker")
+	id, err := r.startBTW("aside-own-question-marker")
 	if err != nil {
 		t.Fatal(err)
 	}
 	close(advanceMain)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	job, err := r.Jobs().Wait(ctx, "main", id, nil)
+	job, err := r.jobs().Wait(ctx, "main", id, nil)
 	if err != nil || job.Status != "completed" {
 		t.Fatalf("aside job=%+v err=%v", job, err)
 	}

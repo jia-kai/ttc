@@ -62,7 +62,7 @@ func TestFailedHistoryLoadPreservesActiveRuntimeAndTargetMetadata(t *testing.T) 
 				t.Fatal(err)
 			}
 			entered := make(chan struct{})
-			if _, err := r.Jobs().StartTask("main", jobs.TaskOptions{Kind: "review", Label: "Keep running", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
+			if _, err := r.jobs().StartTask("main", jobs.TaskOptions{Kind: "review", Label: "Keep running", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
 				close(entered)
 				<-ctx.Done()
 				return jobs.TaskResult{}, ctx.Err()
@@ -79,12 +79,12 @@ func TestFailedHistoryLoadPreservesActiveRuntimeAndTargetMetadata(t *testing.T) 
 			r.images.pending["click"] = pendingImage{view: ImageSnapshot{ID: "click", Actor: "main", Width: 8, Height: 8}, reply: make(chan llm.Message, 1)}
 			r.images.actors["main"] = "click"
 			r.images.mu.Unlock()
-			jobs, generation := r.Jobs(), r.Generation()
+			jobs, generation := r.jobs(), r.Generation()
 			if _, err := r.Command("/load " + target.ID); err == nil || !strings.Contains(err.Error(), "invalid tool exchange") {
 				t.Fatal("invalid history accepted", err)
 			}
-			if r.Current() != current || r.Jobs() != jobs || r.Generation() != generation || len(r.Jobs().Live()) != 1 || r.PendingQuestion() == nil || !r.ImageClickPending("click") {
-				t.Fatal("failed load changed active runtime", r.Current(), r.Generation(), r.Jobs().Live(), r.PendingQuestion(), r.ImageClickPending("click"))
+			if r.Current() != current || r.jobs() != jobs || r.Generation() != generation || len(r.jobs().Live()) != 1 || r.PendingQuestion() == nil || !r.ImageClickPending("click") {
+				t.Fatal("failed load changed active runtime", r.Current(), r.Generation(), r.jobs().Live(), r.PendingQuestion(), r.ImageClickPending("click"))
 			}
 			after, err := r.Store.Session(target.ID)
 			if err != nil || after.EntryTip != target.EntryTip || after.Model.Model.ID != selection.Model.ID {

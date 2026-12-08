@@ -175,12 +175,11 @@ func TestSchema7ChildCompletionMigrationThroughSessionAdmission(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			restarted, err := New(context.Background(), store, w, r.Provider, selection, loaded.ID, catalog, tool.WebSearchConfig{}, nil)
+			restarted, err := New(context.Background(), store, w, r.Provider, selection, StartupOptions{AttachSession: loaded.ID, DisableAutoName: true}, catalog, tool.WebSearchConfig{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(restarted.Close)
-			restarted.AutoName = false
 			assertAPI := func(message llm.Message) {
 				t.Helper()
 				var object map[string]json.RawMessage

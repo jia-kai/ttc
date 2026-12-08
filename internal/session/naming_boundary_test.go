@@ -16,7 +16,7 @@ func TestNamingStartsAtFirstToolBoundaryAndFailureIsVisible(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(map[bool]string{false: "success", true: "failure"}[fail], func(t *testing.T) {
 			r, events := runtimeFixture(t, nil)
-			r.AutoName = true
+			r.autoName = true
 			ready := make(chan struct{})
 			var coding atomic.Int32
 			r.Provider = &childProvider{stream: func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
@@ -97,7 +97,7 @@ func TestNamingStartsAtFirstToolBoundaryAndFailureIsVisible(t *testing.T) {
 
 func TestCompactionCancellationDoesNotWaitForBackgroundNaming(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
-	r.AutoName = true
+	r.autoName = true
 	namingStarted := make(chan struct{})
 	namingStopped := make(chan struct{})
 	var summaryCalls atomic.Int32
@@ -165,7 +165,7 @@ func TestNamingUsesEasySelectionOrFallsBack(t *testing.T) {
 	for _, configured := range []bool{false, true} {
 		t.Run(map[bool]string{false: "fallback", true: "easy"}[configured], func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
-			r.AutoName = true
+			r.autoName = true
 			want := r.CurrentSelection()
 			if configured {
 				want.Model.ID = "easy-fixture"

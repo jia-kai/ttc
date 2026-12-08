@@ -43,7 +43,7 @@ func TestRetainedChildAdmissionFailurePreservesIdleState(t *testing.T) {
 	}
 	requireChildLifecycle(t, first, "completed", "idle")
 	id := first["child_id"].(string)
-	_, err := r.Jobs().StartTask(id, jobs.TaskOptions{Kind: "fixture", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
+	_, err := r.jobs().StartTask(id, jobs.TaskOptions{Kind: "fixture", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
 		<-ctx.Done()
 		return jobs.TaskResult{}, ctx.Err()
 	})
@@ -121,7 +121,7 @@ func TestStopChildSweepsOwnedJobsAfterLateClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owned, err := r.Jobs().StartTask(id, jobs.TaskOptions{Kind: "fixture", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
+	owned, err := r.jobs().StartTask(id, jobs.TaskOptions{Kind: "fixture", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
 		<-ctx.Done()
 		return jobs.TaskResult{}, ctx.Err()
 	})
@@ -132,7 +132,7 @@ func TestStopChildSweepsOwnedJobsAfterLateClose(t *testing.T) {
 	child := &codingChild{id: id, label: "late close", state: "running", turn: turn, assignment: assignment}
 	ready := make(chan struct{})
 	workerErr := make(chan error, 1)
-	job, err := r.Jobs().StartTask(id, jobs.TaskOptions{Kind: "subagent", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
+	job, err := r.jobs().StartTask(id, jobs.TaskOptions{Kind: "subagent", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
 		<-ready
 		// Model a successful persistent worker that already decided not to clean
 		// up owned jobs. StopChild sets closing after that decision but before
@@ -180,7 +180,7 @@ func TestStopChildSweepsOwnedJobsAfterLateClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireChildLifecycle(t, closed, "completed", "closed")
-	if view, err := r.Jobs().View("main", owned); err != nil || view.Status != "cancelled" {
+	if view, err := r.jobs().View("main", owned); err != nil || view.Status != "cancelled" {
 		t.Fatal("StopChild returned without stopping and joining owned job", view, err)
 	}
 	if len(r.ChildViews("main")) != 0 {

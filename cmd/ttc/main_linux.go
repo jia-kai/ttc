@@ -320,7 +320,22 @@ func runAgent(parent context.Context, opts launchOptions, factory providers.Fact
 	if e != nil {
 		return e
 	}
-	runtime, e := session.New(ctx, store, w, p, selection, "", catalog, searchConfig, nil)
+	// Read the preference before New can fork a writable session.
+	rememberedEasy, e := store.LastEasySelection(providerID)
+	if e != nil {
+		return fmt.Errorf("read saved easy model choice: %w", e)
+	}
+	var startupEasy *llm.Selection
+	if rememberedEasy != nil {
+		easy, err := llm.Resolve(providerID, models, rememberedEasy.Model.ID, rememberedEasy.Variant)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ttc: Saved easy model or variant unavailable; using the main model. Use /model to choose.")
+		} else {
+			startupEasy = &easy
+		}
+	}
+	setup := session.StartupOptions{LoadSession: opts.load, DisableAutoName: opts.script != ""}
+	runtime, e := session.New(ctx, store, w, p, selection, setup, catalog, searchConfig, nil)
 	if e != nil {
 		return e
 	}
@@ -329,24 +344,11 @@ func runAgent(parent context.Context, opts launchOptions, factory providers.Fact
 		cancel()
 		runtime.Close()
 	}()
-	rememberedEasy, e := store.LastEasySelection(providerID)
-	if e != nil {
-		return fmt.Errorf("read saved easy model choice: %w", e)
-	}
-	if rememberedEasy != nil {
-		easy, err := llm.Resolve(providerID, models, rememberedEasy.Model.ID, rememberedEasy.Variant)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "ttc: Saved easy model or variant unavailable; using the main model. Use /model to choose.")
-		} else if err := runtime.RestoreEasyModel(easy); err != nil {
+	if startupEasy != nil {
+		if err := runtime.RestoreEasyModel(*startupEasy); err != nil {
 			return fmt.Errorf("restore easy model choice: %w", err)
 		}
 	}
-	if opts.load != "" {
-		if e := runtime.Load(opts.load); e != nil {
-			return e
-		}
-	}
-	runtime.AutoName = opts.script == ""
 	var reconnect func() error
 	if components.Connections != nil {
 		reconnect = components.Connections.Reset

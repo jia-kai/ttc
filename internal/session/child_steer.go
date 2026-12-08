@@ -76,7 +76,7 @@ func (r *Runtime) addChildSteerTool() {
 			return nil, err
 		}
 		a.JobReadGrants = distinctReadGrants(a.JobReadGrants)
-		if err := r.Jobs().ValidateReadGrants(x.Actor, a.JobReadGrants); err != nil {
+		if err := r.jobs().ValidateReadGrants(x.Actor, a.JobReadGrants); err != nil {
 			return nil, tool.Fail("not_found", err.Error())
 		}
 		r.coordinator.childMu.Lock()

@@ -27,13 +27,13 @@ func TestChildDiagnosticsRemainExplicitlyReadableNotAutomaticallyDelivered(t *te
 				child := &codingChild{id: "main/child_test", state: "running"}
 				assignment := &childAssignment{turn: "turn", background: background}
 				notified := make(chan struct{})
-				notify := r.Jobs().Notify
-				r.Jobs().Notify = func(view jobs.Snapshot) {
+				notify := r.jobs().Notify
+				r.jobs().Notify = func(view jobs.Snapshot) {
 					notify(view)
 					close(notified)
 				}
 				ready, release := make(chan struct{}), make(chan struct{})
-				id, err := r.Jobs().StartTask(child.id, jobs.TaskOptions{Kind: "subagent", Background: true}, func(ctx context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
+				id, err := r.jobs().StartTask(child.id, jobs.TaskOptions{Kind: "subagent", Background: true}, func(ctx context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
 					fmt.Fprint(stdout, "preview")
 					fmt.Fprint(stderr, strings.Repeat("PRIVATE_STDERR_SENTINEL\n", 100))
 					close(ready)
@@ -54,7 +54,7 @@ func TestChildDiagnosticsRemainExplicitlyReadableNotAutomaticallyDelivered(t *te
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
 				updates := 0
-				final, err := r.Jobs().Wait(ctx, "main", id, func(view jobs.Snapshot) {
+				final, err := r.jobs().Wait(ctx, "main", id, func(view jobs.Snapshot) {
 					updates++
 					if view.Stderr == "" || !view.Truncated || view.StdoutTruncated {
 						t.Fatal("fixture did not isolate suppressed stderr truncation", view)
@@ -65,7 +65,7 @@ func TestChildDiagnosticsRemainExplicitlyReadableNotAutomaticallyDelivered(t *te
 					}
 					if updates == 1 {
 						if status == "cancelled" {
-							if _, err := r.Jobs().Stop("main", id); err != nil {
+							if _, err := r.jobs().Stop("main", id); err != nil {
 								t.Fatal(err)
 							}
 						} else {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,52 +13,47 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/gdamore/tcell/v3"
-	"ttc/internal/jobs"
 	"ttc/internal/llm"
 	"ttc/internal/render"
+	"ttc/internal/session"
 	"ttc/internal/tool"
 )
 
 func TestJobReadCompletedRowRendersOutputThroughClickInspectAndLoad(t *testing.T) {
 	for _, large := range []bool{false, true} {
 		t.Run(fmt.Sprintf("paged=%v", large), func(t *testing.T) {
-			p := &llm.Script{Responses: []llm.ScriptResponse{{Text: "Ready."}, {}, {Text: "Page captured."}}}
-			u := newQuestionTestUI(t, p)
-			// This exercises inspector paging, not the fixed result-delivery cap.
-			selection := u.runtime.CurrentSelection()
-			selection.Model.Budget.ContextLimit = 128000
-			if err := u.runtime.RequestModel(selection); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := u.runtime.ApplyModel(""); err != nil {
-				t.Fatal(err)
-			}
-			u.typeText("Initialize capture history")
-			u.key(tcell.KeyEnter)
-			u.wait(t, "Turn complete")
 			output := "OUTPUT-FIRST\n"
 			if large {
 				output += strings.Repeat("captured fixture\n", 1200)
 			}
 			output += "```\n$x^2$\nOUTPUT-LAST\n"
-			job, err := u.runtime.Jobs().StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "inspector fixture"}, func(_ context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
-				if _, err := io.WriteString(stdout, output); err != nil {
-					return jobs.TaskResult{}, err
+			p := &llm.Script{}
+			u := newQuestionTestUIWithSetup(t, p, nil, func(r *session.Runtime) {
+				// This exercises inspector paging, not the fixed result-delivery cap.
+				selection := r.CurrentSelection()
+				selection.Model.Budget.ContextLimit = 128000
+				if err := r.RequestModel(selection); err != nil {
+					t.Fatal(err)
 				}
-				_, err := io.WriteString(stderr, "UNREQUESTED-STDERR\n")
-				return jobs.TaskResult{}, err
+				for name, content := range map[string]string{"fixture-out": output, "fixture-err": "UNREQUESTED-STDERR\n"} {
+					if err := os.WriteFile(filepath.Join(r.Workspace.Root, name), []byte(content), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				seedShellFixtures(t, r, shellFixtureCall(t, "inspector fixture", "cat fixture-out; cat fixture-err >&2", false))
+				metadata := r.JobMetadata()
+				if len(metadata) != 1 || metadata[0].Status != "completed" {
+					t.Fatal(metadata)
+				}
+				args, err := json.Marshal(map[string]any{"job_id": metadata[0].ID, "limit_bytes": 22000})
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.Responses = []llm.ScriptResponse{
+					{Calls: []llm.ToolCall{{ID: "page", Name: "job_read", Arguments: args}}},
+					{Text: "Page captured."},
+				}
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := u.runtime.Jobs().Wait(context.Background(), "main", job, nil); err != nil {
-				t.Fatal(err)
-			}
-			args, err := json.Marshal(map[string]any{"job_id": job, "limit_bytes": 22000})
-			if err != nil {
-				t.Fatal(err)
-			}
-			p.Responses[1] = llm.ScriptResponse{Calls: []llm.ToolCall{{ID: "page", Name: "job_read", Arguments: args}}}
 			u.typeText("Read the captured output")
 			u.key(tcell.KeyEnter)
 			u.wait(t, "Page captured.")
@@ -203,7 +197,7 @@ func TestRealShellInspectorUpdatesExpandedCaptureAndInterrupts(t *testing.T) {
 	u.key(tcell.KeyEscape)
 	u.key(tcell.KeyEscape)
 	u.wait(t, "Turn interrupted")
-	jobs := u.runtime.Jobs().List("main", true)
+	jobs := u.runtime.JobMetadata()
 	if len(jobs) != 1 || jobs[0].Status != "cancelled" {
 		t.Fatal(jobs)
 	}

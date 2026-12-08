@@ -28,7 +28,7 @@ func TestDisposableChildDeliversBoundedFinalAnswerAndStopsOwnedJobs(t *testing.T
 	if _, err := r.Run(&m); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.ChildViews("main")) != 0 || len(r.Jobs().Live()) != 0 || r.HasNotifications() {
+	if len(r.ChildViews("main")) != 0 || len(r.jobs().Live()) != 0 || r.HasNotifications() {
 		t.Fatal("disposable child or owned job still active")
 	}
 	if totals := r.UsageSnapshot().Totals; totals.Requests != 4 || totals.ReportedRequests != 0 {
@@ -67,7 +67,7 @@ func TestDisposableChildDeliversBoundedFinalAnswerAndStopsOwnedJobs(t *testing.T
 		t.Fatal("full immutable answer lost", err)
 	}
 	var shellStopped bool
-	for _, job := range r.Jobs().List("main", true) {
+	for _, job := range r.jobs().List("main", true) {
 		if job.Kind == "shell" {
 			shellStopped = job.Status == "cancelled"
 		}
@@ -149,7 +149,7 @@ func TestBackgroundChildAnswerDeliveredOnceAcrossCompaction(t *testing.T) {
 			close(release)
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			if _, err := r.Jobs().Wait(ctx, "main", views[0].JobID, nil); err != nil {
+			if _, err := r.jobs().Wait(ctx, "main", views[0].JobID, nil); err != nil {
 				t.Fatal(err)
 			}
 			if !r.HasNotifications() {
@@ -206,7 +206,7 @@ BEGIN SELECT RAISE(ABORT,'injected child commit failure'); END`); err != nil {
 	if err == nil || !strings.Contains(err.Error(), "injected child commit failure") {
 		t.Fatal("commit failure was not reported", err)
 	}
-	if len(r.ChildViews("main")) != 0 || len(r.Jobs().Live()) != 0 {
+	if len(r.ChildViews("main")) != 0 || len(r.jobs().Live()) != 0 {
 		t.Fatal("failed child commit leaked context or owned job")
 	}
 }

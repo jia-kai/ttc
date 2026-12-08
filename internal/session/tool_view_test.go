@@ -26,7 +26,7 @@ func TestJobReadInspectionPreservesRequestedPageWithoutLiveTails(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
 			r.Emit = nil
 			seedRuntime(t, r, "Captured job history")
-			id, err := r.Jobs().StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "captured fixture"}, func(_ context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
+			id, err := r.jobs().StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "captured fixture"}, func(_ context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
 				if _, err := io.WriteString(stdout, "first-output\nunselected-current-tail\n"); err != nil {
 					return jobs.TaskResult{}, err
 				}
@@ -36,7 +36,7 @@ func TestJobReadInspectionPreservesRequestedPageWithoutLiveTails(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := r.Jobs().Wait(context.Background(), "main", id, nil); err != nil {
+			if _, err := r.jobs().Wait(context.Background(), "main", id, nil); err != nil {
 				t.Fatal(err)
 			}
 			var args map[string]any
@@ -84,7 +84,7 @@ func TestQuietChildShellInspectionIncludesLiveMetadata(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	const actor = "main/child_quiet"
 	const command = "sleep 30"
-	id, err := r.Jobs().Start(actor, command, r.Workspace.Root, 0, false, true, capture.OutputOptions{}, "")
+	id, err := r.jobs().Start(actor, command, r.Workspace.Root, 0, false, true, capture.OutputOptions{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestQuietChildShellInspectionIncludesLiveMetadata(t *testing.T) {
 	if strings.Contains(detail, "unavailable") || strings.Contains(detail, "Strict:") {
 		t.Fatal("inspection invented unavailable shell arguments", detail)
 	}
-	if _, err := r.Jobs().Stop("main", id); err != nil {
+	if _, err := r.jobs().Stop("main", id); err != nil {
 		t.Fatal(err)
 	}
 	if detail := r.JobDetail(id, ""); !strings.Contains(detail, "cancelled") {
@@ -146,7 +146,7 @@ func TestJobRunningTime(t *testing.T) {
 func TestInspectionTailDoesNotReduceCapture(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	for _, kind := range []string{"shell", "subagent"} {
-		id, err := r.Jobs().StartTask("main", jobs.TaskOptions{Kind: kind, Label: "large output"}, func(ctx context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
+		id, err := r.jobs().StartTask("main", jobs.TaskOptions{Kind: kind, Label: "large output"}, func(ctx context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
 			_, err := io.WriteString(stdout, "stdout-prefix\n"+strings.Repeat("o", 12<<10)+"stdout-end")
 			if err != nil {
 				return jobs.TaskResult{}, err
@@ -157,7 +157,7 @@ func TestInspectionTailDoesNotReduceCapture(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		snapshot, err := r.Jobs().Wait(context.Background(), "main", id, nil)
+		snapshot, err := r.jobs().Wait(context.Background(), "main", id, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -171,7 +171,7 @@ func TestInspectionTailDoesNotReduceCapture(t *testing.T) {
 			t.Fatal("inspection cap/stream labels", detail[:min(len(detail), 100)])
 		}
 		for _, stream := range []string{"stdout", "stderr"} {
-			page, err := r.Jobs().Read(context.Background(), "main", id, jobs.ReadOptions{Stream: stream, Limit: 32 << 10})
+			page, err := r.jobs().Read(context.Background(), "main", id, jobs.ReadOptions{Stream: stream, Limit: 32 << 10})
 			if err != nil || !strings.Contains(page["output"].(string), stream+"-prefix") || len(page["output"].(string)) < 12<<10 {
 				t.Fatal("inspect reduced retained capture", stream, err)
 			}
@@ -182,11 +182,11 @@ func TestInspectionTailDoesNotReduceCapture(t *testing.T) {
 func TestLSPInspectorShowsStderrWithoutReadingProtocol(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
-	id, err := r.Jobs().StartLSP("main", "printf 'server diagnostic' >&2", r.Workspace.Root, 0, true, capture.OutputOptions{}, "")
+	id, err := r.jobs().StartLSP("main", "printf 'server diagnostic' >&2", r.Workspace.Root, 0, true, capture.OutputOptions{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Jobs().Wait(context.Background(), "main", id, nil); err != nil {
+	if _, err := r.jobs().Wait(context.Background(), "main", id, nil); err != nil {
 		t.Fatal(err)
 	}
 	detail := r.JobDetail(id, "base")
@@ -205,7 +205,7 @@ func TestCustomJobInspectionIsMaterializedWithoutHistoricalCallbacks(t *testing.
 		}
 	}
 	var calls atomic.Int64
-	id, err := r.Jobs().StartTask("main", jobs.TaskOptions{
+	id, err := r.jobs().StartTask("main", jobs.TaskOptions{
 		Kind: "custom", Label: "custom task", Background: true,
 		Inspector: func(snapshot jobs.Snapshot) jobs.InspectionSpec {
 			calls.Add(1)
@@ -224,7 +224,7 @@ func TestCustomJobInspectionIsMaterializedWithoutHistoricalCallbacks(t *testing.
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := r.Jobs().Wait(ctx, "main", id, nil); err != nil {
+	if _, err := r.jobs().Wait(ctx, "main", id, nil); err != nil {
 		t.Fatal(err)
 	}
 	var completion Event
@@ -270,7 +270,7 @@ func TestBTWInspectionDisclosesTruncatedFeedbackInSavedDetail(t *testing.T) {
 			saved <- event
 		}
 	}
-	id, err := r.Jobs().StartTask("main/btw_fixture", jobs.TaskOptions{
+	id, err := r.jobs().StartTask("main/btw_fixture", jobs.TaskOptions{
 		Kind: "btw", Label: "Explain evidence", Background: true, Inspector: btwInspector,
 	}, func(_ context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
 		if _, err := io.WriteString(stdout, "## Aside answer\n\nVerified **evidence**.\n"); err != nil {
@@ -284,7 +284,7 @@ func TestBTWInspectionDisclosesTruncatedFeedbackInSavedDetail(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := r.Jobs().Wait(ctx, "main", id, nil); err != nil {
+	if _, err := r.jobs().Wait(ctx, "main", id, nil); err != nil {
 		t.Fatal(err)
 	}
 	var event Event

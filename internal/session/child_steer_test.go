@@ -129,7 +129,7 @@ func TestChildSteerMessagesFIFOContinueSameAssignment(t *testing.T) {
 		t.Fatal(result)
 	}
 	close(release)
-	if _, err := r.Jobs().Wait(context.Background(), "main", first["job_id"].(string), nil); err != nil {
+	if _, err := r.jobs().Wait(context.Background(), "main", first["job_id"].(string), nil); err != nil {
 		t.Fatal(err)
 	}
 	if requests.Load() != 2 {
@@ -215,7 +215,7 @@ func TestChildSteerWaitsForForegroundBatch(t *testing.T) {
 		t.Fatal("request admitted before tools settled")
 	}
 	close(release)
-	if _, err := r.Jobs().Wait(context.Background(), "main", first["job_id"].(string), nil); err != nil {
+	if _, err := r.jobs().Wait(context.Background(), "main", first["job_id"].(string), nil); err != nil {
 		t.Fatal(err)
 	}
 	if requests.Load() != 2 {
@@ -288,7 +288,7 @@ func TestChildSteerQueuedDuringCompaction(t *testing.T) {
 				t.Fatal(result)
 			}
 			close(release)
-			view, err := r.Jobs().Wait(context.Background(), "main", first["job_id"].(string), nil)
+			view, err := r.jobs().Wait(context.Background(), "main", first["job_id"].(string), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -318,7 +318,7 @@ func TestChildSteerDeliveryReportFailureRollsBackAdmission(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
 	seedRuntime(t, r, "parent")
-	grant, err := r.Jobs().StartTask("main", jobs.TaskOptions{Kind: "fixture"}, func(context.Context, io.Writer, io.Writer) (jobs.TaskResult, error) { return jobs.TaskResult{}, nil })
+	grant, err := r.jobs().StartTask("main", jobs.TaskOptions{Kind: "fixture"}, func(context.Context, io.Writer, io.Writer) (jobs.TaskResult, error) { return jobs.TaskResult{}, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ BEGIN SELECT RAISE(ABORT,'injected child delivery report failure'); END`); err !
 	if len(assignment.queued) != 1 || assignment.queuedTokens != queuedTokens || len(pendingMainNotices(t, r)) != 0 {
 		t.Fatal("failed admission consumed or published queue")
 	}
-	if _, err := r.Jobs().Read(context.Background(), actor, grant, jobs.ReadOptions{Limit: 100}); err == nil {
+	if _, err := r.jobs().Read(context.Background(), actor, grant, jobs.ReadOptions{Limit: 100}); err == nil {
 		t.Fatal("failed admission granted access")
 	}
 	var after, delivered, messages int
@@ -402,7 +402,7 @@ BEGIN SELECT RAISE(ABORT,'injected child delivery report failure'); END`); err !
 	if err != nil || admitted.RequestID == 0 || len(admitted.Notifications) != 1 || len(pendingMainNotices(t, r)) != 1 || len(assignment.queued) != 0 || assignment.queuedTokens != 0 {
 		t.Fatal(admitted, err)
 	}
-	if _, err := r.Jobs().Read(context.Background(), actor, grant, jobs.ReadOptions{Limit: 100}); err != nil {
+	if _, err := r.jobs().Read(context.Background(), actor, grant, jobs.ReadOptions{Limit: 100}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(admitted.Messages[len(admitted.Messages)-1].Content, grant) {

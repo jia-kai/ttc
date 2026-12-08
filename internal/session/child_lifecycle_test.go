@@ -219,7 +219,7 @@ func TestChildLifecycleFieldsForSuccessfulAssignments(t *testing.T) {
 					close(release)
 					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 					defer cancel()
-					if _, err := r.Jobs().Wait(ctx, "main", result["job_id"].(string), nil); err != nil {
+					if _, err := r.jobs().Wait(ctx, "main", result["job_id"].(string), nil); err != nil {
 						t.Fatal(err)
 					}
 					r.orderMu.Lock()

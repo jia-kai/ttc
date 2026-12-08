@@ -2,15 +2,16 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-	"ttc/internal/capture"
 	"ttc/internal/history"
-	"ttc/internal/jobs"
 	"ttc/internal/llm"
 	"ttc/internal/scratch"
 	"ttc/internal/session"
@@ -37,11 +38,10 @@ func TestDirectRowsDoNotOpenPayloadWindows(t *testing.T) {
 
 	selection := llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}
 	catalog, _ := skills.Discover(context.Background(), w.Root, "")
-	r, e := session.New(context.Background(), store, w, &llm.Script{Responses: []llm.ScriptResponse{{Text: "Done."}}}, selection, "", catalog, tool.WebSearchConfig{}, nil)
+	r, e := session.New(context.Background(), store, w, &llm.Script{Responses: []llm.ScriptResponse{{Text: "Done."}}}, selection, session.StartupOptions{DisableAutoName: true}, catalog, tool.WebSearchConfig{}, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
-	r.AutoName = false
 	defer r.Close()
 	// Keep a startup notice ahead of the turn while exercising direct-row
 	// mouse and keyboard navigation without granting payload inspection.
@@ -127,30 +127,23 @@ func TestSessionSwitchDrainsBackgroundCompletionEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	r, err := session.New(ctx, store, w, &llm.Script{}, selection, "", catalog, tool.WebSearchConfig{}, nil)
+	completion, release := make(chan session.Event, 1), make(chan struct{})
+	r, err := session.New(ctx, store, w, &llm.Script{}, selection, session.StartupOptions{DisableAutoName: true}, catalog, tool.WebSearchConfig{}, func(event session.Event) {
+		if event.Kind == "job" {
+			completion <- event
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
-	r.AutoName = false
 	defer func() { cancel(); r.Close() }()
-	closing, release := make(chan struct{}), make(chan struct{})
-	notify := r.Jobs().Notify
-	r.Jobs().Notify = func(v jobs.Snapshot) {
-		close(closing)
-		<-release
-		notify(v)
-	}
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
-	if _, err := r.Jobs().Start("main", "sleep 30", w.Root, 0, true, true, capture.OutputOptions{}, ""); err != nil {
-		t.Fatal(err)
-	}
+	seedGatedShellFixtures(t, r, "job cancelled by switch")
+	oldSession, oldGeneration := r.Current(), r.Generation()
 	input, writer := io.Pipe()
 	defer input.Close()
 	defer writer.Close()
@@ -170,25 +163,96 @@ func TestSessionSwitchDrainsBackgroundCompletionEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-closing:
+	case event := <-completion:
+		if event.SessionID != oldSession || event.Generation != oldGeneration || event.EntryID == 0 || !strings.Contains(event.Text, "job cancelled by switch") {
+			t.Fatalf("unexpected completion from retiring session: %+v", event)
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("session switch did not cancel background job")
 	}
-	// Lifecycle control must continue consuming ordered updates while joining
-	// the old session's callback, rather than fencing a separate event channel.
-	r.Publish(session.Event{Kind: "status", Text: "queued event", Generation: r.Generation()})
+	// The old job's ordered update is still in flight. The frontend must drain
+	// it and settle the switch without surfacing it in the replacement session.
 	close(release)
 	deadline := time.After(3 * time.Second)
 	for {
 		select {
 		case text := <-output:
 			if strings.Contains(text, "New session") {
+				if r.Current() == oldSession || len(r.LiveJobs()) != 0 || r.HasNotifications() {
+					t.Fatal("retired jobs or notifications survived the switch")
+				}
 				return
 			}
 		case <-deadline:
 			t.Fatal("session switch deadlocked on a full event channel")
 		}
 	}
+}
+
+func shellFixtureCall(t *testing.T, label, command string, background bool) llm.ToolCall {
+	t.Helper()
+	args, err := json.Marshal(map[string]any{"label": label, "command": command, "background": background})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return llm.ToolCall{ID: label, Name: "shell", Arguments: args}
+}
+
+// seedShellFixtures runs real shell tools before a frontend starts the
+// coordinator, without advancing the test's behavioral provider script.
+func seedShellFixtures(t *testing.T, r *session.Runtime, calls ...llm.ToolCall) {
+	t.Helper()
+	provider := r.Provider
+	defer func() { r.Provider = provider }()
+	r.Provider = &llm.Script{Responses: []llm.ScriptResponse{{Calls: calls}, {Text: "Shell fixtures started."}}}
+	if _, err := r.Run(&llm.Message{Type: llm.TypeUserInput, Content: "Set up shell fixtures"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type gatedShellFixture struct {
+	label, gate string
+}
+
+func (f gatedShellFixture) call(t *testing.T) llm.ToolCall {
+	t.Helper()
+	return shellFixtureCall(t, f.label, "while [ ! -f "+filepath.Base(f.gate)+" ]; do sleep 0.01; done", true)
+}
+
+func seedGatedShellFixtures(t *testing.T, r *session.Runtime, labels ...string) []gatedShellFixture {
+	t.Helper()
+	fixtures := make([]gatedShellFixture, len(labels))
+	calls := make([]llm.ToolCall, len(labels))
+	for i, label := range labels {
+		gate := fmt.Sprintf(".ttc-test-release-%d", i)
+		fixtures[i] = gatedShellFixture{label: label, gate: filepath.Join(r.Workspace.Root, gate)}
+		calls[i] = fixtures[i].call(t)
+	}
+	seedShellFixtures(t, r, calls...)
+	for _, fixture := range fixtures {
+		fixture.runningID(t, r)
+	}
+	return fixtures
+}
+
+func (f gatedShellFixture) runningID(t *testing.T, r *session.Runtime) string {
+	t.Helper()
+	for _, job := range r.LiveJobs() {
+		if job.Label == f.label && job.Kind == "shell" && job.Background {
+			return job.ID
+		}
+	}
+	t.Fatalf("shell fixture %q is not running", f.label)
+	return ""
+}
+
+func (f gatedShellFixture) complete(t *testing.T, r *session.Runtime) string {
+	t.Helper()
+	id := f.runningID(t, r)
+	if err := os.WriteFile(f.gate, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 type eventWriter struct{ output chan<- string }

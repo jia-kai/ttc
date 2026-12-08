@@ -13,7 +13,6 @@ import (
 
 	contextbuild "ttc/internal/context"
 	"ttc/internal/history"
-	"ttc/internal/jobs"
 	"ttc/internal/llm"
 	"ttc/internal/session"
 	"ttc/internal/skills"
@@ -228,12 +227,12 @@ func TestTurnCompletionAutomaticContinuationUsesFrozenReplayCut(t *testing.T) {
 				p := &completionCompactionProvider{inputCompactionProvider: &inputCompactionProvider{summarizing: make(chan struct{}), finishSummary: make(chan struct{}), continued: make(chan struct{}), finishContinuation: make(chan struct{})}, handoffReady: make(chan struct{}), finishCoding: make(chan struct{})}
 				close(p.finishSummary)
 				close(p.finishContinuation)
-				r, err := session.New(ctx, store, w, p, llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}, "", catalog, tool.WebSearchConfig{}, nil)
+				r, err := session.New(ctx, store, w, p, llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}, session.StartupOptions{DisableAutoName: true}, catalog, tool.WebSearchConfig{}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer r.Close()
-				r.AutoName = false
+				notification := seedGatedShellFixtures(t, r, "notification turn")[0]
 				for _, input := range []string{"Earlier large task", "Recently completed task"} {
 					if _, err := r.Run(&llm.Message{Type: llm.TypeUserInput, Content: input}); err != nil {
 						t.Fatal(err)
@@ -257,9 +256,7 @@ func TestTurnCompletionAutomaticContinuationUsesFrozenReplayCut(t *testing.T) {
 					}
 				}
 				before := r.Current()
-				if _, err := r.Jobs().StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "notification turn", Background: true}, func(context.Context, io.Writer, io.Writer) (jobs.TaskResult, error) { return jobs.TaskResult{}, nil }); err != nil {
-					t.Fatal(err)
-				}
+				notification.complete(t, r)
 				select {
 				case <-p.handoffReady:
 				case <-time.After(3 * time.Second):

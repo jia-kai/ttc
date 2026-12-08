@@ -41,7 +41,7 @@ func TestBackgroundCompletionDeliversSelectedOutputAndExitCode(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	final, err := r.Jobs().Wait(ctx, "main", launch.ID, nil)
+	final, err := r.jobs().Wait(ctx, "main", launch.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -29,13 +29,13 @@ func TestRuntimeInstructionEventsCarryCanonicalIdentity(t *testing.T) {
 	r.Provider = &childProvider{stream: func(_ context.Context, _ llm.Request, emit func(llm.StreamEvent) error) error {
 		return emit(llm.StreamEvent{Kind: "text", Text: "Aside evidence"})
 	}}
-	id, err := r.StartBTW("Explain this separately")
+	id, err := r.startBTW("Explain this separately")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := r.Jobs().Wait(ctx, "main", id, nil); err != nil {
+	if _, err := r.jobs().Wait(ctx, "main", id, nil); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()

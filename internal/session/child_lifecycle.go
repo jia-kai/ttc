@@ -119,7 +119,7 @@ func (r *Runtime) StopChild(ctx context.Context, actor, id string) (any, error) 
 	if child.state == "idle" {
 		child.closing = true
 		r.coordinator.childMu.Unlock()
-		r.Jobs().StopOwned(id)
+		r.jobs().StopOwned(id)
 		r.coordinator.childMu.Lock()
 		child.state = "closed"
 		view := child.view()
@@ -128,7 +128,7 @@ func (r *Runtime) StopChild(ctx context.Context, actor, id string) (any, error) 
 			return nil, err
 		}
 		delete(r.coordinator.children, id)
-		r.Jobs().ClearReadGrants(id)
+		r.jobs().ClearReadGrants(id)
 		r.coordinator.childMu.Unlock()
 		return view, nil
 	}
@@ -138,15 +138,15 @@ func (r *Runtime) StopChild(ctx context.Context, actor, id string) (any, error) 
 	}
 	child.closing = true
 	r.coordinator.childMu.Unlock()
-	if _, err := r.Jobs().Stop("main", job); err != nil {
+	if _, err := r.jobs().Stop("main", job); err != nil {
 		return nil, err
 	}
 	// Completion may have passed its cleanup decision before closing was set.
 	// Join the assignment first so it cannot launch more owned jobs, then sweep.
-	r.Jobs().StopOwned(id)
+	r.jobs().StopOwned(id)
 	r.coordinator.childMu.Lock()
 	delete(r.coordinator.children, id)
-	r.Jobs().ClearReadGrants(id)
+	r.jobs().ClearReadGrants(id)
 	view := child.view()
 	r.coordinator.childMu.Unlock()
 	return view, nil
@@ -179,7 +179,7 @@ func (r *Runtime) finishChild(child *codingChild, task childTask, err error) err
 	}
 	// Persistence retains context only, never assignment-owned work. Joining
 	// includes callback publication before this context can become idle/reused.
-	r.Jobs().StopOwned(child.id)
+	r.jobs().StopOwned(child.id)
 	r.orderMu.Lock()
 	delete(r.actorAssignments, child.id)
 	delete(r.awaitRequests, child.id)
@@ -231,13 +231,13 @@ func (r *Runtime) finishChild(child *codingChild, task childTask, err error) err
 		r.orderError = errors.Join(r.orderError, commitErr)
 	}
 	if child.state == "closed" {
-		r.Jobs().ClearReadGrants(child.id)
+		r.jobs().ClearReadGrants(child.id)
 	}
 	r.orderMu.Unlock()
 	r.routeMu.RUnlock()
 	r.coordinator.childMu.Unlock()
 	if commitErr != nil {
-		r.Jobs().StopOwned(child.id)
+		r.jobs().StopOwned(child.id)
 		completionErr := fmt.Errorf(prompts.ChildCompletionCommitFailure, commitErr)
 		finish.Error = errors.Join(err, completionErr).Error()
 		finish.ContextState = "closed"
@@ -348,10 +348,10 @@ func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm
 			}
 			admitted.input = prepared
 			if task.assignment != nil {
-				r.Jobs().AddReadGrants(task.actor, task.assignment.initialReadGrants)
+				r.jobs().AddReadGrants(task.actor, task.assignment.initialReadGrants)
 				task.assignment.initialReadGrants = nil
 				for _, notice := range notices {
-					r.Jobs().AddReadGrants(task.actor, task.assignment.queuedReadGrants[notice.EventSeq])
+					r.jobs().AddReadGrants(task.actor, task.assignment.queuedReadGrants[notice.EventSeq])
 				}
 				task.assignment.queuedReadGrants = nil
 				task.assignment.queued = nil

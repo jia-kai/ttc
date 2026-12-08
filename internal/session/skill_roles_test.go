@@ -137,13 +137,13 @@ func TestSkillRolesAtActualReceivingAndToolBoundaries(t *testing.T) {
 				}
 			case "aside":
 				seedRuntime(t, r, "Review role skills")
-				id, err := r.StartBTW("Review role skills")
+				id, err := r.startBTW("Review role skills")
 				if err != nil {
 					t.Fatal(err)
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				job, err := r.Jobs().Wait(ctx, "main", id, nil)
+				job, err := r.jobs().Wait(ctx, "main", id, nil)
 				if err != nil || job.Status != "completed" {
 					t.Fatal(job, err)
 				}
@@ -220,13 +220,13 @@ func TestSkillRolesAsideInheritsRealMainAdmission(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			id, err := r.StartBTW("Aside question")
+			id, err := r.startBTW("Aside question")
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			job, err := r.Jobs().Wait(ctx, "main", id, nil)
+			job, err := r.jobs().Wait(ctx, "main", id, nil)
 			if err != nil || job.Status != "completed" {
 				t.Fatal(job, err)
 			}

@@ -22,13 +22,13 @@ func TestWatchInspectorExpandsCapturedTails(t *testing.T) {
 	if _, err := watchrun.Run(dir, []string{"/bin/sh", "-c", "printf stdout-prefix; printf '%012000d' 0; printf stdout-end; printf stderr-end >&2"}, nil, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	id, err := r.Jobs().StartWatch("main", dir, "", capture.OutputOptions{})
+	id, err := r.jobs().StartWatch("main", dir, "", capture.OutputOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	snapshot, err := r.Jobs().Wait(ctx, "main", id, nil)
+	snapshot, err := r.jobs().Wait(ctx, "main", id, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestWatchInspectorExpandsCapturedTails(t *testing.T) {
 	if !strings.Contains(detail, "stdout-end") || !strings.Contains(detail, "stderr-end") || strings.Count(detail, "showing tail, up to 8 KiB") != 2 {
 		t.Fatalf("watch inspection did not expand captured tails: %s", detail)
 	}
-	page, err := r.Jobs().Read(ctx, "main", id, jobs.ReadOptions{Stream: "stdout", Limit: 32 << 10})
+	page, err := r.jobs().Read(ctx, "main", id, jobs.ReadOptions{Stream: "stdout", Limit: 32 << 10})
 	if err != nil || !strings.Contains(page["output"].(string), "stdout-prefix") {
 		t.Fatalf("inspection discarded retained prefix: %+v %v", page, err)
 	}

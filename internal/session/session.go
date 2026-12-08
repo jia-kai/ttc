@@ -69,9 +69,8 @@ type Inference interface {
 }
 
 // Runtime owns exactly one main session, and joins transient work before switching it.
-// SessionCoordinator serializes foreground execution and owns asynchronous human
-// admission. Synchronous Run/RunInput/Command remain serialized runtime entries;
-// Interrupt, CancelForeground, job manager lookup and model preferences are concurrent-safe.
+// Once its coordinator starts, the coordinator owns foreground execution and
+// session changes. Direct synchronous calls are for standalone use before Start.
 type Runtime struct {
 	Store             *history.Store
 	Workspace         *workspace.Manager
@@ -81,7 +80,7 @@ type Runtime struct {
 	pendingModel      *llm.Selection
 	easyModel         *llm.Selection
 	Skills            *skills.Catalog
-	Tools             *tool.Registry
+	Tools             *tool.Registry       // Lifecycle-owned; not a frontend API. Configure fixtures before work.
 	defaultTools      []llm.ToolDefinition // Owned immutable default schemas for this runtime config; never aliases Tools.
 	searchConfig      tool.WebSearchConfig // Operator settings, excluded from model context/history.
 	jobManager        atomic.Pointer[jobs.Manager]
@@ -89,6 +88,7 @@ type Runtime struct {
 	Emit              func(Event)         // Optional observer, configured before work. Coordinator dispatch invokes it outside shared locks.
 	ctx               context.Context
 	cancel            context.CancelFunc
+	closeOnce         sync.Once
 	mu                sync.Mutex
 	easyModelMu       sync.Mutex // Serializes preference writes and installation, without holding mu during I/O.
 	runMu             sync.Mutex // Serializes main foreground turns and idle lifecycle commands.
@@ -112,7 +112,7 @@ type Runtime struct {
 	notifications     runtimeNoticeBacklog // Durable references shared with child admission queues.
 	steers            []contextbuild.Input // Original transient human inputs, admitted only at a model boundary.
 	activeTurn        string               // Main inference turn, distinct from steering undo checkpoints.
-	AutoName          bool
+	autoName          bool                 // Fixed at startup.
 	timers            *wakeups
 	questions         questions
 	images            imageInteractions
@@ -129,22 +129,37 @@ type Runtime struct {
 	namingDone        chan struct{} // Serial main-loop ownership; closed after the one naming task finishes.
 }
 
-// New constructs an active runtime. An empty session ID starts an in-memory
-// blank conversation; a nonempty ID must refer to an already persisted session.
-// Loaded compaction-boundary notifications are queued before any work starts.
-func New(ctx context.Context, store *history.Store, w *workspace.Manager, p Inference, selection llm.Selection, session string, catalog *skills.Catalog, search tool.WebSearchConfig, emit func(Event)) (*Runtime, error) {
+// StartupOptions configures a runtime before any work starts. Without a
+// session ID, the runtime starts with an in-memory blank conversation.
+type StartupOptions struct {
+	AttachSession   string // Attach to a persisted session without forking it.
+	LoadSession     string // Open a persisted session as /load would; mutually exclusive with AttachSession.
+	DisableAutoName bool   // Do not automatically name new conversations.
+}
+
+// New constructs a runtime. Loaded compaction-boundary notifications are queued
+// before any foreground work starts.
+func New(ctx context.Context, store *history.Store, w *workspace.Manager, p Inference, selection llm.Selection, setup StartupOptions, catalog *skills.Catalog, search tool.WebSearchConfig, emit func(Event)) (*Runtime, error) {
+	if setup.AttachSession != "" && setup.LoadSession != "" {
+		return nil, errors.New("cannot both attach and load an initial session")
+	}
 	ctx, cancel := context.WithCancel(ctx)
-	r := &Runtime{Store: store, Workspace: w, Provider: p, selection: selection, providerID: selection.Provider, Skills: catalog, searchConfig: search, Emit: emit, ctx: ctx, cancel: cancel, current: history.NewID("session"), AutoName: true}
+	r := &Runtime{Store: store, Workspace: w, Provider: p, selection: selection, providerID: selection.Provider, Skills: catalog, searchConfig: search, Emit: emit, ctx: ctx, cancel: cancel, current: history.NewID("session"), autoName: !setup.DisableAutoName}
 	r.coordinator = newSessionCoordinator(r)
 	r.replaceAccounting(preparedAccounting{})
 	r.resetLiveWork()
-	if session != "" {
-		target, err := r.prepareSession(session, attachSession)
+	if setup.AttachSession != "" {
+		target, err := r.prepareSession(setup.AttachSession, attachSession)
 		if err != nil {
 			r.Close()
 			return nil, err
 		}
 		r.installSession(target)
+	} else if setup.LoadSession != "" {
+		if _, err := r.load(setup.LoadSession); err != nil {
+			r.Close()
+			return nil, err
+		}
 	}
 	r.activityStop = r.startActivityRefresh()
 	return r, nil
@@ -232,10 +247,9 @@ func (r *Runtime) resetLiveWork() {
 	r.jobManager.Store(manager)
 }
 
-// Jobs returns the current job manager. A session reset closes and replaces the
-// manager; callers should fetch it for each operation rather than cache it.
-// Read-only operations may race with a reset and see the retiring manager.
-func (r *Runtime) Jobs() *jobs.Manager { return r.jobManager.Load() }
+// jobs loads the generation's manager. Read-only calls may see a retiring
+// manager; job mutations must already belong to that generation's work.
+func (r *Runtime) jobs() *jobs.Manager { return r.jobManager.Load() }
 
 // Current returns the conversation pointer used by completion writers.
 func (r *Runtime) Current() string { r.mu.Lock(); defer r.mu.Unlock(); return r.current }
@@ -298,20 +312,18 @@ func (r *Runtime) cancelForeground(cause error) {
 	r.sealMainAdmission()
 }
 
-// Close stops the runtime and joins background naming, process groups and timers.
-// Call it after Run and Command return; Interrupt cancels active foreground work.
+// Close stops admission and joins foreground work, naming, jobs and timers.
+// It is safe to call more than once. Do not call it from a runtime callback
+// or worker it must join.
 func (r *Runtime) Close() {
-	if r.coordinator != nil {
+	r.closeOnce.Do(func() {
 		r.coordinator.Close()
-	}
-	if r.activityStop != nil {
-		r.activityStop()
-		r.activityStop = nil
-	}
-	r.cancel()
-	r.CancelForeground()
-	r.timers.close()
-	r.clearImages()
+		if r.activityStop != nil {
+			r.activityStop()
+		}
+		r.timers.close()
+		r.clearImages()
+	})
 }
 
 // HasNotifications reports queued runtime messages without treating history as live state.
@@ -333,11 +345,16 @@ type TurnCompletion struct {
 	Text       string
 }
 
-// Run executes one user or notification turn through complete tool/result cycles.
+// Run executes one standalone user or notification turn before Coordinator.Start.
 // It returns a completion after settling an admitted turn, including on failure.
 // The completion is nil if no turn was admitted. Earlier view events are emitted
 // synchronously and must be consumed before presenting the returned completion.
 func (r *Runtime) Run(message *llm.Message) (*TurnCompletion, error) {
+	finish, err := r.coordinator.beginStandalone()
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	return r.run(message, nil)
 }
 
@@ -348,6 +365,9 @@ var errUserInterrupted = errors.New("user interrupted turn")
 func (r *Runtime) run(message *llm.Message, input *InputAdmission) (completion *TurnCompletion, err error) {
 	r.runMu.Lock()
 	defer r.runMu.Unlock()
+	if e := r.coordinator.checkOpen(); e != nil {
+		return nil, e
+	}
 	finish := r.coordinator.enterMain()
 	defer finish()
 	if e := r.checkContext(false); e != nil {
@@ -523,15 +543,31 @@ func turnDuration(elapsed time.Duration) string {
 	return text.String()
 }
 
-// Command returns help during any turn; other commands serialize with history
-// and lifecycle operations. Compaction requests a model summary.
+// Command executes a standalone command before Coordinator.Start. Help is
+// read-only and available in either mode. Use Coordinator.Submit for commands
+// on a running coordinator.
 func (r *Runtime) Command(text string) (string, error) {
+	if strings.TrimSpace(text) == "/help" {
+		return Help(), nil
+	}
+	finish, err := r.coordinator.beginStandalone()
+	if err != nil {
+		return "", err
+	}
+	defer finish()
+	return r.runCommand(text)
+}
+
+func (r *Runtime) runCommand(text string) (string, error) {
 	text = strings.TrimSpace(text)
 	if text == "/help" {
-		return helpMarkdown, nil
+		return Help(), nil
 	}
 	r.runMu.Lock()
 	defer r.runMu.Unlock()
+	if err := r.coordinator.checkOpen(); err != nil {
+		return "", err
+	}
 	finish := r.coordinator.enterMain()
 	defer finish()
 	parts := strings.SplitN(text, " ", 2)
@@ -600,7 +636,7 @@ func (r *Runtime) Command(text string) (string, error) {
 		if err != nil || id < 0 {
 			return "", errors.New("usage: /branch <entry-ID>")
 		}
-		return "", r.RestoreBranch(id)
+		return "", r.restoreBranch(id)
 	case "/export":
 		if arg == "" {
 			return "", errors.New("usage: /export <new-path>")
@@ -634,7 +670,7 @@ func (r *Runtime) Command(text string) (string, error) {
 		b, err := json.MarshalIndent(tree, "", "  ")
 		return string(b), err
 	case "/jobs":
-		b, _ := json.MarshalIndent(r.Jobs().List("main", true), "", "  ")
+		b, _ := json.MarshalIndent(r.jobs().List("main", true), "", "  ")
 		return string(b), nil
 	case "/timers":
 		b, _ := json.MarshalIndent(r.timers.list(), "", "  ")

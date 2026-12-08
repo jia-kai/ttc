@@ -496,7 +496,7 @@ func TestChildAwaitResumesOnParentGuidanceAndCleansTimer(t *testing.T) {
 	if !strings.Contains(string(record.Result), `"ok":true`) {
 		t.Fatal(string(record.Result))
 	}
-	if _, err := r.Jobs().Wait(context.Background(), "main", result["job_id"].(string), nil); err != nil {
+	if _, err := r.jobs().Wait(context.Background(), "main", result["job_id"].(string), nil); err != nil {
 		t.Fatal(err)
 	}
 	views := r.ChildViews("main")

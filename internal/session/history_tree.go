@@ -18,11 +18,11 @@ func (r *Runtime) History() (history.BranchTree, error) {
 	return r.Store.HistoryTree(r.ctx, id)
 }
 
-// RestoreBranch selects a complete main-tool boundary and restores saved
-// files without reexecuting tools. Command owns foreground exclusion; this
+// restoreBranch selects a complete main-tool boundary and restores saved
+// files without reexecuting tools. runCommand owns foreground exclusion; this
 // method cancels and joins live work before changing the cursor.
 // Redo can restore the previously selected branch without rerunning tools.
-func (r *Runtime) RestoreBranch(entryID int64) error {
+func (r *Runtime) restoreBranch(entryID int64) error {
 	r.mu.Lock()
 	id, persisted := r.current, r.persisted
 	r.mu.Unlock()

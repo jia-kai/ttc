@@ -18,9 +18,9 @@ func timerInspectionFixture(t *testing.T) (*Runtime, <-chan wakeup) {
 	states := make(chan wakeup, 16)
 	r := &Runtime{Tools: tool.NewRegistry()}
 	r.jobManager.Store(jobs.New(context.Background(), nil))
-	t.Cleanup(r.Jobs().Close)
+	t.Cleanup(r.jobs().Close)
 	r.timers = newWakeups(context.Background(), func(v wakeup) { states <- v })
-	r.timers.release = r.Jobs().ReleaseOwned
+	r.timers.release = r.jobs().ReleaseOwned
 	r.addWakeupTools()
 	t.Cleanup(r.timers.close)
 	return r, states

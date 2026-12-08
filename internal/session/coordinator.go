@@ -141,8 +141,9 @@ type SessionCoordinator struct {
 	cancelEffects   context.CancelFunc
 	stop            chan struct{}
 	done            chan struct{}
-	startOnce       sync.Once
-	closeOnce       sync.Once
+	modeMu          sync.Mutex // Orders Start, standalone admission and closure of stop.
+	standalone      int
+	standaloneDone  chan struct{} // Closed when the last admitted standalone call returns.
 	finalizeOnce    sync.Once
 	shutdownOnce    sync.Once
 	started         atomic.Bool
@@ -178,19 +179,65 @@ func newSessionCoordinator(r *Runtime) *SessionCoordinator {
 // Coordinator returns the session's single admission/lifecycle owner.
 func (r *Runtime) Coordinator() *SessionCoordinator { return r.coordinator }
 
-// Start enables ordered frontend publication and automatic main scheduling.
-// A runtime may also be used synchronously without starting a frontend.
-func (c *SessionCoordinator) Start(effects ControlEffects) {
-	c.startOnce.Do(func() {
-		c.controlEffects = effects
-		c.generation = c.runtime.Generation()
-		c.state.Store(&CoordinatorState{Generation: c.generation})
-		c.started.Store(true)
-		go c.dispatch()
-		go c.controlLoop()
-		go c.interruptLoop()
-		go c.loop()
-	})
+// Start enables ordered frontend publication and takes ownership of live
+// lifecycle operations. It rejects a closed coordinator or active standalone
+// calls. Once started, subsequent calls leave the original effects in place.
+func (c *SessionCoordinator) Start(effects ControlEffects) error {
+	c.modeMu.Lock()
+	defer c.modeMu.Unlock()
+	if err := c.checkOpen(); err != nil {
+		return err
+	}
+	if c.started.Load() {
+		return nil
+	}
+	if c.standalone != 0 {
+		return errors.New("cannot start the session coordinator during standalone work")
+	}
+	c.controlEffects = effects
+	c.generation = c.runtime.Generation()
+	c.state.Store(&CoordinatorState{Generation: c.generation})
+	c.started.Store(true)
+	go c.dispatch()
+	go c.controlLoop()
+	go c.interruptLoop()
+	go c.loop()
+	return nil
+}
+
+func (c *SessionCoordinator) beginStandalone() (func(), error) {
+	c.modeMu.Lock()
+	defer c.modeMu.Unlock()
+	if err := c.checkOpen(); err != nil {
+		return nil, err
+	}
+	if c.started.Load() {
+		return nil, errors.New("session coordinator is running; use Submit instead")
+	}
+	if c.standalone == 0 {
+		c.standaloneDone = make(chan struct{})
+	}
+	c.standalone++
+	return c.finishStandalone, nil
+}
+
+func (c *SessionCoordinator) checkOpen() error {
+	select {
+	case <-c.stop:
+		return errors.New("session coordinator is closed")
+	default:
+		return c.runtime.ctx.Err()
+	}
+}
+
+func (c *SessionCoordinator) finishStandalone() {
+	c.modeMu.Lock()
+	defer c.modeMu.Unlock()
+	c.standalone--
+	if c.standalone == 0 {
+		close(c.standaloneDone)
+		c.standaloneDone = nil
+	}
 }
 
 // Updates is consumed by exactly one frontend for the coordinator lifetime.
@@ -204,15 +251,16 @@ func (c *SessionCoordinator) Snapshot() CoordinatorState {
 }
 
 // Submit is nonblocking. On error the caller retains input and its snapshots.
-// On success the result (including rejected stale input) arrives on Updates.
+// While running, the result (including rejected stale input) arrives on Updates.
+// Shutdown stops delivery and may discard already accepted requests.
 func (c *SessionCoordinator) Submit(r Request) (uint64, error) {
+	c.modeMu.Lock()
+	defer c.modeMu.Unlock()
 	if !c.started.Load() {
 		return 0, errors.New("session coordinator is not started")
 	}
-	select {
-	case <-c.stop:
-		return 0, errors.New("session coordinator is closed")
-	default:
+	if err := c.checkOpen(); err != nil {
+		return 0, err
 	}
 	if r.Kind == RequestInput && c.state.Load().EOF {
 		return 0, errors.New("session input has ended; input was not accepted")
@@ -248,6 +296,7 @@ func (c *SessionCoordinator) publish(u Update) {
 // must be released on every error path.
 type publicationReservation struct {
 	coordinator  *SessionCoordinator
+	standalone   bool // A background event can reserve before Start and publish after it.
 	remaining    int
 	observations []Event
 }
@@ -256,8 +305,8 @@ func (c *SessionCoordinator) reserve(n int) *publicationReservation {
 	if n < 0 || n > coordinatorUpdateSize {
 		panic("invalid session publication reservation")
 	}
-	p := &publicationReservation{coordinator: c}
-	if !c.started.Load() {
+	p := &publicationReservation{coordinator: c, standalone: !c.started.Load()}
+	if p.standalone {
 		return p
 	}
 	// Serializing multi-slot acquisition avoids partial-reservation deadlocks.
@@ -339,7 +388,7 @@ func (r *Runtime) emitReserved(p *publicationReservation, e Event) {
 	e.OperationID = r.coordinator.executions.actorID(e.Actor)
 	p.publish(Update{Event: &e})
 	r.coordinator.wake()
-	if !r.coordinator.started.Load() && r.Emit != nil {
+	if p.standalone && r.Emit != nil {
 		p.observations = append(p.observations, e)
 	}
 }
@@ -376,7 +425,7 @@ func (c *SessionCoordinator) loop() {
 			c.join()
 			return
 		case <-c.runtime.ctx.Done():
-			c.closeOnce.Do(func() { close(c.stop) })
+			c.requestStop()
 			c.join()
 			return
 		case r := <-c.requests:
@@ -472,16 +521,16 @@ func (c *SessionCoordinator) start(p *InputAdmission, r Request) {
 		if r.Kind == RequestCommand {
 			result.Kind = RequestCommand
 			result.Command = strings.Fields(r.Command)[0]
-			result.Text, result.Err = c.runtime.Command(r.Command)
+			result.Text, result.Err = c.runtime.runCommand(r.Command)
 			result.Markdown = result.Command == "/compact" || result.Command == "/force-compact"
 			if json.Valid([]byte(result.Text)) {
 				result.Text = render.Fence(result.Text, "json")
 				result.Markdown = true
 			}
 		} else if p == nil {
-			result.Completion, result.Err = c.runtime.Run(nil)
+			result.Completion, result.Err = c.runtime.run(nil, nil)
 		} else {
-			result.Completion, result.Err = c.runtime.RunInput(p)
+			result.Completion, result.Err = c.runtime.runInput(p)
 		}
 		if result.Completion == nil && result.Err != nil {
 			result.Restored = initial
@@ -518,22 +567,41 @@ func (c *SessionCoordinator) join() {
 	}
 }
 
-// Close disables frontend delivery, cancels work and privately joins its owners.
-// It releases publication backpressure without requiring a frontend drain.
+func (c *SessionCoordinator) requestStop() <-chan struct{} {
+	c.modeMu.Lock()
+	defer c.modeMu.Unlock()
+	select {
+	case <-c.stop:
+	default:
+		close(c.stop)
+	}
+	return c.standaloneDone
+}
+
+// Close stops admission and frontend publication, cancels work and joins its
+// owners without requiring a frontend drain. The runtime owner still calls
+// Runtime.Close to release resources outside the coordinator. Do not call Close
+// from a callback or worker it must join.
 func (c *SessionCoordinator) Close() {
-	c.closeOnce.Do(func() { close(c.stop) })
+	standaloneDone := c.requestStop()
 	c.cancelEffects()
 	c.cancelForShutdown()
+	// Install the explicit interrupt cause first. Then cancel the runtime
+	// context so lifecycle I/O that doesn't use activeCancel can also unwind.
+	c.runtime.cancel()
 	if c.started.Load() {
 		<-c.done
 		<-c.dispatcherDone
 		<-c.effectsDone
 		<-c.interruptsDone
 	}
+	if standaloneDone != nil {
+		<-standaloneDone
+	}
 	c.finalizeOnce.Do(func() {
 		// No admission effect can launch work after this sweep. Assignment cleanup
 		// joins its owned work before its lifecycle entry is retired.
-		if manager := c.runtime.Jobs(); manager != nil {
+		if manager := c.runtime.jobs(); manager != nil {
 			manager.Close()
 		}
 		c.runtime.stopNaming()

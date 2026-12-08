@@ -2,12 +2,10 @@ package tui
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"strings"
 	"testing"
 
-	"ttc/internal/capture"
 	"ttc/internal/graphics"
 	"ttc/internal/render"
 )
@@ -48,15 +46,12 @@ func TestToolInspectionDrawKeepsFieldsCompact(t *testing.T) {
 
 func TestShellInspectionDrawKeepsMetadataRowsAdjacent(t *testing.T) {
 	runtime := coordinatorFrontendFixture(t).frontend.Runtime
-	manager := runtime.Jobs()
-	id, err := manager.Start("main", "printf 'spacing-output'", t.TempDir(), 0, true, false, capture.OutputOptions{}, "spacing fixture")
-	if err != nil {
-		t.Fatal(err)
+	seedShellFixtures(t, runtime, shellFixtureCall(t, "spacing fixture", "printf 'spacing-output'", false))
+	metadata := runtime.JobMetadata()
+	if len(metadata) != 1 || metadata[0].Status != "completed" {
+		t.Fatal(metadata)
 	}
-	if _, err := manager.Wait(context.Background(), "main", id, nil); err != nil {
-		t.Fatal(err)
-	}
-	detail := runtime.JobDetail(id, "")
+	detail := runtime.JobDetail(metadata[0].ID, "")
 	for _, kitty := range []bool{false, true} {
 		for _, width := range []int{48, 100} {
 			t.Run(fmt.Sprintf("kitty=%v/width=%d", kitty, width), func(t *testing.T) {

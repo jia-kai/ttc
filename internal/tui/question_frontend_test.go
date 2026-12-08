@@ -83,7 +83,7 @@ func newQuestionTestUIWithFrontend(t *testing.T, p session.Inference, editor fun
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	questionEvents := make(chan struct{}, 8)
-	r, err := session.New(ctx, store, w, p, selection, "", catalog, tool.WebSearchConfig{}, func(e session.Event) {
+	r, err := session.New(ctx, store, w, p, selection, session.StartupOptions{DisableAutoName: true}, catalog, tool.WebSearchConfig{}, func(e session.Event) {
 		if e.Kind == "question" {
 			select {
 			case questionEvents <- struct{}{}:
@@ -95,7 +95,6 @@ func newQuestionTestUIWithFrontend(t *testing.T, p session.Inference, editor fun
 		cancel()
 		t.Fatal(err)
 	}
-	r.AutoName = false
 	if setup != nil {
 		setup(r)
 	}

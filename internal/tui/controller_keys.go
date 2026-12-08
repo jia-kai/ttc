@@ -207,7 +207,7 @@ func (c *frontendController) handleCompletionKey(ev *tcell.EventKey) bool {
 func (c *frontendController) handleComposerKey(ev *tcell.EventKey) (next frontendSubmission) {
 	c.esc = false
 	if isCtrl(ev, "b") && c.modal.empty() && !c.commandBusy {
-		foreground := c.frontend.Runtime.Jobs().Foreground("main")
+		foreground := c.frontend.Runtime.ForegroundJobs()
 		if len(foreground) > 0 {
 			c.control(session.Request{Kind: session.RequestBackground})
 			return next
@@ -398,9 +398,10 @@ func (c *frontendController) handleSidebarMouse(ev *tcell.EventMouse) bool {
 		if action.jobID != "" && !c.commandBusy {
 			c.modal.clear()
 			c.modal.generation = c.frontend.Runtime.Generation()
-			c.modal.window = &Window{Title: "Running job", Text: c.frontend.Runtime.JobDetail(action.jobID, ""), Markdown: true, JobID: action.jobID}
-			if job, err := c.frontend.Runtime.Jobs().View("main", action.jobID); err == nil {
-				c.sourceWindow(c.modal.window, job.Owner)
+			c.modal.window = &Window{Title: "Running job", Markdown: true, JobID: action.jobID}
+			if job, err := c.frontend.Runtime.InspectJob(action.jobID, ""); err == nil {
+				c.modal.window.Text = job.Text
+				c.sourceWindow(c.modal.window, job.Actor)
 			} else {
 				c.modal.window.Text = "Job inspection failed: " + err.Error()
 			}

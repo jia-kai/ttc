@@ -78,7 +78,7 @@ func TestSessionSwitchCancelsBlockedAttachment(t *testing.T) {
 	u.key(tcell.KeyEnter)
 	waitLockFDs(2)
 
-	if _, err := u.runtime.Command("/new"); err != nil {
+	if _, err := u.runtime.Coordinator().Submit(session.Request{Kind: session.RequestCommand, Command: "/new", Generation: u.runtime.Generation()}); err != nil {
 		t.Fatal(err)
 	}
 	// Keep our exclusive lock held: cancellation, not lock release, must

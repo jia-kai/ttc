@@ -42,13 +42,13 @@ func TestReceivingRolePromptsAndPersistedSystems(t *testing.T) {
 				}
 			case "aside":
 				seedRuntime(t, r, "Review the inputs")
-				id, err := r.StartBTW("What information is missing?")
+				id, err := r.startBTW("What information is missing?")
 				if err != nil {
 					t.Fatal(err)
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				job, err := r.Jobs().Wait(ctx, "main", id, nil)
+				job, err := r.jobs().Wait(ctx, "main", id, nil)
 				if err != nil || job.Status != "completed" {
 					t.Fatal(job, err)
 				}

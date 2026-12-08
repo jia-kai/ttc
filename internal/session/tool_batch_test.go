@@ -292,7 +292,7 @@ func TestToolBatchCallOrderSurvivesCompletionOrderAndReplay(t *testing.T) {
 func TestToolBatchShellBackgroundHandoffsDoNotWaitForForegroundSibling(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Tools = tool.NewRegistry()
-	tool.AddShell(r.Tools, r.Jobs(), r.Workspace, nil)
+	tool.AddShell(r.Tools, r.jobs(), r.Workspace, nil)
 	started, release := make(chan struct{}), make(chan struct{})
 	tool.Register(r.Tools, "read", "blocked foreground sibling", nil, nil,
 		func(struct{}) error { return nil },
@@ -356,7 +356,7 @@ func TestToolBatchShellBackgroundHandoffsDoNotWaitForForegroundSibling(t *testin
 		if err := json.Unmarshal(record.Result, &view); err != nil || view.ID == "" || !view.Background || view.Status != "running" || view.Promoted != (i == 0) {
 			t.Fatal("lost background handoff facts", string(record.Result), err)
 		}
-		if _, err := r.Jobs().Stop("main", view.ID); err != nil {
+		if _, err := r.jobs().Stop("main", view.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -521,7 +521,7 @@ func testChildParallelAdmissionAndSlotRelease(t *testing.T, asides int) {
 	}}
 	seedRuntime(t, r, "shared child capacity")
 	for range asides {
-		if _, err := r.StartBTW("hold"); err != nil {
+		if _, err := r.startBTW("hold"); err != nil {
 			t.Fatal(err)
 		}
 		receive(t, started)
@@ -558,13 +558,13 @@ func testChildParallelAdmissionAndSlotRelease(t *testing.T, asides int) {
 	if accepted != maxChildSlots-asides || denied != 2+asides {
 		t.Fatal(accepted, denied)
 	}
-	if _, err := r.StartBTW("overflow"); err == nil {
+	if _, err := r.startBTW("overflow"); err == nil {
 		t.Fatal("aside exceeded shared capacity")
 	}
 	for range maxChildSlots - asides {
 		receive(t, started)
 	}
-	if _, err := r.Jobs().Stop("main", jobID); err != nil {
+	if _, err := r.jobs().Stop("main", jobID); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Store.FinishTurn(turn, "completed"); err != nil {
@@ -578,7 +578,7 @@ func testChildParallelAdmissionAndSlotRelease(t *testing.T, asides int) {
 		t.Fatal(records, err)
 	}
 	receive(t, started)
-	if len(r.Jobs().List("main", false)) != maxChildSlots {
+	if len(r.jobs().List("main", false)) != maxChildSlots {
 		t.Fatal("released slot did not admit exactly one child")
 	}
 }

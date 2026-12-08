@@ -32,11 +32,10 @@ func newAsyncTestController(t *testing.T, provider session.Inference, configure 
 	if provider == nil {
 		provider = &llm.Script{}
 	}
-	r, err := session.New(context.Background(), store, w, provider, llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}, "", &skills.Catalog{}, tool.WebSearchConfig{}, nil)
+	r, err := session.New(context.Background(), store, w, provider, llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}, session.StartupOptions{DisableAutoName: true}, &skills.Catalog{}, tool.WebSearchConfig{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.AutoName = false
 	f := &Frontend{Runtime: r, Plain: true, Input: strings.NewReader(""), Output: io.Discard}
 	if configure != nil {
 		configure(f)

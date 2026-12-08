@@ -342,13 +342,13 @@ func TestPartialRetryAsideRecoversWithoutLeakingOrPublishingPartialAnswer(t *tes
 		}
 		return emit(llm.StreamEvent{Kind: "text", Text: "Recovered aside answer"})
 	}}
-	id, err := r.StartBTW("Answer privately")
+	id, err := r.startBTW("Answer privately")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	result, err := r.Jobs().Wait(ctx, "main", id, nil)
+	result, err := r.jobs().Wait(ctx, "main", id, nil)
 	if err != nil || result.Status != "completed" || result.Stdout != "Recovered aside answer" || step != 2 {
 		t.Fatal(result, err, step)
 	}

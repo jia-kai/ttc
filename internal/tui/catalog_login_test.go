@@ -61,11 +61,10 @@ func TestLoginDiscardsStartupRefreshAndDiscoversCurrentAccount(t *testing.T) {
 			if failed {
 				p.err = errors.New("discovery unavailable")
 			}
-			r, err := session.New(ctx, store, w, p, initial, "", &skills.Catalog{}, tool.WebSearchConfig{}, nil)
+			r, err := session.New(ctx, store, w, p, initial, session.StartupOptions{DisableAutoName: true}, &skills.Catalog{}, tool.WebSearchConfig{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			r.AutoName = false
 			defer r.Close()
 			easy := llm.Selection{Provider: "script", Model: menuModels()[1], Variant: "high"}
 			// An unavailable saved choice is not installed in the runtime at startup.

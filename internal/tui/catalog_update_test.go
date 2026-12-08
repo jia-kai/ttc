@@ -57,12 +57,11 @@ func newCatalogUpdateFixtureModels(t *testing.T, models []llm.ModelSpec) *catalo
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &gatedModelProvider{requests: make(chan llm.Request, 4), release: make(chan struct{})}
-	r, err := session.New(ctx, store, w, p, llm.Selection{Provider: "script", Model: models[0], Variant: "low"}, "", &skills.Catalog{}, tool.WebSearchConfig{}, nil)
+	r, err := session.New(ctx, store, w, p, llm.Selection{Provider: "script", Model: models[0], Variant: "low"}, session.StartupOptions{DisableAutoName: true}, &skills.Catalog{}, tool.WebSearchConfig{}, nil)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
-	r.AutoName = false
 	screen := &catalogUpdateScreen{observedScreen: &observedScreen{Screen: newTestScreen(t), frames: make(chan string, 256)}}
 	// Rendezvous with the event loop before sending later keys. Once it receives
 	// an update, it finishes applying that update before handling another key;

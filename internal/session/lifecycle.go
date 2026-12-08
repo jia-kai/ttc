@@ -92,7 +92,7 @@ func (r *Runtime) prepareSession(id string, mode sessionOpenMode) (preparedSessi
 
 func (r *Runtime) stopLiveWork() {
 	r.stopNaming()
-	r.Jobs().Close()
+	r.jobs().Close()
 	r.timers.close()
 	r.clearImages()
 }
@@ -120,13 +120,22 @@ func (r *Runtime) installSession(target preparedSession) {
 	r.orderMu.Unlock()
 }
 
-// Load snapshots a stored conversation and activates it under the current writable
-// model selection. Archived sessions retain their saved selection. Failed
-// preparation leaves the active conversation and its live work unchanged.
+// Load activates a stored conversation in standalone mode, forking writable
+// sessions and attaching archived ones. Use StartupOptions.LoadSession for CLI
+// startup or submit /load to a running coordinator. Failed preparation leaves
+// the current runtime unchanged.
 func (r *Runtime) Load(id string) error {
+	finish, err := r.coordinator.beginStandalone()
+	if err != nil {
+		return err
+	}
+	defer finish()
 	r.runMu.Lock()
 	defer r.runMu.Unlock()
-	_, err := r.load(id)
+	if err := r.coordinator.checkOpen(); err != nil {
+		return err
+	}
+	_, err = r.load(id)
 	return err
 }
 

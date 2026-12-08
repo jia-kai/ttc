@@ -20,7 +20,7 @@ func TestActivityConstructorRefreshesLoadedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := time.Now().UnixMilli()
-	loaded, err := New(context.Background(), r.Store, r.Workspace, r.Provider, r.CurrentSelection(), r.Current(), r.Skills, tool.WebSearchConfig{}, nil)
+	loaded, err := New(context.Background(), r.Store, r.Workspace, r.Provider, r.CurrentSelection(), StartupOptions{AttachSession: r.Current()}, r.Skills, tool.WebSearchConfig{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

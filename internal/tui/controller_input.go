@@ -186,7 +186,7 @@ func (c *frontendController) openBackgroundMenu() {
 	if c.commandBusy {
 		return
 	}
-	list := c.frontend.Runtime.Jobs().Foreground("main")
+	list := c.frontend.Runtime.ForegroundJobs()
 	if len(list) == 0 {
 		return
 	}
@@ -384,10 +384,8 @@ func (c *frontendController) cancelPendingInput(text string) {
 }
 
 func (c *frontendController) showHelp() {
-	result, err := c.frontend.Runtime.Command("/help")
-	if err != nil {
-		c.add("Error: "+err.Error(), 0)
-	} else if c.frontend.Plain {
+	result := session.Help()
+	if c.frontend.Plain {
 		fmt.Fprintln(c.frontend.Output, result)
 	} else {
 		c.modal.clear()
@@ -399,7 +397,7 @@ func (c *frontendController) showHelp() {
 func (c *frontendController) showRuntimeSnapshot(text string) {
 	var snapshot any = c.frontend.Runtime.LiveTimers()
 	if text == "/jobs" {
-		snapshot = c.frontend.Runtime.Jobs().Metadata("main")
+		snapshot = c.frontend.Runtime.JobMetadata()
 	}
 	body, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {

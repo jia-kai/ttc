@@ -70,7 +70,7 @@ func TestPrequeuedStartupStatusVisibleAfterPlainReplay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	selection := llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}
-	r, err := session.New(ctx, store, w, &llm.Script{}, selection, "", catalog, tool.WebSearchConfig{}, nil)
+	r, err := session.New(ctx, store, w, &llm.Script{}, selection, session.StartupOptions{}, catalog, tool.WebSearchConfig{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

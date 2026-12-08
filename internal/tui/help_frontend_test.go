@@ -193,12 +193,11 @@ func TestPlainBusyHelpPrintsBeforeActiveResponseFinishes(t *testing.T) {
 	p := &helpTestProvider{Script: llm.Script{Responses: []llm.ScriptResponse{{Text: "Plain response."}}}, requests: make(chan llm.Request, 8), release: make(chan struct{})}
 	selection := llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}
 	ctx, cancel := context.WithCancel(context.Background())
-	r, err := session.New(ctx, store, w, p, selection, "", catalog, tool.WebSearchConfig{}, nil)
+	r, err := session.New(ctx, store, w, p, selection, session.StartupOptions{DisableAutoName: true}, catalog, tool.WebSearchConfig{}, nil)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
-	r.AutoName = false
 	input, writer := io.Pipe()
 	t.Cleanup(func() { input.Close(); writer.Close() })
 	output := make(chan string, 128)

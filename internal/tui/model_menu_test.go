@@ -272,12 +272,11 @@ func TestModelMenuEntryPointsPreserveActiveTurnAndDraft(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &gatedModelProvider{requests: make(chan llm.Request, 4), release: make(chan struct{})}
-	r, err := session.New(ctx, store, w, p, selection, "", catalog, tool.WebSearchConfig{}, nil)
+	r, err := session.New(ctx, store, w, p, selection, session.StartupOptions{DisableAutoName: true}, catalog, tool.WebSearchConfig{}, nil)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
-	r.AutoName = false
 	defer func() { cancel(); r.Close() }()
 	screen := &observedScreen{Screen: newTestScreen(t), frames: make(chan string, 64)}
 	f := Frontend{Runtime: r, Screen: screen, Output: io.Discard, Models: models}

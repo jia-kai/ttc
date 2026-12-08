@@ -210,6 +210,21 @@ One Go module uses direct construction and small interfaces at their consumers:
   guidance for another execution. Input targeting an obsolete session/history
   generation is returned with its attachment snapshots. Blocking effects run
   outside the frontend, which owns drafts, navigation and dialog presentation.
+- Configure initial session and automatic naming at runtime construction. A
+  runtime can run standalone before its coordinator starts; direct `Run`,
+  `RunInput`, `Load` and state-changing `Command` calls cannot overlap
+  coordinated mode. Once started, submit live commands and human job mutations
+  through the coordinator. Session switches wait for in-flight control effects,
+  including `/btw` admission, and fence new effects until the switch settles.
+  Activation cancels and joins old work before replacing its managers. The
+  runtime owner calls `Runtime.Close`; frontend shutdown stops coordinated work
+  and publication.
+- Job inspection does not enter the coordinator mailbox. The frontend uses
+  read-only runtime methods such as `LiveJobs` and `JobDetail`. They load the
+  private, atomically published job manager and return copied metadata or
+  rendered detail. A read during a switch can observe the retiring manager and
+  is not ordered with the switch. User mutations such as promotion go through
+  the coordinator, while tool work uses the manager for its own generation.
 - Main, coding-child and aside execution use one `AgentRunner`
   request/tool/recovery cycle. Explicit context and completion policies preserve
   distinct capabilities, assignment journals and resource lifetimes while

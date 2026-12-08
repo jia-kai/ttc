@@ -39,7 +39,7 @@ func TestTurnBoundaryLiveReplay(t *testing.T) {
 	var mu sync.Mutex
 	// Session naming consumes one additional scripted response.
 	provider := &llm.Script{Responses: []llm.ScriptResponse{{Text: "Answer"}, {Text: "Answer"}, {Text: "Answer"}}}
-	r, err := session.New(ctx, store, w, provider, llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}, "", catalog, tool.WebSearchConfig{}, func(e session.Event) {
+	r, err := session.New(ctx, store, w, provider, llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}, session.StartupOptions{}, catalog, tool.WebSearchConfig{}, func(e session.Event) {
 		mu.Lock()
 		defer mu.Unlock()
 		events = append(events, e)

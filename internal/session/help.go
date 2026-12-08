@@ -1,5 +1,8 @@
 package session
 
+// Help returns the command reference without consulting or changing runtime state.
+func Help() string { return helpMarkdown }
+
 // helpMarkdown is shared by plain output and the terminal's Markdown inspector.
 const helpMarkdown = `# TTC help
 

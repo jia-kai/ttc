@@ -117,7 +117,7 @@ func TestUsageLifetimeRestartRestoresParentButNotRunTotals(t *testing.T) {
 	}
 	saved, selection := r.Current(), r.CurrentSelection()
 	r.Close()
-	restarted, err := New(context.Background(), r.Store, r.Workspace, r.Provider, selection, saved, r.Skills, tool.WebSearchConfig{}, nil)
+	restarted, err := New(context.Background(), r.Store, r.Workspace, r.Provider, selection, StartupOptions{AttachSession: saved}, r.Skills, tool.WebSearchConfig{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

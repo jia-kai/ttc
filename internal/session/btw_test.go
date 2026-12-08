@@ -68,13 +68,13 @@ func TestBTWUsesCapturedModelInputWithoutRebuildingHeader(t *testing.T) {
 		requests <- req
 		return emit(llm.StreamEvent{Kind: "text", Text: "Aside answer"})
 	}}
-	id, err := r.StartBTW("Separate question")
+	id, err := r.startBTW("Separate question")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	job, err := r.Jobs().Wait(ctx, "main", id, nil)
+	job, err := r.jobs().Wait(ctx, "main", id, nil)
 	if err != nil || job.Status != "completed" {
 		t.Fatal(job, err)
 	}
@@ -177,13 +177,13 @@ func TestBTWParallelFrozenPrefixReadOnlyAndCounters(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("main not ready")
 	}
-	id, err := r.StartBTW("What is in fixture.txt?")
+	id, err := r.startBTW("What is in fixture.txt?")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	v, err := r.Jobs().Wait(ctx, "main", id, nil)
+	v, err := r.jobs().Wait(ctx, "main", id, nil)
 	if err != nil || v.Status != "completed" || !strings.Contains(v.Stdout, "Verified evidence") {
 		t.Fatal(v, err)
 	}
@@ -241,7 +241,7 @@ inspected:
 
 func TestBTWAdmissionAndCancellation(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
-	if _, err := r.StartBTW("question"); err == nil {
+	if _, err := r.startBTW("question"); err == nil {
 		t.Fatal("empty session persisted by aside")
 	}
 	seedRuntime(t, r, "context")
@@ -250,22 +250,22 @@ func TestBTWAdmissionAndCancellation(t *testing.T) {
 		return ctx.Err()
 	}}
 	for _, q := range []string{"", strings.Repeat("x", 4097), "bad\x00question"} {
-		if _, err := r.StartBTW(q); err == nil {
+		if _, err := r.startBTW(q); err == nil {
 			t.Fatal("accepted invalid question")
 		}
 	}
 	for range maxChildSlots {
-		if _, err := r.StartBTW("wait"); err != nil {
+		if _, err := r.startBTW("wait"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := r.StartBTW("overflow"); err == nil {
+	if _, err := r.startBTW("overflow"); err == nil {
 		t.Fatal("capacity exceeded")
 	}
 	if _, err := r.Command("/new"); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Jobs().Live()) != 0 || r.UsageSnapshot().Totals.Requests != 0 {
+	if len(r.jobs().Live()) != 0 || r.UsageSnapshot().Totals.Requests != 0 {
 		t.Fatal("reset retained aside jobs or counters")
 	}
 }
@@ -303,13 +303,13 @@ func TestBTWBypassesLocalCapacityAndReportsUpstreamFailure(t *testing.T) {
 					return emit(llm.StreamEvent{Kind: "text", Text: "Upstream accepted the aside."})
 				},
 			}
-			id, err := r.StartBTW("Answer without changing main history")
+			id, err := r.startBTW("Answer without changing main history")
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			job, err := r.Jobs().Wait(ctx, "main", id, nil)
+			job, err := r.jobs().Wait(ctx, "main", id, nil)
 			wantStatus := "completed"
 			if rejected {
 				wantStatus = "failed"
@@ -365,13 +365,13 @@ func TestBTWPartialRecoveryDoesNotCompact(t *testing.T) {
 			return emit(llm.StreamEvent{Kind: "text", Text: "Recovered aside answer"})
 		},
 	}
-	id, err := r.StartBTW("Answer the separate question")
+	id, err := r.startBTW("Answer the separate question")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	job, err := r.Jobs().Wait(ctx, "main", id, nil)
+	job, err := r.jobs().Wait(ctx, "main", id, nil)
 	if err != nil || job.Status != "completed" || calls != 2 || job.Stdout != "Recovered aside answer" {
 		t.Fatal("aside recovery compacted or leaked partial output", job, err, calls)
 	}
@@ -406,7 +406,7 @@ func TestBTWRejectsReadOnlyAndPendingRedo(t *testing.T) {
 	if _, err := historytest.DB(t, r.Store).Exec("UPDATE sessions SET read_only=1 WHERE id=?", r.Current()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.StartBTW("question"); err == nil || !strings.Contains(err.Error(), "read-only") {
+	if _, err := r.startBTW("question"); err == nil || !strings.Contains(err.Error(), "read-only") {
 		t.Fatal(err)
 	}
 	if _, err := historytest.DB(t, r.Store).Exec("UPDATE sessions SET read_only=0 WHERE id=?", r.Current()); err != nil {
@@ -419,11 +419,11 @@ func TestBTWRejectsReadOnlyAndPendingRedo(t *testing.T) {
 	if err != nil || before.RedoTip == 0 {
 		t.Fatal(before, err)
 	}
-	if _, err := r.StartBTW("question"); err == nil || !strings.Contains(err.Error(), "redo") {
+	if _, err := r.startBTW("question"); err == nil || !strings.Contains(err.Error(), "redo") {
 		t.Fatal(err)
 	}
 	after, err := r.Store.Session(r.Current())
-	if err != nil || before.RedoTip != after.RedoTip || len(r.Jobs().Live()) != 0 {
+	if err != nil || before.RedoTip != after.RedoTip || len(r.jobs().Live()) != 0 {
 		t.Fatal("aside changed redo or launched work", after, err)
 	}
 }

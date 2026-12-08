@@ -30,14 +30,11 @@ func TestExplicitLoadEntryPointsSharePreparedSelection(t *testing.T) {
 			next := original
 			next.Variant = "high"
 			r.selection = next
-			startup, err := New(context.Background(), r.Store, r.Workspace, r.Provider, next, "", r.Skills, tool.WebSearchConfig{}, nil)
+			startup, err := New(context.Background(), r.Store, r.Workspace, r.Provider, next, StartupOptions{LoadSession: source}, r.Skills, tool.WebSearchConfig{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(startup.Close)
-			if err := startup.Load(source); err != nil { // The CLI startup path.
-				t.Fatal(err)
-			}
 			if _, err := r.Command("/load " + source); err != nil {
 				t.Fatal(err)
 			}
@@ -92,7 +89,7 @@ func TestLoadPreparationFailureLeavesLiveWorkRunning(t *testing.T) {
 			if err := r.Store.FinishTurn(turn, "completed"); err != nil {
 				t.Fatal(err)
 			}
-			job, err := r.Jobs().Start("main", "sleep 30", r.Workspace.Root, 0, true, false, capture.OutputOptions{}, "keep running")
+			job, err := r.jobs().Start("main", "sleep 30", r.Workspace.Root, 0, true, false, capture.OutputOptions{}, "keep running")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -100,7 +97,7 @@ func TestLoadPreparationFailureLeavesLiveWorkRunning(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			id, generation, manager, timers, naming := r.Current(), r.Generation(), r.Jobs(), r.timers, r.namingCtx
+			id, generation, manager, timers, naming := r.Current(), r.Generation(), r.jobs(), r.timers, r.namingCtx
 			before := r.UsageSnapshot()
 			db := historytest.DB(t, r.Store)
 			switch failure {
@@ -117,10 +114,10 @@ func TestLoadPreparationFailureLeavesLiveWorkRunning(t *testing.T) {
 			if err := r.Load(source); err == nil {
 				t.Fatal("invalid preparation succeeded")
 			}
-			if r.Current() != id || r.Generation() != generation || r.Jobs() != manager || r.timers != timers || r.namingCtx != naming || naming.Err() != nil || !reflect.DeepEqual(r.UsageSnapshot(), before) {
+			if r.Current() != id || r.Generation() != generation || r.jobs() != manager || r.timers != timers || r.namingCtx != naming || naming.Err() != nil || !reflect.DeepEqual(r.UsageSnapshot(), before) {
 				t.Fatal("failed preparation replaced active runtime state")
 			}
-			view, err := r.Jobs().View("main", job)
+			view, err := r.jobs().View("main", job)
 			if err != nil || view.Status != "running" {
 				t.Fatal("failed preparation stopped job", view, err)
 			}

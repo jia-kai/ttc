@@ -20,7 +20,9 @@ func startCoordinator(t *testing.T, r *Runtime, effects ControlEffects) *Session
 	t.Helper()
 	r.Emit = nil
 	c := r.Coordinator()
-	c.Start(effects)
+	if err := c.Start(effects); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(c.Close)
 	return c
 }
@@ -392,7 +394,7 @@ func TestCoordinatorCloseWithoutConsumerJoinsAllExecutionKinds(t *testing.T) {
 	seedRuntime(t, r, "seed")
 	for _, kind := range []string{"subagent", "btw"} {
 		r.coordinator.executions.begin("main/"+kind, kind, "", r.Generation())
-		_, err := r.Jobs().StartTask("main/"+kind, jobs.TaskOptions{Kind: kind, Label: kind, Background: true}, func(ctx context.Context, _ io.Writer, _ io.Writer) (jobs.TaskResult, error) {
+		_, err := r.jobs().StartTask("main/"+kind, jobs.TaskOptions{Kind: kind, Label: kind, Background: true}, func(ctx context.Context, _ io.Writer, _ io.Writer) (jobs.TaskResult, error) {
 			<-ctx.Done()
 			return jobs.TaskResult{}, ctx.Err()
 		})
@@ -511,7 +513,8 @@ func TestCoordinatorInvalidAndFatalSteeringReturnSnapshots(t *testing.T) {
 }
 
 func TestCoordinatorMailboxRejectsWithoutTakingInputOwnership(t *testing.T) {
-	c := &SessionCoordinator{requests: make(chan Request, coordinatorMailboxSize), stop: make(chan struct{})}
+	c := newSessionCoordinator(&Runtime{ctx: context.Background()})
+	t.Cleanup(c.cancelEffects)
 	c.state.Store(&CoordinatorState{})
 	c.started.Store(true)
 	original := contextbuild.Input{Text: "bounded", Attachments: []contextbuild.Attachment{{Path: "gone", Kind: "text", Text: "snapshot"}}}

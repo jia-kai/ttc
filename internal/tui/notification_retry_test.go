@@ -3,7 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
-	"io"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -11,7 +11,6 @@ import (
 
 	"github.com/gdamore/tcell/v3"
 	"go.yaml.in/yaml/v3"
-	"ttc/internal/jobs"
 	"ttc/internal/llm"
 	"ttc/internal/prompts"
 	"ttc/internal/session"
@@ -23,7 +22,8 @@ type notificationRetryProvider struct {
 	llm.Script
 	mu        sync.Mutex
 	requests  []llm.Request
-	failures  map[int]bool // One-based request indexes; initialized before use.
+	failures  map[int]bool // One-based request indexes.
+	shells    map[int]llm.ToolCall
 	ready     chan struct{}
 	release   chan struct{}
 	interrupt bool
@@ -33,8 +33,10 @@ func (p *notificationRetryProvider) Stream(ctx context.Context, req llm.Request,
 	p.mu.Lock()
 	p.requests = append(p.requests, req)
 	call := len(p.requests)
+	fails := p.failures[call]
+	shell, launch := p.shells[call]
 	p.mu.Unlock()
-	if p.failures[call] {
+	if fails {
 		if call == 2 {
 			close(p.ready)
 			if p.interrupt {
@@ -49,6 +51,10 @@ func (p *notificationRetryProvider) Stream(ctx context.Context, req llm.Request,
 		}
 		return context.DeadlineExceeded
 	}
+	if launch {
+		fixture := llm.Script{Responses: []llm.ScriptResponse{{Calls: []llm.ToolCall{shell}}}}
+		return fixture.Stream(ctx, req, emit)
+	}
 	return p.Script.Stream(ctx, req, emit)
 }
 
@@ -58,7 +64,7 @@ func (p *notificationRetryProvider) snapshot() []llm.Request {
 	return append([]llm.Request(nil), p.requests...)
 }
 
-func newNotificationRetryUI(t *testing.T, oversized, interrupt bool) (*questionTestUI, *notificationRetryProvider) {
+func newNotificationRetryUI(t *testing.T, oversized, interrupt bool, labels ...string) (*questionTestUI, *notificationRetryProvider, []gatedShellFixture) {
 	t.Helper()
 	p := &notificationRetryProvider{
 		Script: llm.Script{Responses: []llm.ScriptResponse{
@@ -69,7 +75,9 @@ func newNotificationRetryUI(t *testing.T, oversized, interrupt bool) (*questionT
 		}},
 		failures: map[int]bool{2: true}, ready: make(chan struct{}), release: make(chan struct{}), interrupt: interrupt,
 	}
+	var fixtures []gatedShellFixture
 	u := newQuestionTestUIWithSetup(t, p, nil, func(r *session.Runtime) {
+		fixtures = seedGatedShellFixtures(t, r, labels...)
 		seed := llm.Message{Type: llm.TypeUserInput, Content: "Seed research history"}
 		if _, err := r.Run(&seed); err != nil {
 			t.Fatal(err)
@@ -85,16 +93,7 @@ func newNotificationRetryUI(t *testing.T, oversized, interrupt bool) (*questionT
 			}
 		}
 	})
-	return u, p
-}
-
-func queueTestNotification(t *testing.T, u *questionTestUI, label string) string {
-	t.Helper()
-	id, err := u.runtime.Jobs().StartTask("main", jobs.TaskOptions{Kind: "shell", Label: label, Background: true}, func(context.Context, io.Writer, io.Writer) (jobs.TaskResult, error) { return jobs.TaskResult{}, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id
+	return u, p, fixtures
 }
 
 func waitNotificationRetryRequest(t *testing.T, ready <-chan struct{}) {
@@ -191,15 +190,21 @@ func latestRetainedInputText(t *testing.T, req llm.Request) string {
 func TestNotificationCompactionFailurePausesAutomaticRetryAndExplicitRecoveryResumes(t *testing.T) {
 	for _, recovery := range []string{"compact", "force-compact", "prompt", "model", "load"} {
 		t.Run(recovery, func(t *testing.T) {
-			u, p := newNotificationRetryUI(t, true, false)
-			id := queueTestNotification(t, u, "original completion")
+			u, p, jobs := newNotificationRetryUI(t, true, false, "original completion", "fresh completion while paused")
+			// /load retires the old shell manager. Start the last job in the
+			// recovered turn so that its completion belongs to the new session.
+			later := gatedShellFixture{label: "completion after recovery", gate: filepath.Join(u.runtime.Workspace.Root, ".ttc-test-release-after-recovery")}
+			p.mu.Lock()
+			p.shells = map[int]llm.ToolCall{4: later.call(t)}
+			p.mu.Unlock()
+			id := jobs[0].complete(t, u.runtime)
 			waitNotificationRetryRequest(t, p.ready)
 			if !p.snapshot()[1].NoTools {
 				t.Fatal("fixture did not trigger automatic compaction")
 			}
 			close(p.release)
 			assertNotificationRetryPaused(t, u, p, 2)
-			fresh := queueTestNotification(t, u, "fresh completion while paused")
+			fresh := jobs[1].complete(t, u.runtime)
 			// Inspection is not permission to retry the failed request.
 			u.typeText("/jobs")
 			u.key(tcell.KeyEnter)
@@ -225,7 +230,7 @@ func TestNotificationCompactionFailurePausesAutomaticRetryAndExplicitRecoveryRes
 			u.wait(t, "Pending notices delivered.")
 			u.wait(t, "Turn complete")
 			requests := p.snapshot()
-			if len(requests) != 4 || !requests[2].NoTools || requests[3].NoTools || u.runtime.Current() == before {
+			if len(requests) != 5 || !requests[2].NoTools || requests[3].NoTools || requests[4].NoTools || u.runtime.Current() == before {
 				t.Fatal("explicit recovery did not compact once and deliver", len(requests), u.runtime.Current())
 			}
 			assertNotificationDelivered(t, u, requests[3], id)
@@ -234,17 +239,17 @@ func TestNotificationCompactionFailurePausesAutomaticRetryAndExplicitRecoveryRes
 				t.Fatal("explicit retry prompt was not admitted")
 			}
 			// A successful explicit recovery must reopen later automatic wakeups.
-			next := queueTestNotification(t, u, "completion after recovery")
+			next := later.complete(t, u.runtime)
 			u.wait(t, "Fresh notice automatically delivered.")
 			u.wait(t, "Turn complete")
-			assertNotificationDelivered(t, u, p.snapshot()[4], next)
+			assertNotificationDelivered(t, u, p.snapshot()[5], next)
 		})
 	}
 }
 
 func TestNotificationCompactionInterruptionDoesNotStarveQueuedPrompt(t *testing.T) {
-	u, p := newNotificationRetryUI(t, true, true)
-	id := queueTestNotification(t, u, "completion before interrupt")
+	u, p, jobs := newNotificationRetryUI(t, true, true, "completion before interrupt")
+	id := jobs[0].complete(t, u.runtime)
 	waitNotificationRetryRequest(t, p.ready)
 	u.typeText("Queued retry after interruption")
 	u.screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModAlt)
@@ -263,11 +268,13 @@ func TestNotificationCompactionInterruptionDoesNotStarveQueuedPrompt(t *testing.
 func TestFailedManualCompactionKeepsAutomaticNotificationsPaused(t *testing.T) {
 	for _, command := range []string{"/compact", "/force-compact"} {
 		t.Run(command, func(t *testing.T) {
-			u, p := newNotificationRetryUI(t, true, false)
+			u, p, jobs := newNotificationRetryUI(t, true, false, "pending manual recovery")
 			// Both automatic and first manual compaction fail; only the second manual
 			// attempt succeeds. Failed recovery must not reopen notification-only turns.
+			p.mu.Lock()
 			p.failures[3] = true
-			id := queueTestNotification(t, u, "pending manual recovery")
+			p.mu.Unlock()
+			id := jobs[0].complete(t, u.runtime)
 			waitNotificationRetryRequest(t, p.ready)
 			close(p.release)
 			assertNotificationRetryPaused(t, u, p, 2)
@@ -289,7 +296,7 @@ func TestFailedManualCompactionKeepsAutomaticNotificationsPaused(t *testing.T) {
 func TestForegroundFailurePausesFreshNotificationsUntilUserPrompt(t *testing.T) {
 	for _, interrupt := range []bool{false, true} {
 		t.Run(fmt.Sprintf("interrupt=%v", interrupt), func(t *testing.T) {
-			u, p := newNotificationRetryUI(t, false, interrupt)
+			u, p, jobs := newNotificationRetryUI(t, false, interrupt, "new completion after foreground failure")
 			u.typeText("Foreground work")
 			u.key(tcell.KeyEnter)
 			waitNotificationRetryRequest(t, p.ready)
@@ -301,7 +308,7 @@ func TestForegroundFailurePausesFreshNotificationsUntilUserPrompt(t *testing.T) 
 				close(p.release)
 			}
 			u.wait(t, "Auto-wake paused")
-			id := queueTestNotification(t, u, "new completion after foreground failure")
+			id := jobs[0].complete(t, u.runtime)
 			assertNotificationRetryPaused(t, u, p, 2)
 			u.typeText("Explicit retry")
 			u.key(tcell.KeyEnter)
@@ -338,14 +345,22 @@ func TestForegroundFailurePausesFreshNotificationsUntilUserPrompt(t *testing.T) 
 }
 
 func TestInterruptedForceCompactKeepsNotificationsUntilSuccessfulRecovery(t *testing.T) {
-	u, p := newNotificationRetryUI(t, true, true)
+	u, p, jobs := newNotificationRetryUI(t, true, true, "completion during forced summary")
 	u.typeText("/force-compact research focus")
 	u.key(tcell.KeyEnter)
 	waitNotificationRetryRequest(t, p.ready)
 	if !p.snapshot()[1].NoTools {
 		t.Fatal("manual force-compaction did not request a summary")
 	}
-	id := queueTestNotification(t, u, "completion during forced summary")
+	id := jobs[0].complete(t, u.runtime)
+	// The forced-summary request is still gated. Wait for the actual delivery
+	// decision rather than racing the shell exit with the interrupt.
+	for deadline := time.Now().Add(3 * time.Second); !u.runtime.HasNotifications(); {
+		if time.Now().After(deadline) {
+			t.Fatal("shell completion was not queued during the forced summary")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	u.key(tcell.KeyEscape)
 	u.key(tcell.KeyEscape)
 	assertNotificationRetryPaused(t, u, p, 2)
@@ -366,15 +381,16 @@ func TestAutomaticNotificationsContinueNormallyAfterSuccessfulTurn(t *testing.T)
 	p := &notificationRetryProvider{Script: llm.Script{Responses: []llm.ScriptResponse{
 		{Text: "User turn succeeded."}, {Text: "First notification succeeded."}, {Text: "Second notification succeeded."},
 	}}}
-	u := newQuestionTestUI(t, p)
+	var jobs []gatedShellFixture
+	u := newQuestionTestUIWithSetup(t, p, nil, func(r *session.Runtime) {
+		jobs = seedGatedShellFixtures(t, r, "completion one", "completion two")
+	})
 	u.typeText("Start normally")
 	u.key(tcell.KeyEnter)
 	u.wait(t, "User turn succeeded.")
 	u.wait(t, "Turn complete")
 	for i, text := range []string{"First notification succeeded.", "Second notification succeeded."} {
-		// A job label appears before the automatic provider request. Keep it
-		// distinct from the response used to synchronize this assertion.
-		id := queueTestNotification(t, u, fmt.Sprintf("completion %d", i+1))
+		id := jobs[i].complete(t, u.runtime)
 		u.wait(t, text)
 		u.wait(t, "Turn complete")
 		requests := p.snapshot()

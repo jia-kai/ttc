@@ -31,11 +31,24 @@ func (r *Runtime) JobDetail(id, detail string) string {
 	if id == "" {
 		return detail
 	}
-	inspection, err := r.Jobs().Inspect(context.Background(), "main", id)
+	view, err := r.InspectJob(id, detail)
 	if err != nil {
 		return detail + "\nOutput unavailable: " + render.Inline(err.Error())
 	}
-	return jobInspectionDetail(inspection, detail, time.Now())
+	return view.Text
+}
+
+// JobInspection contains rendered Markdown and the job's source actor.
+type JobInspection struct{ Actor, Text string }
+
+// InspectJob reads a job visible to main and renders its bounded output. The
+// source actor and text come from the same inspection, even during a reset.
+func (r *Runtime) InspectJob(id, detail string) (JobInspection, error) {
+	inspection, err := r.jobs().Inspect(context.Background(), "main", id)
+	if err != nil {
+		return JobInspection{}, err
+	}
+	return JobInspection{Actor: inspection.Job.Owner, Text: jobInspectionDetail(inspection, detail, time.Now())}, nil
 }
 
 func jobInspectionDetail(inspection jobs.Inspection, detail string, now time.Time) string {

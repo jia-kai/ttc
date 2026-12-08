@@ -17,12 +17,12 @@ import (
 
 const btwInstruction = prompts.Btw
 
-// StartBTW launches a read-only aside without interrupting the main turn. The
-// coordinator fences admission against lifecycle commands; it may overlap Run.
+// startBTW launches a read-only aside without interrupting the main turn. It may
+// overlap a turn, but the coordinator fences admission against session changes.
 // Context and model selection freeze at admission. A blank session is rejected;
 // session changes and exit cancel and join the task through the job supervisor.
 // Human requests reach this method through asynchronous coordinator admission.
-func (r *Runtime) StartBTW(question string) (string, error) {
+func (r *Runtime) startBTW(question string) (string, error) {
 	if err := r.checkContext(false); err != nil {
 		return "", err
 	}
@@ -89,7 +89,8 @@ func (r *Runtime) StartBTW(question string) (string, error) {
 	}
 	task := childTask{actor: actor, turn: turn, prompt: question, input: input, tools: tools, aside: true}
 	count := len(r.coordinator.children)
-	for _, v := range r.Jobs().Live() {
+	manager := r.jobs()
+	for _, v := range manager.Live() {
 		if v.Kind == "btw" {
 			count++
 		}
@@ -101,7 +102,7 @@ func (r *Runtime) StartBTW(question string) (string, error) {
 		return "", err
 	}
 	execution := r.coordinator.executions.begin(actor, "btw", "", r.Generation())
-	id, err := r.Jobs().StartTask(task.actor, jobs.TaskOptions{
+	id, err := manager.StartTask(task.actor, jobs.TaskOptions{
 		Kind: "btw", Label: string(label), Background: true,
 		Inspector: btwInspector,
 	}, func(ctx context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {

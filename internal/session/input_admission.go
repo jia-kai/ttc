@@ -46,12 +46,22 @@ func (p *InputAdmission) clearLocked() {
 	p.pending = false
 }
 
-// RunInput executes a prepared human turn. Cancellation before admission returns
+// RunInput executes a prepared standalone turn before Coordinator.Start.
+// Cancellation before admission returns
 // nil completion and error, and writes no input, turn, or model request. Admission
 // and Cancel arbitrate under the ticket lock inside the workspace gate;
 // cancellation never interrupts a turn that has already been admitted. As with
 // Run, completion is returned only after cleanup and is nil before admission.
 func (r *Runtime) RunInput(p *InputAdmission) (*TurnCompletion, error) {
+	finish, err := r.coordinator.beginStandalone()
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+	return r.runInput(p)
+}
+
+func (r *Runtime) runInput(p *InputAdmission) (*TurnCompletion, error) {
 	if p == nil || p.runtime != r {
 		return nil, errors.New("input admission belongs to a different runtime")
 	}

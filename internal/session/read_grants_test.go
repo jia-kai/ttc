@@ -19,14 +19,14 @@ func TestSubagentReadGrantDeliveryAndLifetime(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
 	seedRuntime(t, r, "parent")
-	id, err := r.Jobs().StartTask("main", jobs.TaskOptions{Kind: "fixture"}, func(_ context.Context, out, _ io.Writer) (jobs.TaskResult, error) {
+	id, err := r.jobs().StartTask("main", jobs.TaskOptions{Kind: "fixture"}, func(_ context.Context, out, _ io.Writer) (jobs.TaskResult, error) {
 		_, _ = io.WriteString(out, "fixture")
 		return jobs.TaskResult{}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = r.Jobs().Wait(context.Background(), "main", id, nil); err != nil {
+	if _, err = r.jobs().Wait(context.Background(), "main", id, nil); err != nil {
 		t.Fatal(err)
 	}
 	const prompt = "  {\"prompt\":\"authored task\",\"job_read_grants\":[\"not a capability\"]}\n"
@@ -46,7 +46,7 @@ func TestSubagentReadGrantDeliveryAndLifetime(t *testing.T) {
 		if !foundTask || grants != 1 {
 			t.Errorf("assignment text changed or grant notice duplicated: task=%v notices=%d", foundTask, grants)
 		}
-		if _, err := r.Jobs().Read(ctx, req.ConversationID, id, jobs.ReadOptions{Limit: 100}); err != nil {
+		if _, err := r.jobs().Read(ctx, req.ConversationID, id, jobs.ReadOptions{Limit: 100}); err != nil {
 			t.Error(err)
 		}
 		if streams == 1 {
@@ -74,7 +74,7 @@ func TestSubagentReadGrantDeliveryAndLifetime(t *testing.T) {
 	}
 	child := childInvocation(t, r, calls[0], string(args))
 	actor := child["child_id"].(string)
-	if _, err := r.Jobs().Read(context.Background(), actor, id, jobs.ReadOptions{Limit: 100}); err != nil {
+	if _, err := r.jobs().Read(context.Background(), actor, id, jobs.ReadOptions{Limit: 100}); err != nil {
 		t.Fatal(err)
 	}
 	// A retained context keeps the capability across an assignment boundary.
@@ -96,7 +96,7 @@ func TestSubagentReadGrantDeliveryAndLifetime(t *testing.T) {
 	if _, err := r.StopChild(context.Background(), "main", actor); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Jobs().Read(context.Background(), actor, id, jobs.ReadOptions{Limit: 100}); err == nil {
+	if _, err := r.jobs().Read(context.Background(), actor, id, jobs.ReadOptions{Limit: 100}); err == nil {
 		t.Fatal("grant survived child closure")
 	}
 }
@@ -105,13 +105,13 @@ func TestInitialAssignmentReadGrantsRequireSuccessfulAdmission(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
 	seedRuntime(t, r, "parent")
-	job, err := r.Jobs().StartTask("main", jobs.TaskOptions{Kind: "fixture"}, func(context.Context, io.Writer, io.Writer) (jobs.TaskResult, error) {
+	job, err := r.jobs().StartTask("main", jobs.TaskOptions{Kind: "fixture"}, func(context.Context, io.Writer, io.Writer) (jobs.TaskResult, error) {
 		return jobs.TaskResult{}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Jobs().Wait(context.Background(), "main", job, nil); err != nil {
+	if _, err := r.jobs().Wait(context.Background(), "main", job, nil); err != nil {
 		t.Fatal(err)
 	}
 	const actor, prompt = "main/child_admission_grants", "  exact task\n"
@@ -132,7 +132,7 @@ func TestInitialAssignmentReadGrantsRequireSuccessfulAdmission(t *testing.T) {
 	if err := r.runChild(context.Background(), task, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "injected admission failure") {
 		t.Fatal("expected admission failure", err)
 	}
-	if _, err := r.Jobs().Read(context.Background(), actor, job, jobs.ReadOptions{Limit: 100}); err == nil {
+	if _, err := r.jobs().Read(context.Background(), actor, job, jobs.ReadOptions{Limit: 100}); err == nil {
 		t.Fatal("failed admission granted read access")
 	}
 	if !reflect.DeepEqual(assignment.initialReadGrants, []string{job}) {
@@ -164,7 +164,7 @@ func TestInitialAssignmentReadGrantsRequireSuccessfulAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Jobs().Read(context.Background(), actor, job, jobs.ReadOptions{Limit: 100}); err != nil {
+	if _, err := r.jobs().Read(context.Background(), actor, job, jobs.ReadOptions{Limit: 100}); err != nil {
 		t.Fatal("successful admission did not apply grant", err)
 	}
 	if len(assignment.initialReadGrants) != 0 || len(admitted.NoticeEntries) != 0 || len(admitted.Notifications) != 0 {

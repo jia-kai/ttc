@@ -57,7 +57,7 @@ func (r *Runtime) addSubagentTool() {
 			return nil, err
 		}
 		a.JobReadGrants = distinctReadGrants(a.JobReadGrants)
-		if err := r.Jobs().ValidateReadGrants(x.Actor, a.JobReadGrants); err != nil {
+		if err := r.jobs().ValidateReadGrants(x.Actor, a.JobReadGrants); err != nil {
 			return nil, tool.Fail("not_found", err.Error())
 		}
 		selection, easySelection, err := r.Store.ToolModelSelections(ctx, x.CallID)
@@ -89,7 +89,7 @@ func (r *Runtime) addSubagentTool() {
 		}
 		if child == nil {
 			asideCount := 0
-			for _, job := range r.Jobs().Live() {
+			for _, job := range r.jobs().Live() {
 				if job.Kind == "btw" {
 					asideCount++
 				}
@@ -130,7 +130,7 @@ func (r *Runtime) addSubagentTool() {
 			initialReadGrants: a.JobReadGrants,
 		}
 		child.assignment = assignment
-		r.Jobs().BeginOwned(child.id)
+		r.jobs().BeginOwned(child.id)
 		r.orderMu.Lock()
 		r.actorAssignments[child.id] = assignment
 		r.orderMu.Unlock()
@@ -139,7 +139,7 @@ func (r *Runtime) addSubagentTool() {
 		task := childTask{assignment: assignment, actor: child.id, turn: turn, prompt: a.Prompt, input: input, cursor: child.cursor, tools: child.tools, child: child}
 		ready := make(chan struct{})
 		r.coordinator.childMu.Unlock()
-		id, err := r.Jobs().StartTask(child.id, jobs.TaskOptions{Kind: "subagent", Label: child.label, Background: a.Background, Easy: child.easy, Inspector: assignment.inspection.inspect}, func(childCtx context.Context, stdout, stderr io.Writer) (result jobs.TaskResult, runErr error) {
+		id, err := r.jobs().StartTask(child.id, jobs.TaskOptions{Kind: "subagent", Label: child.label, Background: a.Background, Easy: child.easy, Inspector: assignment.inspection.inspect}, func(childCtx context.Context, stdout, stderr io.Writer) (result jobs.TaskResult, runErr error) {
 			<-ready
 			defer func() {
 				task.cancelled = childCtx.Err() != nil
@@ -159,7 +159,7 @@ func (r *Runtime) addSubagentTool() {
 		close(ready)
 		if err != nil {
 			if id != "" {
-				_, _ = r.Jobs().Stop("main", id)
+				_, _ = r.jobs().Stop("main", id)
 			} else {
 				err = errors.Join(err, r.finishChild(child, task, err))
 				result := r.childResult(child, assignment, jobs.Snapshot{Kind: "subagent", Owner: child.id, Label: child.label, Status: "failed"})
@@ -171,10 +171,10 @@ func (r *Runtime) addSubagentTool() {
 			return nil, err
 		}
 		if a.Background {
-			v, e := r.Jobs().View("main", id)
+			v, e := r.jobs().View("main", id)
 			return r.childResult(child, assignment, v), e
 		}
-		v, err := r.Jobs().Wait(ctx, "main", id, func(v jobs.Snapshot) {
+		v, err := r.jobs().Wait(ctx, "main", id, func(v jobs.Snapshot) {
 			if x.Update != nil {
 				x.Update(r.childResult(child, assignment, v))
 			}

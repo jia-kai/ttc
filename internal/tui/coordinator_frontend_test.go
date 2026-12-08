@@ -28,11 +28,10 @@ func coordinatorFrontendFixture(t *testing.T) *frontendController {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := session.New(context.Background(), store, w, &llm.Script{}, llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}, "", &skills.Catalog{}, tool.WebSearchConfig{}, nil)
+	r, err := session.New(context.Background(), store, w, &llm.Script{}, llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}, session.StartupOptions{DisableAutoName: true}, &skills.Catalog{}, tool.WebSearchConfig{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.AutoName = false
 	t.Cleanup(r.Close)
 	return &frontendController{frontend: &Frontend{Runtime: r, Output: io.Discard}, view: newTranscript(), draft: newComposer(""), completion: &completionMenu{}, observedGeneration: r.Generation(), queueGeneration: r.Generation()}
 }
