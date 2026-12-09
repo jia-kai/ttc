@@ -24,9 +24,10 @@ import (
 )
 
 type readArgs struct {
-	Path   string `json:"path"`
-	Offset *int   `json:"offset,omitempty"`
-	Limit  *int   `json:"limit,omitempty"`
+	Path   string     `json:"path"`
+	Offset *int       `json:"offset,omitempty"`
+	Limit  *int       `json:"limit,omitempty"`
+	Lines  []lineSpec `json:"lines,omitempty"`
 }
 type writeArgs struct {
 	Path    string  `json:"path"`
@@ -75,13 +76,22 @@ func validText(s string) error {
 
 // AddFiles registers read/search tools and serialized file mutations.
 func AddFiles(r *Registry, w *workspace.Manager) {
-	Register(r, "read", prompts.ToolDescription("read"), map[string]any{"path": Property("string"), "offset": IntegerRange(1, math.MaxInt), "limit": IntegerRange(1, 2000)}, []string{"path"}, func(a readArgs) error {
-		return Required("path", a.Path)
+	Register(r, "read", prompts.ToolDescription("read"), map[string]any{"path": Property("string"), "offset": IntegerRange(1, math.MaxInt), "limit": IntegerRange(1, maxReadLines), "lines": lineSpecsSchema()}, []string{"path"}, func(a readArgs) error {
+		if err := Required("path", a.Path); err != nil {
+			return err
+		}
+		_, err := a.lineSpans()
+		return err
 	}, func(ctx context.Context, x Execution, a readArgs) (any, error) {
 		path := w.Path(a.Path)
+		spans, err := a.lineSpans()
+		if err != nil {
+			return nil, err
+		}
+		offset, limit := intDefault(a.Offset, 1), intDefault(a.Limit, defaultReadLines)
 		var value any
-		err := w.ObserveRead(ctx, x.Actor, path, func() (string, error) {
-			page, checksum, err := readPageSnapshot(ctx, path, intDefault(a.Offset, 1), intDefault(a.Limit, 200), x.BinaryFiles)
+		err = w.ObserveRead(ctx, x.Actor, path, func() (string, error) {
+			page, checksum, err := readPageSnapshot(ctx, path, offset, limit, spans, x.BinaryFiles)
 			if err != nil {
 				return "", err
 			}
@@ -90,7 +100,7 @@ func AddFiles(r *Registry, w *workspace.Manager) {
 				value = page
 				return checksum, nil
 			}
-			if intDefault(a.Offset, 1) != 1 || intDefault(a.Limit, 200) != 200 {
+			if offset != 1 || limit != defaultReadLines {
 				return "", Fail("invalid_input", prompts.ToolBinaryPagination)
 			}
 			file, err := binary.Store(ctx, path)
@@ -177,11 +187,11 @@ func AddFiles(r *Registry, w *workspace.Manager) {
 	addPatch(r, w)
 }
 func readPage(ctx context.Context, path string, offset, limit int, types []llm.BinaryFileType) (any, error) {
-	page, _, err := readPageSnapshot(ctx, path, offset, limit, types)
+	page, _, err := readPageSnapshot(ctx, path, offset, limit, nil, types)
 	return page, err
 }
 
-func readPageSnapshot(ctx context.Context, path string, offset, limit int, types []llm.BinaryFileType) (any, string, error) {
+func readPageSnapshot(ctx context.Context, path string, offset, limit int, spans []lineSpan, types []llm.BinaryFileType) (any, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
@@ -195,7 +205,7 @@ func readPageSnapshot(ctx context.Context, path string, offset, limit int, types
 	stop := context.AfterFunc(ctx, func() { _ = f.Close() })
 	defer stop()
 	h := sha256.New()
-	page, err := readOpenedPageStream(ctx, f, path, offset, limit, types, h)
+	page, err := readOpenedPageStream(ctx, f, path, offset, limit, spans, types, h)
 	if ctx.Err() != nil {
 		return nil, "", ctx.Err()
 	}
@@ -210,15 +220,18 @@ func readPageSnapshot(ctx context.Context, path string, offset, limit int, types
 
 // readOpenedPage consumes the caller-owned descriptor, never reopening path.
 func readOpenedPage(ctx context.Context, f *os.File, path string, offset, limit int, types []llm.BinaryFileType) (any, error) {
-	return readOpenedPageStream(ctx, f, path, offset, limit, types, nil)
+	return readOpenedPageStream(ctx, f, path, offset, limit, nil, types, nil)
 }
 
-func readOpenedPageStream(ctx context.Context, f *os.File, path string, offset, limit int, types []llm.BinaryFileType, fingerprint io.Writer) (result any, err error) {
+func readOpenedPageStream(ctx context.Context, f *os.File, path string, offset, limit int, spans []lineSpan, types []llm.BinaryFileType, fingerprint io.Writer) (result any, err error) {
 	st, e := f.Stat()
 	if e != nil {
 		return nil, e
 	}
 	if st.IsDir() {
+		if spans != nil {
+			return nil, Fail("invalid_input", prompts.ToolReadLinesTextOnly)
+		}
 		entries, e := readDirectoryEntries(ctx, f)
 		if e != nil {
 			return nil, e
@@ -267,6 +280,16 @@ func readOpenedPageStream(ctx context.Context, f *os.File, path string, offset, 
 			}
 		}()
 	}
+	if spans != nil {
+		isBinary, err := binaryinput.IsBinary(ctx, reader, path, types)
+		if err != nil {
+			return nil, err
+		}
+		if isBinary {
+			return nil, Fail("invalid_input", prompts.ToolReadLinesTextOnly)
+		}
+		return readTextSpans(ctx, reader, path, spans)
+	}
 	binary, err := binaryinput.Read(ctx, reader, path, st.Size(), types)
 	if err != nil {
 		var inputError *binaryinput.Error
@@ -308,7 +331,7 @@ func readOpenedPageStream(ctx context.Context, f *os.File, path string, offset, 
 			break
 		}
 		if line >= offset {
-			if content.Len()+len(part) > 40000 {
+			if content.Len()+len(part) > maxReadBytes {
 				next = line
 				break
 			}
@@ -365,7 +388,7 @@ func boundedLine(reader *bufio.Reader) (string, error) {
 	var b strings.Builder
 	for {
 		chunk, e := reader.ReadSlice('\n')
-		if b.Len()+len(chunk) > 40000 {
+		if b.Len()+len(chunk) > maxReadBytes {
 			return "", Fail("line_too_long", prompts.ToolLineTooLong)
 		}
 		b.Write(chunk)

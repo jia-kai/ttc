@@ -63,21 +63,32 @@ func (r *Result) Store(ctx context.Context, path string) (llm.BinaryFile, error)
 // without consuming bytes, leaving reader available for text pagination.
 // The caller owns the descriptor and must arrange to unblock reads on cancellation.
 func Read(ctx context.Context, reader *bufio.Reader, path string, size int64, types []llm.BinaryFileType) (*Result, error) {
-	if err := ctx.Err(); err != nil {
+	kind, mime, extension, err := sniffBinary(ctx, reader, path, types)
+	if err != nil || kind == "" {
 		return nil, err
+	}
+	return readBinary(ctx, reader, size, kind, mime, extension, types)
+}
+
+// IsBinary classifies input as Read would, without consuming or loading it.
+func IsBinary(ctx context.Context, reader *bufio.Reader, path string, types []llm.BinaryFileType) (bool, error) {
+	kind, _, _, err := sniffBinary(ctx, reader, path, types)
+	return kind != "", err
+}
+
+func sniffBinary(ctx context.Context, reader *bufio.Reader, path string, types []llm.BinaryFileType) (string, string, string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", "", err
 	}
 	header, err := reader.Peek(8)
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return "", "", "", ctx.Err()
 	}
 	if err != nil && err != io.EOF {
-		return nil, err
+		return "", "", "", err
 	}
 	kind, mime, extension := binaryKind(path, header, types)
-	if kind == "" {
-		return nil, nil
-	}
-	return readBinary(ctx, reader, size, kind, mime, extension, types)
+	return kind, mime, extension, nil
 }
 
 func imageMIME(header []byte) string {

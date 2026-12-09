@@ -127,12 +127,19 @@ question:
     and the instruction redirects the main agent.
 read:
   description: >-
-    Read UTF-8 text, directory entries, or binary files supported by
-    runtime_context.binary_files (formats and byte limits). Binary reads send
-    native attachments; omit offset and limit. For text/directories, offset is a
-    1-based line or sorted entry number (default 1); limit defaults to 200.
-    Continue with next_offset. Paths may be absolute or relative to cwd. An
-    empty binary_files catalog disables native reads.
+    Read UTF-8 text, directory entries, or native binary attachments. For one or
+    more text excerpts from a single file, use lines (1–32 specs), e.g.
+    {"path":"file.go","lines":[{"start":10,"end":20},{"start":70,"count":5}]}.
+    Line numbers are 1-based and end is inclusive. End and count without start
+    select the last count lines through end. All three must agree if supplied.
+    End or count alone starts at line 1; start alone requests 200 lines. Results
+    follow request order, with next_offset on any excerpt cut short by an output
+    cap; retain the original endpoint when continuing. Do not combine lines with
+    offset or limit. Without lines, offset is a 1-based line or sorted directory
+    entry (default 1); limit defaults to 200. Continue with next_offset. For
+    binary files, omit lines, offset, and limit. See
+    runtime_context.binary_files for supported formats and byte limits (empty
+    disables native reads). Paths may be absolute or relative to cwd.
 shell:
   description: >-
     Run command with /bin/sh and set -eu; strict=false disables errexit/nounset.

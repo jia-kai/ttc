@@ -10,6 +10,18 @@ ScratchExportOutside:
   directory"
 ToolBinaryPagination:
   "binary reads accept only omitted or default pagination (offset=1, limit=200)"
+ToolReadLinesTextOnly: "lines is only supported for UTF-8 text files"
+ToolReadLinesPagination: "lines cannot be combined with offset or limit"
+ToolReadLinesLength: "lines must contain 1 to %d specs"
+ToolReadLineSpec: "lines spec %d: %w"
+ToolReadLineEmpty: "specify at least one of start, end, or count"
+ToolReadLinePositive: "start, end, and count must be positive integers"
+ToolReadLineBeforeStart: "end and count imply a start before line 1"
+ToolReadLineConflict:
+  "end must be at least start, and count must equal end - start + 1 when all
+  three are supplied"
+ToolReadLineOverflow:
+  "start and count imply an end outside the supported line number range"
 ToolContentRequired: "content required"
 ToolDecodeRGOutput: "decode rg output: %w"
 ToolDirectoryTooLarge:

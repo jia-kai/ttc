@@ -170,11 +170,29 @@ Input: `{path, format?, scope?}`.
 
 ### `read`
 
-- Input: `{path: string, offset?: integer, limit?: integer}`. `offset` is a
-  1-based line or directory-entry number (default 1); `limit` defaults to 200
-  and is capped at 2000. A page is capped at 40,000 bytes; if one line alone
-  exceeds that cap, return `line_too_long`.
-- File result:
+- Input:
+  `{path: string, lines?: LineSpec[], offset?: integer, limit?: integer}`. Use
+  `lines` for 1–32 excerpts from a single UTF-8 file, without `offset` or
+  `limit`. Each spec has at least one of `start`, `end`, or `count`, all
+  positive integers. Optional `null` values are treated as omitted. Lines are
+  1-based and `end` is inclusive. Any two fields determine the range; if all
+  three are present, `count` must equal `end - start + 1`. `start` alone
+  requests 200 lines; `end` or `count` alone starts at line 1. For example,
+  `{"path":"file.go","lines":[{"start":10,"end":20},{"start":70,"count":5}]}`.
+- With `lines`, the result has `{kind:"file", path, excerpts, truncated}`. Each
+  excerpt has `{start_line, content, next_offset}`. Results follow request
+  order, including overlapping ranges and empty excerpts beyond EOF. Text is
+  capped at 2,000 complete lines per excerpt and 40,000 bytes per call. The byte
+  budget is spent in file order, with earlier-starting specs first on overlaps
+  and request order breaking ties. `next_offset` is the first omitted line
+  within the requested range, or `null` if complete or at EOF; `truncated` is
+  true if any excerpt has a continuation. Resume from that line with the
+  original end. A scanned line larger than 40,000 bytes returns `line_too_long`.
+- Without `lines`, `offset` is a 1-based line or directory-entry number (default
+  1); `limit` defaults to 200 and is capped at 2000. A text page is capped at
+  40,000 bytes. A line larger than that cap returns `line_too_long` if
+  encountered before any lines were collected; otherwise it ends the page.
+- Text file result without `lines`:
   `{kind:"file", path:string, content:string, start_line:integer, next_offset:integer|null, truncated:boolean}`.
   `content` is the exact text from complete lines, without injected line
   numbers. `next_offset` is the first unread line or `null` at EOF.
@@ -197,8 +215,8 @@ Input: `{path, format?, scope?}`.
   capability changes. Omission retains the prior announcement; `[]` clears it.
   Tool execution uses the producing request's frozen catalog, not later picker
   changes. Binary reads accept omitted or default pagination (`offset=1`,
-  `limit=200`); nondefault values are invalid. Text formats retain ordinary line
-  pagination. No implicit extraction, rendering or conversion.
+  `limit=200`); nondefault values and `lines` are invalid. No implicit
+  extraction, rendering or conversion.
 - Image result:
   `{kind:"image", path:string, sha256:string, mime_type:string, width:integer, height:integer, bytes:integer, truncated:false}`,
   accompanied by native image input associated with the tool call. Detect

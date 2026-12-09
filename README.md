@@ -24,6 +24,8 @@ TTC also supports the following:
 - Background jobs, subagents, wakeup timers, and
   [durable runs in the `ttc-runs` tmux session](docs/tools.md#tmux_run).
 - Built-in planning, tmux, LSP and TTC-configuration skills.
+- [File reads](docs/tools.md#read) can return multiple line ranges from one
+  file.
 - Image display and confirmed point coordinates delivered to the LLM as a later
   runtime message. Native binary input through `read()`: original PNG/JPEG/
   non-animated GIF images and provider-announced documents such as PDF, Word,

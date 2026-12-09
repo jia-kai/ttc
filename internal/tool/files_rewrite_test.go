@@ -80,7 +80,7 @@ func TestReadSnapshotHashesFullStreamForPartialPages(t *testing.T) {
 		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
-		page, checksum, err := readPageSnapshot(context.Background(), path, 1, 1, nil)
+		page, checksum, err := readPageSnapshot(context.Background(), path, 1, 1, nil, nil)
 		expected := sha256.Sum256([]byte(content))
 		if err != nil || checksum != hex.EncodeToString(expected[:]) {
 			t.Fatalf("page/hash mismatch: %v, %q, %v", page, checksum, err)
