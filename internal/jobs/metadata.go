@@ -3,6 +3,7 @@ package jobs
 import (
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -83,11 +84,17 @@ func compactLabel(label, fallback string) string {
 	return label
 }
 
-// ListMetadata returns sorted, owner-scoped job metadata without reading capture
-// buffers. details includes exact commands, never captured output.
+// ListMetadata returns readable job metadata without reading capture buffers.
+// It sorts by terminal finish time when available, otherwise start time, newest
+// first with ascending ID breaking ties. details includes exact commands for
+// jobs the actor controls, never captured output.
 func (m *Manager) ListMetadata(owner string, all, details bool) []Metadata {
+	type entry struct {
+		metadata Metadata
+		changed  time.Time
+	}
 	m.mu.Lock()
-	out := []Metadata{}
+	var entries []entry
 	for _, j := range m.jobs {
 		if m.canReadLocked(owner, j) && (all || j.view.Status == "running") {
 			v := j.view.Metadata()
@@ -95,10 +102,23 @@ func (m *Manager) ListMetadata(owner string, all, details bool) []Metadata {
 			if details && !v.ReadOnly {
 				v.Command = j.view.command
 			}
-			out = append(out, v)
+			changed := j.startedAt
+			if j.view.Status != "running" && !j.finishedAt.IsZero() {
+				changed = j.finishedAt
+			}
+			entries = append(entries, entry{metadata: v, changed: changed})
 		}
 	}
 	m.mu.Unlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.Slice(entries, func(i, j int) bool {
+		if order := entries[i].changed.Compare(entries[j].changed); order != 0 {
+			return order > 0
+		}
+		return entries[i].metadata.ID < entries[j].metadata.ID
+	})
+	out := make([]Metadata, len(entries))
+	for i := range entries {
+		out[i] = entries[i].metadata
+	}
 	return out
 }

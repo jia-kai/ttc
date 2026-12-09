@@ -8,6 +8,16 @@ import (
 )
 
 func (c *frontendController) handleModalKey(ev *tcell.EventKey) (next frontendSubmission) {
+	if w := c.modal.window; w != nil && ev.Key() == tcell.KeyRune && (ev.Str() == "m" || ev.Str() == "M") && ev.Modifiers()&^tcell.ModShift == 0 {
+		if w.deliveredModelText {
+			c.restoreModalParent()
+			return next
+		}
+		if w.toolModelEntry != 0 {
+			c.openToolModelText(w.toolModelEntry)
+			return next
+		}
+	}
 	if c.modal.window != nil && c.modal.window.completionEntry != 0 && ev.Key() == tcell.KeyRune && (ev.Str() == "d" || ev.Str() == "D") && ev.Modifiers() == 0 {
 		c.inspectSaved(c.modal.window.completionEntry)
 		return next

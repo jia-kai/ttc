@@ -33,8 +33,8 @@ TTC also supports the following:
   terminal placements share antialiased downsampling; preview enlargement uses
   bilinear interpolation.
 - Inline and block math using MathJax.
-- Transparency of all internal processes. Click a message or tool row to inspect
-  raw messages and saved tool details.
+- Click a message or tool row to inspect saved details. In the tool inspector,
+  press `M` to see the exact text originally delivered to the model.
 
 TTC reads `AGENTS.md` and `.agents/skills`. TTC deliberately omits things like
 MCP, plugins, and modes such as plan mode.
@@ -74,7 +74,8 @@ including converting a selected point from image pixels to plot coordinates.
 ![TTC rendering mathematical formulas and reporting the coordinates of a selected plot point](docs/screenshots/math.png)
 
 **Inspectable tool calls.** Open a tool row to see its parameters, command,
-status, and captured output.
+status, and captured output. Press `M` for model text, separate from these
+details and from the full provider request on its own row.
 
 ![TTC tool inspector showing a shell command, its parameters, and its output](docs/screenshots/inspect.png)
 

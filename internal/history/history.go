@@ -28,6 +28,7 @@ import (
 	"ttc/internal/privatefile"
 	"ttc/internal/prompts"
 	"ttc/internal/render"
+	"ttc/internal/resultdelivery"
 
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
@@ -576,7 +577,8 @@ func branchWith(q historyReader, session string, tip int64, visibleOnly bool) ([
 	return out, nil
 }
 
-// Messages projects only model-visible canonical messages, resolving tool references.
+// Messages projects only model-visible canonical messages, including original
+// tool text regardless of scratch availability.
 // Main human inputs carry their original admission timestamp and source, including
 // across continuations; runtime notices and immutable stored entries are unchanged.
 func (s *Store) Messages(session string) ([]llm.Message, error) {
@@ -615,11 +617,19 @@ func messagesWith(q historyReader, session string, tip int64) ([]llm.Message, er
 			if e = json.Unmarshal(v.Content, &ref); e != nil {
 				return nil, e
 			}
-			var result, pcid string
-			if e = q.QueryRow("SELECT result_json,provider_call_id FROM tool_calls WHERE id=?", ref.CallID).Scan(&result, &pcid); e != nil {
+			var pcid, name string
+			var encoded, result sql.NullString
+			if e = q.QueryRow(`SELECT provider_call_id,name,delivery_json,
+ CASE WHEN delivery_json IS NULL OR name='subagent' THEN result_json END
+ FROM tool_calls WHERE id=? AND result_json IS NOT NULL`, ref.CallID).Scan(&pcid, &name, &encoded, &result); e != nil {
 				return nil, e
 			}
-			out = append(out, llm.Message{Type: llm.TypeToolResult, CallID: pcid, Content: result, Files: ref.Files})
+			delivery, err := decodeToolDelivery(encoded, result.String)
+			if err != nil {
+				return nil, fmt.Errorf(prompts.HistoryToolDeliveryEntry, v.ID, err)
+			}
+			out = append(out, llm.Message{Type: llm.TypeToolResult, CallID: pcid, Content: delivery.Text, Files: ref.Files,
+				ToolFinishEventSeq: ToolFinishEventSeq(name, json.RawMessage(result.String))})
 		} else {
 			var m llm.Message
 			if e = json.Unmarshal(v.Content, &m); e != nil {
@@ -763,11 +773,27 @@ func (s *Store) CallIntent(session, turn, actor string, request int64, c llm.Too
 	return id, e
 }
 
-// CallResult atomically commits model-delivered JSON/files separately from the
-// immutable execution record and portable presentation. A delivery notice can
-// withhold an original result without losing execution evidence in record.
+// CallResult atomically commits the exact model delivery and its corresponding
+// structured result/files separately from immutable execution evidence and
+// presentation. Omit delivery to use the structured JSON verbatim as legacy
+// model text. visible governs main replay, not delivery to isolated actors.
 // Original attachment bytes remain in a disposable cache, not in history.
-func (s *Store) CallResult(session, turn, actor, call string, result json.RawMessage, files []llm.BinaryFile, record any, md render.Markdown, visible bool) (int64, error) {
+func (s *Store) CallResult(session, turn, actor, call string, result json.RawMessage, files []llm.BinaryFile, record any, md render.Markdown, visible bool, delivery ...resultdelivery.Delivery) (int64, error) {
+	var encoded any
+	switch len(delivery) {
+	case 0:
+	case 1:
+		if !utf8.ValidString(delivery[0].Text) {
+			return 0, errors.New(prompts.HistoryToolDeliveryUTF8)
+		}
+		data, err := json.Marshal(delivery[0])
+		if err != nil {
+			return 0, err
+		}
+		encoded = string(data)
+	default:
+		return 0, errors.New(prompts.HistoryToolDeliveryCount)
+	}
 	b, e := json.Marshal(record)
 	if e != nil {
 		return 0, e
@@ -778,7 +804,7 @@ func (s *Store) CallResult(session, turn, actor, call string, result json.RawMes
 	}
 	var entry int64
 	err := s.transact(func(tx *sql.Tx) error {
-		_, e := tx.Exec("UPDATE tool_calls SET result_json=? WHERE id=?", string(result), call)
+		_, e := tx.Exec("UPDATE tool_calls SET result_json=?,delivery_json=? WHERE id=?", string(result), encoded, call)
 		if e != nil {
 			return e
 		}

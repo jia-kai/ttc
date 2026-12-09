@@ -113,4 +113,7 @@ func (r *Runtime) addWakeupUpdateTool() {
 		return map[string]any{"wakeup_id": v.ID, "name": v.Name, "message": v.Message, "next_at": v.NextAt,
 			"repeat_seconds": v.Repeat, "fired_count": v.Fired, "status": v.Status}, nil
 	})
+	r.Tools.SetProjector("wakeup_update", func(p tool.Projection) string {
+		return p.FieldsText("wakeup_id", "name", "status", "next_at", "repeat_seconds", "fired_count", "message")
+	})
 }

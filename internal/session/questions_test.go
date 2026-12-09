@@ -237,9 +237,8 @@ func TestDismissedQuestionRedirectIncludesResultAndHumanInputAtNextRequest(t *te
 		resultAt, humanAt := -1, -1
 		for i, m := range req.Messages {
 			if m.Type == llm.TypeToolResult && m.CallID == "q" {
-				var result questionReply
-				if err := json.Unmarshal([]byte(m.Content), &result); err != nil || !result.Dismissed || len(result.Answers) != 0 {
-					t.Fatal("incorrect dismissal result", m.Content, err)
+				if m.Content != "dismissed: true" {
+					t.Fatal("incorrect dismissal result", m.Content)
 				}
 				resultAt = i
 			}

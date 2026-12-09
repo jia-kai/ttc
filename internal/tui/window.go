@@ -29,6 +29,8 @@ type Window struct {
 	CallID                string                 // Transient tool-card identity; cleared when its final record arrives.
 	completionEntry       int64                  // Original final-result envelope; D opens its status/warning/tool metadata.
 	boundaryRaw           int64                  // Explicit alternate raw-wire action for a readable boundary inspector.
+	toolModelEntry        int64                  // Saved tool result whose originally delivered text can be opened.
+	deliveredModelText    bool                   // Display a tool's literal model text, not its human rendering.
 	JobID                 string                 // Live inspector capture; never set when replaying stored history.
 	TimerID               string                 // Live timer inspector; never recreated from stored history.
 	Detail                string                 // Base transient detail, without the expanded capture tail.
@@ -63,7 +65,14 @@ func (w *Window) HeaderLines(width, limit int) []string {
 		return nil
 	}
 	var lines []string
-	if w.SourceAgent != "" {
+	if w.deliveredModelText && w.pages != nil && w.pages.page.ToolTextUnavailable {
+		notice := "Overflow file unavailable now"
+		if width < len(notice) {
+			notice = "File unavailable now"
+		}
+		lines = append(lines, ansi.Truncate(notice, width, "…"))
+	}
+	if w.SourceAgent != "" && len(lines) < limit {
 		// Provenance must not consume the body viewport in a narrow pane.
 		name := strings.Join(strings.Fields(render.Clean(w.SourceAgent)), " ")
 		lines = append(lines, ansi.Truncate("Source agent: "+name, width, "…"))
@@ -118,6 +127,9 @@ func (w *Window) currentLines(width int) []string {
 	if w.Structured {
 		mode |= 4
 	}
+	if w.deliveredModelText {
+		mode |= 8
+	}
 	colors := os.Getenv("NO_COLOR") == ""
 	revision := uint64(0)
 	if w.renderer != nil {
@@ -137,6 +149,8 @@ func (w *Window) currentLines(width int) []string {
 		if w.layoutBody != nil {
 			w.body = w.layoutBody(max(1, width))
 			w.cachedLines = w.body.lines
+		} else if w.deliveredModelText {
+			w.cachedLines = wrapModelText(w.Text, width)
 		} else if w.Structured {
 			if colors {
 				text, _ := render.StructuredPage(w.Text, w.structuredState, true)

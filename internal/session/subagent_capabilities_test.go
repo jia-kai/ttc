@@ -143,26 +143,16 @@ func TestSubagentQuestionCallRejectedAndGapReportedToMain(t *testing.T) {
 							last = message
 						}
 						if message.Type == llm.TypeToolResult && message.CallID == "forbidden-diff" {
-							diffRejected = strings.Contains(message.Content, `"code":"unknown_tool"`)
+							diffRejected = strings.HasPrefix(message.Content, "ok: false\ncode: unknown_tool\n")
 						}
 					}
 					if !diffRejected {
 						return fmt.Errorf("child_diff was not rejected by the child dispatcher")
 					}
-					var failure struct {
-						OK    bool `json:"ok"`
-						Error struct {
-							Code    string `json:"code"`
-							Message string `json:"message"`
-						} `json:"error"`
-					}
 					if last.Type != llm.TypeToolResult || last.CallID != "forbidden-question" {
 						return fmt.Errorf("missing ordinary tool failure: %+v", last)
 					}
-					if err := json.Unmarshal([]byte(last.Content), &failure); err != nil {
-						return err
-					}
-					if failure.OK || failure.Error.Code != "unknown_tool" || !strings.Contains(failure.Error.Message, "question") {
+					if message, ok := strings.CutPrefix(last.Content, "ok: false\ncode: unknown_tool\nmessage: "); !ok || !strings.Contains(message, "question") {
 						return fmt.Errorf("unclear missing-tool error: %s", last.Content)
 					}
 					if r.PendingQuestion() != nil {

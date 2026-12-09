@@ -94,6 +94,7 @@ func TestReadImagesStoreOnlyOriginalPathAndChecksum(t *testing.T) {
 			}
 			codec, _ := r.Get("read")
 			decoded, err := codec.DecodeRecord(version, encoded)
+			record.ModelText = nil // History carries model delivery separately.
 			if err != nil || !reflect.DeepEqual(record, decoded) {
 				t.Fatalf("image record did not round trip: %v", err)
 			}

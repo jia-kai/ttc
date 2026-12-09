@@ -104,6 +104,9 @@ func (r *Runtime) runToolBatch(ctx context.Context, turn, actor string, registry
 				r.routeMu.RUnlock()
 			}
 		}
+		if streamErr != nil || record.ModelText == nil {
+			registry.ProjectRecord(&record)
+		}
 		if jobID := captureJobID(call.Name, record.Result); jobID != "" {
 			base := render.InspectedTool(call.Name, call.Arguments, record.Result).Detail
 			record.Markdown.Detail = r.JobDetail(jobID, base)
@@ -137,15 +140,14 @@ func (r *Runtime) runToolBatch(ctx context.Context, turn, actor string, registry
 	records := make([]tool.Record, len(calls))
 	var batchErr error
 	persist := func(result completion) {
+		delivered, delivery := budget.deliver(result.record)
+		// Keep isolated actors' in-memory replay identical to history-backed replay.
+		delivered.ModelText = &delivery.Text
 		r.routeMu.RLock()
-		delivered, deliveryErr := budget.deliver(r, r.Current(), result.record)
 		// Preserve exact execution separately from the model-visible delivery.
-		original := result.record
-		original.Markdown = delivered.Markdown
-		entry, err := r.Store.CallResult(r.Current(), turn, actor, ids[result.index], delivered.Result, delivered.Files, original, delivered.Markdown, actor == "main")
+		entry, err := r.Store.CallResult(r.Current(), turn, actor, ids[result.index], delivered.Result, delivered.Files, result.record, delivered.Markdown, actor == "main", delivery)
 		r.routeMu.RUnlock()
 		records[result.index] = delivered
-		err = errors.Join(err, deliveryErr)
 		if err != nil {
 			batchErr = errors.Join(batchErr, err)
 			cancel()
@@ -175,6 +177,7 @@ func (r *Runtime) runToolBatch(ctx context.Context, turn, actor string, registry
 		if resultErr != nil {
 			return records, errors.Join(batchErr, err, resultErr)
 		}
+		registry.ProjectRecord(&record)
 		deferred.record = record
 		persist(*deferred)
 		batchErr = errors.Join(batchErr, err)

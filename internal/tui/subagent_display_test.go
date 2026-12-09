@@ -346,7 +346,7 @@ func TestSubagentAwaitingToolIsNamedAndInspectable(t *testing.T) {
 	u.key(tcell.KeyEnter)
 	u.wait(t, "[one two three four] Tool announced")
 	close(p.release)
-	u.wait(t, "[one two three four] Execution details · read")
+	u.wait(t, "[one two three four] M model text · Execution details · read")
 	u.key(tcell.KeyEscape)
 	frame := u.wait(t, "Child handled missing file")
 	if strings.Count(frame, "[one two three four] read") != 1 || strings.Contains(frame, "Tool announced") || strings.Contains(frame, "tool_call") {
@@ -368,7 +368,12 @@ func TestSubagentAwaitingToolIsNamedAndInspectable(t *testing.T) {
 			break
 		}
 	}
-	u.wait(t, "Execution details · read")
+	u.wait(t, "[one two three four] M model text · Execution details · read")
+	u.typeText("m")
+	frame = u.wait(t, "code: not_found")
+	if !strings.Contains(frame, "[one two three four] M back · Delivered model text") {
+		t.Fatal("replayed child tool lost attribution in the model text view", frame)
+	}
 }
 
 func TestSubagentBadgeRowsPreserveGeometryAndIdentity(t *testing.T) {

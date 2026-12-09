@@ -74,8 +74,13 @@ func partialRetryResult(t *testing.T, req llm.Request, callID string, ok bool, c
 				Code string `json:"code"`
 			} `json:"error"`
 		}
-		if err := json.Unmarshal([]byte(m.Content), &result); err != nil || result.OK != ok || result.Error.Code != code {
-			t.Errorf("incorrect result for %s: %s (%v)", callID, m.Content, err)
+		if err := json.Unmarshal([]byte(m.Content), &result); err == nil {
+			if result.OK != ok || result.Error.Code != code {
+				t.Errorf("incorrect JSON result for %s: %s", callID, m.Content)
+			}
+		} else if ok && !(strings.Contains(m.Content, "root: ") || strings.Contains(m.Content, "kind: directory")) ||
+			!ok && !strings.HasPrefix(m.Content, "ok: false\ncode: "+code+"\n") {
+			t.Errorf("incorrect projected result for %s: %s", callID, m.Content)
 		}
 		return
 	}

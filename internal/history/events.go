@@ -201,19 +201,13 @@ func (s *Store) AdmitRequest(input RequestAdmission) (v Admission, err error) {
 		// Foreground children carry their finish event in an immutable tool
 		// result rather than producing an extra notification message.
 		for _, m := range v.Messages {
-			if m.Type != llm.TypeToolResult {
+			if m.Type != llm.TypeToolResult || m.ToolFinishEventSeq <= 0 {
 				continue
 			}
-			var result struct {
-				Finish int64 `json:"finish_event_seq"`
-			}
-			if json.Unmarshal([]byte(m.Content), &result) != nil || result.Finish == 0 {
-				continue
-			}
-			if result.Finish > v.Cutoff {
+			if m.ToolFinishEventSeq > v.Cutoff {
 				return errors.New(prompts.HistoryChildFinishCutoff)
 			}
-			delivered = append(delivered, result.Finish)
+			delivered = append(delivered, m.ToolFinishEventSeq)
 		}
 		// A source event is delivered once within its runtime's compaction chain,
 		// including foreground results still present in later request history.

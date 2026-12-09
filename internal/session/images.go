@@ -120,6 +120,9 @@ func (r *Runtime) addImageTool() {
 		r.routeMu.RUnlock()
 		return v, nil
 	})
+	r.Tools.SetProjector("image_show", func(p tool.Projection) string {
+		return p.FieldsText("image_id", "path", "width", "height", "click_pending")
+	})
 }
 
 // ImageCard links a live request to its original inspectable history entry.

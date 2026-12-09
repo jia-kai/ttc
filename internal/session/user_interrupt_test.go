@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -55,14 +54,8 @@ func TestUserInterruptPersistsDeveloperNoticeAfterSettledCalls(t *testing.T) {
 	if messages[last].Role() != "developer" || messages[last-1].Type != llm.TypeToolResult || messages[last-2].Content != "Unfinished reply" {
 		t.Fatal("notice did not follow the settled partial reply", messages)
 	}
-	var result struct {
-		OK    bool `json:"ok"`
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(messages[last-1].Content), &result); err != nil || result.OK || result.Error.Code != "interrupted" {
-		t.Fatal(messages[last-1].Content, err)
+	if text := messages[last-1].Content; !strings.HasPrefix(text, "ok: false\ncode: interrupted\n") {
+		t.Fatal(text)
 	}
 	noticeEvents := 0
 	for len(events) > 0 {
@@ -159,7 +152,7 @@ func TestUserInterruptAfterToolCommitPreservesSideEffects(t *testing.T) {
 		t.Fatal(messages, err)
 	}
 	last := len(messages) - 1
-	if last < 1 || messages[last].Content != prompts.SessionUserInterrupted || messages[last-1].Type != llm.TypeToolResult || !strings.Contains(messages[last-1].Content, `"ok":true`) {
+	if last < 1 || messages[last].Content != prompts.SessionUserInterrupted || messages[last-1].Type != llm.TypeToolResult || !strings.Contains(messages[last-1].Content, "completed.txt") || strings.Contains(messages[last-1].Content, "ok: false") {
 		t.Fatal("notice did not follow committed tool result", messages)
 	}
 }

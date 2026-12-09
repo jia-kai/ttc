@@ -20,6 +20,7 @@ import (
 	"ttc/internal/privatefile"
 	"ttc/internal/prompts"
 	"ttc/internal/render"
+	"ttc/internal/resultdelivery"
 )
 
 // Transcript freezes the selected branch as dense, user-readable Markdown.
@@ -287,8 +288,9 @@ func snapshotDimensions(path string) imageDimensions {
 }
 
 // TranscriptJSONL saves original entry envelopes, execution tool records and
-// separately delivered results, including instruction text and opaque provider
-// state, through the selected cut.
+// separately delivered results and exact model text, including instruction text
+// and opaque provider state, through the selected cut. Overflow references are
+// kept as metadata without embedding disposable scratch contents.
 // Pending calls never acquire a result committed after that cut.
 func (s *Store) TranscriptJSONL(session string, tip int64) ([]byte, error) {
 	entries, err := s.Branch(session, tip)
@@ -342,13 +344,21 @@ func (s *Store) writeTranscriptJSONLEntries(ctx context.Context, q historyReader
 			record["call"] = map[string]any{"id": ref.CallID, "request_id": request, "version": version, "provider_call_id": providerID, "name": name, "payload": json.RawMessage(call)}
 			if entry.Kind == "tool_result" {
 				var raw, md, delivered string
+				var encoded sql.NullString
 				// Only selected result entries expose delivery. Looking it up for
 				// an intent would leak completions committed after the frozen cut.
-				if err := q.QueryRow("SELECT r.record_json,r.markdown_json,c.result_json FROM tool_records r JOIN tool_calls c ON c.id=r.call_id WHERE r.entry_id=?", entry.ID).Scan(&raw, &md, &delivered); err != nil {
+				if err := q.QueryRow("SELECT r.record_json,r.markdown_json,c.result_json,c.delivery_json FROM tool_records r JOIN tool_calls c ON c.id=r.call_id WHERE r.entry_id=?", entry.ID).Scan(&raw, &md, &delivered, &encoded); err != nil {
 					return err
 				}
 				record["tool_record"], record["presentation"] = json.RawMessage(raw), json.RawMessage(md)
 				record["delivered_result"] = json.RawMessage(delivered)
+				if entry.Visible || entry.Actor != "main" {
+					if encoded.Valid {
+						record["delivery"] = json.RawMessage(encoded.String)
+					} else {
+						record["delivery"] = resultdelivery.Delivery{Text: delivered}
+					}
+				}
 			}
 		}
 		if err := enc.Encode(record); err != nil {

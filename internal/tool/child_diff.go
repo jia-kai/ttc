@@ -74,6 +74,7 @@ func AddChildDiff(r *Registry, store *history.Store) {
 		}
 		return value, err
 	})
+	r.SetProjector("child_diff", projectChildDiff)
 }
 
 type fileChangeTypes uint8

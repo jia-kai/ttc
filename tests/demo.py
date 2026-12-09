@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from scratch import private_scratch
 from mock_naming import respond_to_naming
-from model_schema import model_data, runtime_context, scalar_field
+from model_schema import model_data, runtime_context, scalar_field, successful_builtin_outputs
 from pty_screen import Screen
 from child_fixture import CHILD_ANSWER, CHILD_PREFIX, CHILD_TAIL, child_response_row, child_response_target, compact_rows, demo_completed, verify_child_answers
 
@@ -160,13 +160,11 @@ def main():
                 elif stage > 0 and stage < 6 and (not child or stage == 1):
                     assert last['type'] == 'function_call_output' or (runtime_notice and new_results)
                 results = {}
-                for item in body['input']:
-                    if item['type'] == 'function_call_output':
-                        result = json.loads(item['output'])
-                        assert result['ok'], result
-                        results[item['call_id'].split('_', 2)[-1]] = result
-                        if result.get('kind') == 'lsp':
-                            results['lsp_job'] = result
+                for call_id, output in successful_builtin_outputs(body).items():
+                    name = call_id.split('_', 2)[-1]
+                    results[name] = output
+                    if name == 'shell' and 'kind: lsp' in output.splitlines():
+                        results['lsp_job'] = output
                 if child:
                     assert stage <= 2
                     if args.visual_hold and stage == 1:
@@ -190,7 +188,7 @@ def main():
                              call('wakeup_schedule', {'name': 'demo', 'message': 'Check observations', 'delay_seconds': 600})]
                 elif stage == 2:
                     calls = [call('wakeup_list', {}),
-                             call('subagent', {'persistent': True, 'child_id': results['subagent']['child_id'], 'prompt': 'Verify the final fixture report.'}),
+                             call('subagent', {'persistent': True, 'child_id': scalar_field(results['subagent'], 'child_id'), 'prompt': 'Verify the final fixture report.'}),
                              call('shell', {'command': 'python3 .lsp/server.fixture', 'background': True, 'protocol': 'lsp'}),
                              call('shell', {'command': "printf 'background evidence\\n'; touch background.ready; sleep 30",
                                            'background': True})]
@@ -204,9 +202,9 @@ def main():
                     while not (workspace / 'background.ready').exists():
                         assert time.monotonic() < deadline, 'background fixture did not become ready'
                         time.sleep(0.01)
-                    job = results['shell']['job_id']
-                    calls = [call('lsp_query', {'job_id': results['lsp_job']['job_id'], 'operation': 'hover', 'path': 'analysis.py', 'line': 1, 'column': 1}),
-                             call('job_stop', {'child_id': results['subagent']['child_id']}),
+                    job = scalar_field(results['shell'], 'job_id')
+                    calls = [call('lsp_query', {'job_id': scalar_field(results['lsp_job'], 'job_id'), 'operation': 'hover', 'path': 'analysis.py', 'line': 1, 'column': 1}),
+                             call('job_stop', {'child_id': scalar_field(results['subagent'], 'child_id')}),
                              call('job_list', {'state': 'all'}), call('job_read', {'job_id': job, 'stream': 'stdout', 'grep': 'evidence'}),
                              call('job_stop', {'job_id': job}), call('wakeup_cancel', {'name': 'demo'})]
                 elif stage == 4:
@@ -565,10 +563,15 @@ path.write_text('Looks good.')
         assert 'mean 4.0' in results['web_fetch'][0]['content']
         assert 'Highlights:' in results['web_search'][0]['content']
         verify_child_answers(db, results['subagent'])
-        main_answers = [json.loads(item['output'])
-                        for request in main_requests for item in request['input']
-                        if item.get('type') == 'function_call_output'
-                        and item['call_id'].endswith('_subagent')]
+        main_answers = []
+        for request in main_requests:
+            for call_id, projection in successful_builtin_outputs(request).items():
+                if call_id.endswith('_subagent'):
+                    metadata, marker, answer = projection.partition('\nanswer:\n')
+                    assert marker, projection
+                    main_answers.append({'answer': answer,
+                                         'answer_truncated': scalar_field(metadata, 'answer_truncated'),
+                                         'result_entry_id': scalar_field(metadata, 'result_entry_id')})
         verify_child_answers(db, main_answers)
         assert results['question'][0]['answers'][0]['values'] == ['yes']
         assert results['question'][0]['answers'][1]['values'] == ['Looks good.']

@@ -1,0 +1,6 @@
+BuiltinProjectionTmuxCheckRecords: >-
+  Check the records or use tmux_run_reattach before retrying the launch.
+BuiltinProjectionTmuxSignalSent: >-
+  The signal was sent; exit is not confirmed. Check the records for completion.
+BuiltinProjectionWatchStop: >-
+  Stopping this job stops observation only, not the tmux workload.

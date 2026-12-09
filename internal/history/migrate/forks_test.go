@@ -15,6 +15,10 @@ func TestSchema13ForkMetadataIsAdditiveWithoutHistoryWrites(t *testing.T) {
 	defer db.Close()
 	exec(t, db, `CREATE TABLE sessions(id TEXT PRIMARY KEY,legacy TEXT);
  CREATE TABLE entries(id INTEGER PRIMARY KEY,kind TEXT,content_json TEXT);
+ CREATE TABLE tool_calls(id TEXT PRIMARY KEY,result_json TEXT);
+ CREATE TRIGGER immutable_result BEFORE UPDATE OF result_json ON tool_calls
+ WHEN OLD.result_json IS NOT NULL AND NEW.result_json IS NOT OLD.result_json
+ BEGIN SELECT RAISE(ABORT,'delivered tool result is immutable'); END;
  INSERT INTO sessions VALUES('source','unchanged');
  PRAGMA user_version=13;`)
 	payload := fmt.Sprintf(`{"type":"assistant","content":%q}`, strings.Repeat("large canonical evidence", 1<<15))

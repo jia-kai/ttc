@@ -108,6 +108,7 @@ func addTmuxRun(r *Registry, m *jobs.Manager, w *workspace.Manager, launcher wat
 		result["watcher"] = view
 		return result, nil
 	}, func(a *tmuxWatchArgs) []InputWarning { return normalizeWatchLabel(&a.Label) })
+	r.SetProjector("tmux_run", projectTmuxRun)
 }
 
 // AddTmuxRunStop registers termination of the workload identified by its records.
@@ -129,6 +130,7 @@ func AddTmuxRunStop(r *Registry, w *workspace.Manager) {
 		}
 		return map[string]string{"record_dir": dir, "status": status}, nil
 	})
+	r.SetProjector("tmux_run_stop", projectTmuxRunStop)
 }
 
 // AddTmuxRunReattach registers observation of externally owned watch-run records. The
@@ -142,4 +144,5 @@ func AddTmuxRunReattach(r *Registry, m *jobs.Manager, w *workspace.Manager) {
 		v, err := m.View(x.Actor, id)
 		return v, jobToolError(err)
 	}, func(a *watchArgs) []InputWarning { return normalizeWatchLabel(&a.Label) })
+	r.SetProjector("tmux_run_reattach", projectShell)
 }

@@ -27,6 +27,15 @@ type InspectionPage struct {
 	Supported, Markdown, JSON, System bool
 	Structured                        bool // Readable provider inspection generated from typed IR.
 	LargeEnvelope                     bool // Avoid loading omitted attachment/replay data even when displayed text is short.
+	ToolTextUnavailable               bool // Original tool notice is shown, but its overflow file is unavailable.
+}
+
+func newInspectionPage(id int64, offset, limit int) (InspectionPage, error) {
+	page := InspectionPage{ID: id, Offset: offset, Limit: limit}
+	if id <= 0 || offset < 0 || limit < 1 || limit > InspectionPageChars {
+		return page, errors.New("inspection requires a positive entry ID, nonnegative character offset and limit 1–16384")
+	}
+	return page, nil
 }
 
 // Match canonical decoding without transferring the envelope into Go. String
@@ -50,9 +59,9 @@ const inspectionModelSource = `WITH inspection_entry AS (
 // read complete message content, but omit attachment/replay metadata. Instruction
 // files are streamed separately, bounded to 1 MiB. Small inspectors retain codecs.
 func (s *Store) InspectPage(ctx context.Context, id int64, offset, limit int) (InspectionPage, error) {
-	page := InspectionPage{ID: id, Offset: offset, Limit: limit}
-	if id <= 0 || offset < 0 || limit < 1 || limit > InspectionPageChars {
-		return page, errors.New("inspection requires a positive entry ID, nonnegative character offset and limit 1–16384")
+	page, err := newInspectionPage(id, offset, limit)
+	if err != nil {
+		return page, err
 	}
 	const query = inspectionModelSource + `, source AS (
  SELECT e.actor_id actor,e.kind kind,coalesce(e.role,'') role,

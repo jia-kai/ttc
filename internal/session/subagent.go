@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -200,6 +201,27 @@ func (r *Runtime) addSubagentTool() {
 		}
 		return warnings
 	})
+	r.Tools.SetProjector("subagent", projectSubagent)
+}
+
+func projectSubagent(p tool.Projection) string {
+	text := p.FieldsText("child_id", "child_turn_id", "job_id", "label", "assignment_status", "child_state", "persistent",
+		"result_entry_id", "tracked_file_count", "answer_truncated", "warning", "transcript_path", "transcript_jsonl_path", "transcript_export_error")
+	// A child failure is an assignment outcome, not a failed tool invocation.
+	// Leave structured invocation errors to the registry's shared renderer.
+	if raw := p.Fields["error"]; len(raw) > 0 && raw[0] == '"' {
+		text += "\n" + p.FieldsText("error")
+	}
+	if v, ok := p.Value.(childToolResult); ok && v.Answer != nil {
+		return text + "\nanswer:\n" + *v.Answer
+	}
+	if raw := p.Fields["answer"]; len(raw) > 0 && raw[0] == '"' {
+		var answer string
+		if json.Unmarshal(raw, &answer) == nil {
+			return text + "\nanswer:\n" + answer
+		}
+	}
+	return text
 }
 
 // childTask freezes one child request's context, capabilities and model selection.

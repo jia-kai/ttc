@@ -1,4 +1,4 @@
-PRAGMA user_version = 15;
+PRAGMA user_version = 16;
 
 CREATE TABLE workspaces (
     id TEXT PRIMARY KEY NOT NULL,
@@ -101,11 +101,14 @@ CREATE TABLE tool_calls (
     call_version INTEGER NOT NULL CHECK (call_version > 0),
     call_json TEXT NOT NULL CHECK (json_valid(call_json)),
     result_json TEXT CHECK (result_json IS NULL OR json_valid(result_json)),
+    delivery_json TEXT CHECK (delivery_json IS NULL OR (result_json IS NOT NULL AND
+        json_valid(delivery_json) AND json_type(delivery_json, '$.text') IS 'text' AND
+        (json_type(delivery_json, '$.overflow') IS NULL OR json_type(delivery_json, '$.overflow') IS 'object'))),
     UNIQUE (request_id, provider_call_id)
 );
 CREATE INDEX tool_session ON tool_calls(session_id, id);
-CREATE TRIGGER immutable_result BEFORE UPDATE OF result_json ON tool_calls
-WHEN OLD.result_json IS NOT NULL AND NEW.result_json IS NOT OLD.result_json
+CREATE TRIGGER immutable_result BEFORE UPDATE OF result_json, delivery_json ON tool_calls
+WHEN OLD.result_json IS NOT NULL AND (NEW.result_json IS NOT OLD.result_json OR NEW.delivery_json IS NOT OLD.delivery_json)
 BEGIN
     SELECT RAISE(ABORT, 'delivered tool result is immutable');
 END;

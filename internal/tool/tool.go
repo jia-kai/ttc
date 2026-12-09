@@ -50,6 +50,7 @@ type Record struct {
 	Result    json.RawMessage  `json:"result"`
 	Markdown  render.Markdown  `json:"markdown"`
 	Files     []llm.BinaryFile `json:"files,omitempty"` // Native binary files, separate from textual Result.
+	ModelText *string          `json:"-"`               // Live projection; history stores delivery separately.
 }
 
 // Encode serializes the historical record at version one.
@@ -283,11 +284,14 @@ func (t typed[A]) DecodeRecord(version int, b []byte) (Record, error) {
 
 // Registry owns a stable, sorted tool catalog and the dispatcher.
 type Registry struct {
-	tools map[string]Tool
+	tools      map[string]Tool
+	projectors map[string]func(Projection) string
 }
 
 // NewRegistry constructs an empty registry.
-func NewRegistry() *Registry { return &Registry{tools: map[string]Tool{}} }
+func NewRegistry() *Registry {
+	return &Registry{tools: map[string]Tool{}, projectors: map[string]func(Projection) string{}}
+}
 
 // Register adds a typed tool; duplicate names are programmer errors. Optional
 // normalizer runs after schema clipping and before the single validation pass.
@@ -357,6 +361,9 @@ func (r *Registry) Filter(allow func(string) bool) *Registry {
 	for name, t := range r.tools {
 		if allow(name) {
 			out.tools[name] = t
+			if p := r.projectors[name]; p != nil {
+				out.projectors[name] = p
+			}
 		}
 	}
 	return out
@@ -395,7 +402,7 @@ func (r *Registry) Invoke(ctx context.Context, x Execution, name string, args js
 	if presented, ok := value.(fileResult); ok {
 		file, value = &presented, presented.value
 	}
-	result := map[string]any{"ok": true}
+	result := map[string]json.RawMessage{"ok": json.RawMessage(`true`)}
 	if err != nil {
 		var te *Error
 		if !errors.As(err, &te) {
@@ -411,29 +418,34 @@ func (r *Registry) Invoke(ctx context.Context, x Execution, name string, args js
 			}
 			te = Fail(code, err.Error())
 		}
-		result = map[string]any{"ok": false, "error": te}
+		result = failureFields(te)
 	} else if value != nil {
 		b, e := json.Marshal(value)
 		if e == nil {
 			e = json.Unmarshal(b, &result)
 		}
 		if e != nil {
-			result = map[string]any{"ok": false, "error": Fail("execution_failed", e.Error())}
+			result = failureFields(Fail("execution_failed", e.Error()))
 			files = nil
 		}
 	}
-	marshalResult := func(result map[string]any) ([]byte, error) {
+	marshalResult := func(result map[string]json.RawMessage) ([]byte, error) {
 		if len(warnings) > 0 {
 			if result == nil {
-				result = map[string]any{}
+				result = map[string]json.RawMessage{}
 			}
-			result["warnings"] = warnings
+			b, err := json.Marshal(warnings)
+			if err != nil {
+				return nil, err
+			}
+			result["warnings"] = b
 		}
 		return json.Marshal(result)
 	}
 	b, e := marshalResult(result)
 	if e != nil {
-		b, _ = marshalResult(map[string]any{"ok": false, "error": Fail("execution_failed", prompts.ToolResultEncodingFailed)})
+		result = failureFields(Fail("execution_failed", prompts.ToolResultEncodingFailed))
+		b, _ = json.Marshal(result)
 		files = nil
 	}
 	md := render.Tool(name, args, b)
@@ -441,7 +453,17 @@ func (r *Registry) Invoke(ctx context.Context, x Execution, name string, args js
 		md.Summary += file.summary
 		md.Detail = file.detail + md.Detail
 	}
-	return Record{Name: name, Arguments: args, Result: b, Markdown: md, Files: files}
+	record := Record{Name: name, Arguments: args, Result: b, Markdown: md, Files: files}
+	r.projectRecord(&record, value, result)
+	return record
+}
+
+func failureFields(failure *Error) map[string]json.RawMessage {
+	b, err := json.Marshal(failure)
+	if err != nil {
+		b, _ = json.Marshal(Fail("execution_failed", prompts.ToolResultEncodingFailed))
+	}
+	return map[string]json.RawMessage{"ok": json.RawMessage(`false`), "error": b}
 }
 
 // Required validates nonempty required text without changing whitespace semantics.

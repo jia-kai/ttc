@@ -97,6 +97,13 @@ func assertAwaitResult(t *testing.T, result string, ok bool) float64 {
 	return seconds
 }
 
+func assertAwaitProjection(t *testing.T, result string) {
+	t.Helper()
+	if !regexp.MustCompile(`(?m)^wait_time_seconds: \d+\.\d{2}$`).MatchString(result) {
+		t.Fatalf("settled await projection missing elapsed seconds: %q", result)
+	}
+}
+
 func TestAwaitBatchCountsAllSiblingTime(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -332,7 +339,7 @@ func TestAwaitLoadExcludesPendingExchangeAndRetainsFinalResult(t *testing.T) {
 		if m.Type == llm.TypeToolResult {
 			results++
 			if m.CallID == "park" {
-				assertAwaitResult(t, m.Content, true)
+				assertAwaitProjection(t, m.Content)
 			}
 		}
 	}
@@ -470,7 +477,7 @@ func TestChildAwaitResumesOnParentGuidanceAndCleansTimer(t *testing.T) {
 		for _, m := range request.Messages {
 			found = found || m.Type == llm.TypeChildGuidance && strings.Contains(m.Content, "resume child")
 			if m.Type == llm.TypeToolResult && m.CallID == "park" {
-				assertAwaitResult(t, m.Content, true)
+				assertAwaitProjection(t, m.Content)
 				foundResult = true
 			}
 		}

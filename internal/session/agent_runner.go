@@ -193,7 +193,8 @@ func (a *AgentRunner) run(ctx context.Context) (result agentResult, err error) {
 					return result, err
 				}
 			}
-			a.context.append(llm.Message{Type: llm.TypeToolResult, CallID: reply.Calls[i].ID, Content: string(record.Result), Files: record.Files})
+			a.context.append(llm.Message{Type: llm.TypeToolResult, CallID: reply.Calls[i].ID, Content: record.ProjectedText(), Files: record.Files,
+				ToolFinishEventSeq: history.ToolFinishEventSeq(record.Name, record.Result)})
 		}
 		if a.output.showUsage {
 			r.emit(Event{Kind: "usage"})

@@ -137,6 +137,9 @@ func (m Message) Validate() error {
 	if m.CallID != "" && m.Type != TypeToolResult {
 		return fmt.Errorf(prompts.LLMMessageCallID, m.Type)
 	}
+	if m.ToolFinishEventSeq < 0 || (m.ToolFinishEventSeq != 0 && m.Type != TypeToolResult) {
+		return fmt.Errorf(prompts.LLMToolFinishSequence, m.ToolFinishEventSeq, m.Type)
+	}
 	if m.State != nil && m.Type != TypeAssistant {
 		return fmt.Errorf(prompts.LLMMessageReplayState, m.Type)
 	}

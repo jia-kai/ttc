@@ -9,6 +9,7 @@ import (
 func TestSchema14ChildSteerReceiptsPreserveEvidence(t *testing.T) {
 	db := fixture(t)
 	applyCurrent(t, db)
+	resetSchema15ToolCalls(t, db)
 	// Schema 15 changes payload names only; its table layout is schema 14's.
 	exec(t, db, "PRAGMA user_version=14")
 	const delivered = `{"type":"runtime_event","body":{"type":"child_message_delivered","child_id":"main/child","child_turn_id":"turn","job_id":"job","message_event_seq":9007199254740993,"request_id":1,"note":"child_message_delivered","extra":{"large":123456789012345678901234567890,"decimal":1.234567890123456789e100}}}`
@@ -82,6 +83,7 @@ func TestSchema14ChildSteerReceiptsPreserveEvidence(t *testing.T) {
 func TestSchema14ChildSteerReceiptFailureRollsBack(t *testing.T) {
 	db := fixture(t)
 	applyCurrent(t, db)
+	resetSchema15ToolCalls(t, db)
 	exec(t, db, "PRAGMA user_version=14")
 	for _, id := range []int{100, 101} {
 		exec(t, db, `INSERT INTO entries(id,session_id,actor_id,kind,model_visible,content_json,created_ms)

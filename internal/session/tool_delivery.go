@@ -3,85 +3,96 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	contextbuild "ttc/internal/context"
 	"ttc/internal/llm"
 	"ttc/internal/prompts"
 	"ttc/internal/render"
+	"ttc/internal/resultdelivery"
 	"ttc/internal/tool"
 )
 
-// toolResultBudget bounds original result payloads delivered by one request's
-// tool batch. It depends only on the producing model's capacity, never on free
-// space in the current conversation. The batch owner allocates it in completion
-// order; small replacement notices are additional framing, not original payload.
+// toolResultBudget bounds projected payloads delivered by one request's tool
+// batch. It depends on the producing model's capacity, not on remaining
+// conversation space. The batch owner allocates it in completion order; the
+// small replacement notices are additional framing outside the budget.
 type toolResultBudget struct {
 	limit, used int
 }
 
-func (b *toolResultBudget) deliver(r *Runtime, session string, original tool.Record) (tool.Record, error) {
-	tokens := contextbuild.Tokens([]llm.Message{{Type: llm.TypeToolResult, Content: string(original.Result), Files: original.Files}})
-	if len(original.Result) <= 64<<10 && tokens < b.limit-b.used {
+func (b *toolResultBudget) deliver(original tool.Record) (tool.Record, resultdelivery.Delivery) {
+	text := original.ProjectedText()
+	tokens := contextbuild.Tokens([]llm.Message{{Type: llm.TypeToolResult, Content: text, Files: original.Files}})
+	if len(text) <= 64<<10 && tokens >= 0 && tokens < b.limit-b.used {
 		b.used += tokens
-		return original, nil
-	}
-	// Execution has already happened. Keep the exact original in the immutable
-	// tool record and a directly readable artifact; only coding input is replaced.
-	path, err := r.Store.Artifact(session, "details", original.Result)
-	var retentionErr error
-	if err != nil {
-		retentionErr = fmt.Errorf(prompts.SessionToolResultRetention, err)
+		return original, resultdelivery.Delivery{Text: text}
 	}
 	message := prompts.SessionToolResultBudget
-	if len(original.Result) > 64<<10 {
+	if len(text) > 64<<10 {
 		message = prompts.SessionToolResultByteLimit
 	}
-	value := map[string]any{
-		"ok": false, "truncated": true,
-		"error":         tool.Fail("result_too_large", message),
-		"result_tokens": tokens, "batch_limit_tokens": b.limit,
+	// Keep stable outcome/handles independently of execution JSON and free-form
+	// text. These are useful even after the scratch file disappears.
+	var source map[string]json.RawMessage
+	_ = json.Unmarshal(original.Result, &source)
+	fields := map[string]json.RawMessage{}
+	keys := []string{
+		"execution_ok", "execution_error_code", "status", "exit_code", "signal",
+		"job_id", "stream", "child_id", "child_turn_id", "tracked_file_count", "assignment_status", "child_state",
+		"record_dir", "transcript_path", "transcript_jsonl_path", "document_id", "offset", "cursor_unit",
+		"image_id", "click_pending", "wakeup_id", "warnings",
 	}
-	if path != "" {
-		value["detail_path"] = path
+	if ok := source["ok"]; string(ok) == "true" || string(ok) == "false" {
+		fields["execution_ok"] = ok
 	}
-	// Retain routing/status facts without copying potentially large output. This
-	// lets the model inspect a completed command rather than executing it twice.
-	var fields struct {
-		JobID            json.RawMessage `json:"job_id"`
-		ChildID          json.RawMessage `json:"child_id"`
-		ChildTurnID      json.RawMessage `json:"child_turn_id"`
-		TrackedFileCount json.RawMessage `json:"tracked_file_count"`
-		Status           json.RawMessage `json:"status"`
-		ExitCode         json.RawMessage `json:"exit_code"`
-		Signal           json.RawMessage `json:"signal"`
-		AssignmentStatus json.RawMessage `json:"assignment_status"`
-		ChildState       json.RawMessage `json:"child_state"`
-		Warnings         json.RawMessage `json:"warnings"`
-	}
-	if json.Unmarshal(original.Result, &fields) == nil {
-		if len(fields.Warnings) > 0 && len(fields.Warnings) <= 8192 {
-			value["warnings"] = fields.Warnings
-		}
-		for key, field := range map[string]json.RawMessage{
-			"job_id": fields.JobID, "child_id": fields.ChildID, "status": fields.Status,
-			"child_turn_id": fields.ChildTurnID, "tracked_file_count": fields.TrackedFileCount,
-			"exit_code": fields.ExitCode, "signal": fields.Signal,
-			"assignment_status": fields.AssignmentStatus, "child_state": fields.ChildState,
-		} {
-			if len(field) > 0 && len(field) <= 256 {
-				value[key] = field
-			}
+	if raw := source["error"]; len(raw) > 0 {
+		var failure struct{ Code string }
+		if json.Unmarshal(raw, &failure) == nil && failure.Code != "" && len(failure.Code) <= 128 {
+			fields["execution_error_code"], _ = json.Marshal(failure.Code)
 		}
 	}
-	result, err := json.Marshal(value)
-	if err != nil {
-		return original, err
+	for _, key := range keys {
+		limit := 1024
+		if key == "warnings" {
+			limit = 8192
+		}
+		if field := source[key]; len(field) > 0 && len(field) <= limit {
+			fields[key] = field
+		}
 	}
+	var facts []string
+	if summary := (tool.Projection{Fields: fields}).FieldsText(keys...); summary != "" {
+		facts = append(facts, summary)
+	}
+	if len(original.Files) > 0 {
+		facts = append(facts, fmt.Sprintf(prompts.SessionToolResultFilesWithheld, len(original.Files)))
+	}
+	ref, err := resultdelivery.Save(text)
+	code := "result_too_large"
+	if err == nil {
+		message += "\n" + fmt.Sprintf(prompts.SessionToolResultPath, ref.Path)
+		fields["detail_path"], _ = json.Marshal(ref.Path)
+	} else {
+		code = "tool_result_unavailable"
+		message = prompts.SessionToolResultUnavailable
+	}
+	delivery := resultdelivery.Delivery{Text: code + ": " + message, Overflow: &ref}
+	if len(facts) != 0 {
+		delivery.Text += "\n" + strings.Join(facts, "\n")
+	}
+	fields["ok"], fields["truncated"] = json.RawMessage(`false`), json.RawMessage(`true`)
+	fields["error"], _ = json.Marshal(tool.Fail(code, message))
+	fields["result_tokens"], _ = json.Marshal(tokens)
+	fields["batch_limit_tokens"], _ = json.Marshal(b.limit)
+	result, _ := json.Marshal(fields) // All fields are encoded individually or copied from valid JSON.
 	delivered := original
 	delivered.Result, delivered.Files = result, nil
 	delivered.Markdown = render.Tool(original.Name, original.Arguments, result)
-	// The presentation explains withholding while retaining exact execution
-	// evidence in its inspector. The original Result/Files remain in storage.
+	if err != nil {
+		// Keep the underlying save error available to the user, not in replay.
+		delivered.Markdown.Detail += "\n\nScratch save error:\n\n" + render.Fence(err.Error(), "")
+	}
 	delivered.Markdown.Detail += "\n\n" + original.Markdown.Detail
-	return delivered, retentionErr
+	return delivered, delivery
 }

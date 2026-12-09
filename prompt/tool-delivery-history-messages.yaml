@@ -1,0 +1,7 @@
+# Tool delivery persistence and canonical bookkeeping diagnostics.
+HistoryToolDeliveryUTF8: "tool delivery text is not valid UTF-8"
+HistoryToolDeliveryCount: "tool result accepts at most one model delivery"
+HistoryToolDeliveryDecode: "decode tool delivery: %w"
+HistoryToolDeliveryEntry: "tool result entry %d: %w"
+LLMToolFinishSequence:
+  "invalid tool finish event sequence %d for message type %q"

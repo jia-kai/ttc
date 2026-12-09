@@ -166,6 +166,7 @@ func AddWeb(r *Registry, client *http.Client, config WebSearchConfig) {
 		warnings := NormalizeTimeoutSeconds(a.Timeout, 120)
 		return append(warnings, NormalizeEnum("format", &a.Format, "markdown", "text", "html")...)
 	})
+	r.SetProjector("web_fetch", projectWebFetch)
 	addWebSearch(r, client, cache, config)
 }
 
@@ -245,6 +246,12 @@ func fetchWeb(ctx context.Context, client *http.Client, a webArgs) (webDocument,
 	return webDocument{url: final, contentType: ct, format: format, text: text}, nil
 }
 
+type webMatch struct {
+	Line      int    `json:"line"`
+	Content   string `json:"content"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
 func webPage(ctx context.Context, doc webDocument, a webArgs) (map[string]any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -284,12 +291,7 @@ func webPage(ctx context.Context, doc webDocument, a webArgs) (map[string]any, e
 	lines := strings.Split(doc.text, "\n")
 	contextLines := intDefault(a.Context, 0)
 	used, matched := 0, 0
-	type match struct {
-		Line      int    `json:"line"`
-		Content   string `json:"content"`
-		Truncated bool   `json:"truncated,omitempty"`
-	}
-	matches := []match{}
+	matches := []webMatch{}
 	for i, line := range lines {
 		if i%128 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -316,7 +318,7 @@ func webPage(ctx context.Context, doc webDocument, a webArgs) (map[string]any, e
 			n = limit
 			cut = true
 		}
-		matches = append(matches, match{i + 1, content, cut})
+		matches = append(matches, webMatch{i + 1, content, cut})
 		used += n
 		matched++
 		if len(matches) >= 100 {

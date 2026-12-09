@@ -134,4 +134,11 @@ func (r *Runtime) addChildSteerTool() {
 		r.signalActorLocked(child.id)
 		return map[string]any{"state": "queued", "delivered": false, "message_event_seq": id, "child_id": child.id, "child_turn_id": child.turn, "job_id": child.job}, nil
 	})
+	r.Tools.SetProjector("child_steer", projectChildMessageAck)
+}
+
+// projectChildMessageAck keeps the routing and correlation identities for a
+// queued message. It does not claim that the recipient admitted the message.
+func projectChildMessageAck(p tool.Projection) string {
+	return p.FieldsText("state", "delivered", "message_event_seq", "child_id", "child_turn_id", "job_id")
 }

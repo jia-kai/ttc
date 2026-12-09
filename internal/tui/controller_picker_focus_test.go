@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
@@ -284,12 +283,8 @@ func TestPickerFocusRecalledInputRedirectsDismissedQuestion(t *testing.T) {
 			resultAt, inputAt, redirects := -1, -1, 0
 			for i, message := range messages {
 				if message.Type == llm.TypeToolResult && message.CallID == "q" {
-					var result struct {
-						Dismissed bool            `json:"dismissed"`
-						Answers   json.RawMessage `json:"answers"`
-					}
-					if err := json.Unmarshal([]byte(message.Content), &result); err != nil || !result.Dismissed || len(result.Answers) != 0 {
-						t.Fatal("wrong question result", message.Content, err)
+					if message.Content != "dismissed: true" {
+						t.Fatal("wrong question result", message.Content)
 					}
 					resultAt = i
 				}

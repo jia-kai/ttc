@@ -52,6 +52,9 @@ func (r *Runtime) addConversationExportTool() {
 		warnings := tool.NormalizeEnum("format", &a.Format, "markdown", "jsonl")
 		return append(warnings, tool.NormalizeEnum("scope", &a.Scope, "full", "before_compaction")...)
 	})
+	r.Tools.SetProjector("conversation_export", func(p tool.Projection) string {
+		return p.FieldsText("path", "bytes", "format", "scope", "actor", "source_session", "source_tip")
+	})
 }
 
 func (r *Runtime) exportConversation(ctx context.Context, x tool.Execution, a conversationExportArgs) (any, error) {

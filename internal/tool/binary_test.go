@@ -133,6 +133,7 @@ func TestReadDocumentsPreserveOriginalBytesAndReferences(t *testing.T) {
 			}
 			codec, _ := r.Get("read")
 			decoded, err := codec.DecodeRecord(version, encoded)
+			record.ModelText = nil // History carries model delivery separately.
 			if err != nil || !reflect.DeepEqual(decoded, record) {
 				t.Fatalf("record round trip failed: %v", err)
 			}

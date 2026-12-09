@@ -293,14 +293,16 @@ func assertQuestionEditorAnswers(t *testing.T, u *questionTestUI, want []session
 		if message.Type != llm.TypeToolResult || message.CallID != "q" {
 			continue
 		}
-		var result struct {
-			Answers []session.Answer `json:"answers"`
+		text, ok := strings.CutPrefix(message.Content, "answers: ")
+		if !ok {
+			t.Fatalf("missing answers field in delivered text: %q", message.Content)
 		}
-		if err := json.Unmarshal([]byte(message.Content), &result); err != nil {
+		var answers []session.Answer
+		if err := json.Unmarshal([]byte(text), &answers); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(result.Answers, want) {
-			t.Fatalf("question answers = %#v, want %#v", result.Answers, want)
+		if !reflect.DeepEqual(answers, want) {
+			t.Fatalf("question answers = %#v, want %#v", answers, want)
 		}
 		return
 	}

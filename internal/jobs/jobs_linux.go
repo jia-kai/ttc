@@ -60,6 +60,7 @@ type Snapshot struct {
 type job struct {
 	view                    Snapshot
 	startedAt               time.Time // Immutable launch time; ordering never depends on capture updates.
+	finishedAt              time.Time // Paired with terminal status; guarded by Manager.mu once published.
 	cmd                     *exec.Cmd
 	ctx                     context.Context
 	cancel                  context.CancelFunc
@@ -333,7 +334,8 @@ func (m *Manager) start(owner, command, workdir, recordDir string, timeout time.
 				final.Signal = ws.Signal().String()
 			}
 		}
-		final.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		finishedAt := time.Now().UTC()
+		final.FinishedAt = finishedAt.Format(time.RFC3339Nano)
 		if record != nil {
 			// Don't publish a terminal status before the completion record. Avoid
 			// disk I/O under the manager lock; foreground promotion may still race.
@@ -346,6 +348,7 @@ func (m *Manager) start(owner, command, workdir, recordDir string, timeout time.
 			final.Background, final.Promoted, final.ForegroundWaitSeconds = j.view.Background, j.view.Promoted, j.view.ForegroundWaitSeconds
 		}
 		j.view = final
+		j.finishedAt = finishedAt
 		view := preview(j)
 		notify := j.view.Background
 		m.mu.Unlock()
@@ -693,7 +696,8 @@ func (m *Manager) StartTask(owner string, options TaskOptions, run func(context.
 				fmt.Fprintln(j.stderr, err)
 			}
 		}
-		j.view.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		j.finishedAt = time.Now().UTC()
+		j.view.FinishedAt = j.finishedAt.Format(time.RFC3339Nano)
 		view := preview(j)
 		m.mu.Unlock()
 		if m.OnState != nil {

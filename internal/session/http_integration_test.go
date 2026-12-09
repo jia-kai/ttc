@@ -256,7 +256,7 @@ func TestHTTPMockOpenAIIntegrationTwentyToolTypes(t *testing.T) {
 		counts[identity]++
 		requests++
 		mu.Unlock()
-		results := map[string]map[string]any{}
+		results := map[string]string{}
 		for _, item := range body.Input {
 			if item.Type == "function_call_output" {
 				var output string
@@ -277,22 +277,26 @@ func TestHTTPMockOpenAIIntegrationTwentyToolTypes(t *testing.T) {
 					imageOutputs.Add(1)
 					output = parts[0].Text
 				}
-				var result map[string]any
-				if err := json.Unmarshal([]byte(output), &result); err != nil {
-					failure(err)
-				}
-				results[item.CallID] = result
-				if result["ok"] != true {
+				results[item.CallID] = output
+				if output == "" || strings.HasPrefix(output, "ok: false\n") || strings.HasPrefix(output, "result_too_large:") {
 					failure(fmt.Errorf("tool %s failed: %s", item.CallID, item.Output))
 				}
 			}
 		}
 		get := func(id, key string) string {
-			value, ok := results[id][key].(string)
-			if !ok || value == "" {
-				failure(fmt.Errorf("missing %s.%s in results", id, key))
+			// Inspect only the projected metadata preceding a child answer.
+			// Free-form answers may themselves contain field-like lines.
+			header, answer, hasAnswer := strings.Cut(results[id], "\nanswer:\n")
+			if key == "answer" && hasAnswer {
+				return answer
 			}
-			return value
+			for line := range strings.SplitSeq(header, "\n") {
+				if value, ok := strings.CutPrefix(line, key+": "); ok && value != "" {
+					return value
+				}
+			}
+			failure(fmt.Errorf("missing %s.%s in projected result %q", id, key, results[id]))
+			return ""
 		}
 		var calls []mockCall
 		text := ""

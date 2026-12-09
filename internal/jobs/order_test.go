@@ -4,13 +4,14 @@ import (
 	"context"
 	"io"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"ttc/internal/capture"
 )
 
-func TestLiveStableStartOrderAndOtherListsKeepIDOrder(t *testing.T) {
+func TestLiveStableStartOrderAndSnapshotListsKeepIDOrder(t *testing.T) {
 	m := New(context.Background(), nil)
 	defer m.Close()
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -49,6 +50,54 @@ func TestLiveStableStartOrderAndOtherListsKeepIDOrder(t *testing.T) {
 	}
 	if got := ids(m.Metadata("main")); !reflect.DeepEqual(got, []string{"a", "b", "c", "f", "z"}) {
 		t.Fatal("Metadata no longer uses ID order", got)
+	}
+}
+
+func TestListMetadataNewestSchedulerChangeFirst(t *testing.T) {
+	m := New(context.Background(), nil)
+	defer m.Close()
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	format := func(at time.Time) string {
+		if at.IsZero() {
+			return ""
+		}
+		return at.Format(time.RFC3339Nano)
+	}
+	for _, fixture := range []struct {
+		id, status        string
+		started, finished time.Time
+	}{
+		{"r", "running", base, time.Time{}},
+		{"c", "running", base.Add(time.Nanosecond), time.Time{}},
+		{"b", "running", base.Add(time.Nanosecond), time.Time{}},
+		{"t", "completed", base.Add(-time.Hour), base.Add(time.Nanosecond)},
+		{"q", "cancelled", base.Add(-time.Minute), base.Add(2 * time.Nanosecond)},
+		{"f", "failed", base.Add(3 * time.Nanosecond), time.Time{}},
+	} {
+		done := make(chan struct{})
+		close(done)
+		m.jobs[fixture.id] = &job{
+			ctx: m.ctx, cancel: func() {}, done: done,
+			startedAt: fixture.started, finishedAt: fixture.finished,
+			view: Snapshot{ID: fixture.id, Status: fixture.status, Owner: "main", StartedAt: format(fixture.started), FinishedAt: format(fixture.finished)},
+		}
+	}
+	for _, tc := range []struct {
+		all     bool
+		wantIDs []string
+	}{
+		{false, []string{"b", "c", "r"}},
+		{true, []string{"f", "q", "b", "c", "t", "r"}},
+	} {
+		for _, details := range []bool{false, true} {
+			var gotIDs []string
+			for _, v := range m.ListMetadata("main", tc.all, details) {
+				gotIDs = append(gotIDs, v.ID)
+			}
+			if !slices.Equal(gotIDs, tc.wantIDs) {
+				t.Errorf("ListMetadata(all=%v, details=%v) = %v, want %v", tc.all, details, gotIDs, tc.wantIDs)
+			}
+		}
 	}
 }
 
@@ -105,7 +154,10 @@ func TestCompletionTimestampRetainsPrecision(t *testing.T) {
 		}
 		after := time.Now().UTC()
 		finished, err := time.Parse(time.RFC3339Nano, view.FinishedAt)
-		if err != nil || finished.Before(before) || finished.After(after) {
+		m.mu.Lock()
+		stored := m.jobs[id].finishedAt
+		m.mu.Unlock()
+		if err != nil || !finished.Equal(stored) || finished.Before(before) || finished.After(after) {
 			t.Fatalf("%s completion timestamp lost precision: %q, %v", kind, view.FinishedAt, err)
 		}
 	}

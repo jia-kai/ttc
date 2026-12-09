@@ -12,6 +12,7 @@ import (
 
 	"ttc/internal/llm"
 	"ttc/internal/render"
+	"ttc/internal/resultdelivery"
 )
 
 func appendRecoveryRuntime(t *testing.T, s *Store, session, body string) int64 {
@@ -286,29 +287,38 @@ func TestLoadRecoverySelectedBranchAndBoundaryOnly(t *testing.T) {
 }
 
 func TestLoadRecoverySkipsChildFinishCarriedByVisibleTool(t *testing.T) {
-	s, source, turn, request := historyFixture(t)
-	finish := appendRecoveryChild(t, s, source.ID)
-	_, calls, err := s.Assistant(source.ID, turn, "main", request, llm.Message{Type: llm.TypeAssistant, Calls: []llm.ToolCall{{ID: "child", Name: "subagent", Arguments: []byte(`{}`)}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := []byte(fmt.Sprintf(`{"ok":true,"finish_event_seq":%d}`, finish))
-	if _, err = s.CallResult(source.ID, turn, "main", calls[0], result, nil, map[string]string{}, render.Markdown{}, true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.StartRequest(source.ID, turn, "main", "compaction", source.Model); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := s.Load(source.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := recoveryNotices(t, s, loaded.ID); len(got) != 0 {
-		t.Fatal("duplicated tool context", got)
-	}
-	var ack sql.NullInt64
-	if err := s.db.QueryRow("SELECT delivered_request_id FROM entries WHERE id=?", finish).Scan(&ack); err != nil || ack.Valid {
-		t.Fatal("mutated source ack", ack, err)
+	for _, withheld := range []bool{false, true} {
+		t.Run(fmt.Sprintf("withheld=%v", withheld), func(t *testing.T) {
+			s, source, turn, request := historyFixture(t)
+			finish := appendRecoveryChild(t, s, source.ID)
+			_, calls, err := s.Assistant(source.ID, turn, "main", request, llm.Message{Type: llm.TypeAssistant, Calls: []llm.ToolCall{{ID: "child", Name: "subagent", Arguments: []byte(`{}`)}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := json.RawMessage(fmt.Sprintf(`{"ok":true,"finish_event_seq":%d}`, finish))
+			result, delivery, wantNotices := original, resultdelivery.Delivery{Text: "Child completed."}, 0
+			if withheld {
+				result, wantNotices = json.RawMessage(`{"oversize":true}`), 1
+				delivery = resultdelivery.Delivery{Text: "Child output withheld.", Overflow: &resultdelivery.Ref{Bytes: 90000}}
+			}
+			if _, err = s.CallResult(source.ID, turn, "main", calls[0], result, nil, original, render.Markdown{}, true, delivery); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.StartRequest(source.ID, turn, "main", "compaction", source.Model); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := s.Load(source.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := recoveryNotices(t, s, loaded.ID); len(got) != wantNotices {
+				t.Fatalf("wanted %d recovery notices, got %v", wantNotices, got)
+			}
+			var ack sql.NullInt64
+			if err := s.db.QueryRow("SELECT delivered_request_id FROM entries WHERE id=?", finish).Scan(&ack); err != nil || ack.Valid {
+				t.Fatal("mutated source ack", ack, err)
+			}
+		})
 	}
 }
 

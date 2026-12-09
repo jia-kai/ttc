@@ -126,6 +126,9 @@ func (r *Runtime) addQuestionTool() {
 			return nil, ctx.Err()
 		}
 	})
+	r.Tools.SetProjector("question", func(p tool.Projection) string {
+		return p.FieldsText("dismissed", "answers")
+	})
 }
 
 // AnswerQuestion validates a whole form before completing the suspended call.

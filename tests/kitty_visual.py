@@ -303,6 +303,19 @@ def main():
             key('esc')
             wait('Prompt history search', present=False)
             wait('Turn complete')
+            with sqlite3.connect(root / 'data/history.sqlite') as db:
+                shell_entry = db.execute("SELECT r.entry_id FROM tool_records r JOIN tool_calls c ON c.id=r.call_id WHERE c.name='shell'").fetchone()[0]
+            send(f'/inspect {shell_entry}\r')
+            wait('Command:')
+            key('shift+m')
+            wait('Delivered model text')
+            wait('stdout (')
+            wait('Palette fixture verified')
+            capture('shell-model-text')
+            key('shift+m')
+            wait('Command:')
+            key('esc')
+            wait('Esc closes', present=False)
             for _ in range(30):
                 key('ctrl+u')
                 last_text = remote('get-text', '--extent', 'screen')

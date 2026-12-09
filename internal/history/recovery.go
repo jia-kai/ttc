@@ -80,15 +80,13 @@ func recoveryCandidatesWith(q historyReader, session string, entries, visible []
 		if err := json.Unmarshal(e.Content, &ref); err != nil {
 			return nil, err
 		}
-		var result string
-		if err := q.QueryRow("SELECT result_json FROM tool_calls WHERE id=?", ref.Call).Scan(&result); err != nil {
+		var name string
+		var result sql.NullString
+		if err := q.QueryRow("SELECT name,CASE WHEN name='subagent' THEN result_json END FROM tool_calls WHERE id=? AND result_json IS NOT NULL", ref.Call).Scan(&name, &result); err != nil {
 			return nil, err
 		}
-		var finish struct {
-			Seq int64 `json:"finish_event_seq"`
-		}
-		if json.Unmarshal([]byte(result), &finish) == nil && finish.Seq > 0 {
-			carried[finish.Seq] = true
+		if finish := ToolFinishEventSeq(name, json.RawMessage(result.String)); finish != 0 {
+			carried[finish] = true
 		}
 	}
 	unique := map[int64]Entry{}

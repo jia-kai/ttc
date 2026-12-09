@@ -54,6 +54,7 @@ func addSearch(r *Registry, w *workspace.Manager) {
 		sort.Strings(paths)
 		return map[string]any{"root": root, "paths": paths, "truncated": truncated}, nil
 	})
+	r.SetProjector("glob", func(p Projection) string { return p.FieldsText("root", "truncated", "paths") })
 	Register(r, "grep", prompts.ToolDescription("grep"), map[string]any{"pattern": Property("string"), "path": Property("string"), "include": Property("string"), "literal": Property("boolean"), "case_sensitive": Property("boolean"), "limit": IntegerRange(1, 500)}, []string{"pattern"}, func(a grepArgs) error {
 		if a.Pattern == "" {
 			return errors.New(prompts.ToolPatternRequired)
@@ -141,6 +142,7 @@ func addSearch(r *Registry, w *workspace.Manager) {
 		})
 		return map[string]any{"matches": matches, "truncated": truncated}, nil
 	})
+	r.SetProjector("grep", projectGrep)
 }
 
 type searchMatch struct {

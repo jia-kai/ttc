@@ -206,4 +206,7 @@ func (r *Runtime) addAwaitTool() {
 		r.awaitRequests[x.Actor] = request
 		return nil, nil
 	})
+	r.Tools.SetProjector("await", func(p tool.Projection) string {
+		return p.FieldsText("wait_time_seconds")
+	})
 }

@@ -84,6 +84,8 @@ func (c *frontendController) handleRenderResult(result renderReply) {
 					c.modal.preview.detailText = inspection.Text
 					if err != nil {
 						c.modal.preview.detailText = "Inspection failed: " + err.Error()
+					} else {
+						c.modal.preview.Window.offerToolModelText(load.entryID, inspection.Kind)
 					}
 				}
 				c.modal.window = &c.modal.preview.Window

@@ -96,22 +96,23 @@ cancel them.
   defaults: 4096–16000 estimated tokens, excluding independently retained
   inputs. The replacement must fit capacity/next-turn headroom. If it cannot
   fit, or no older model work or unretained human input can be summarized, leave
-  the existing context unchanged and report the failure. Tool completion
-  persistence bounds each batch's aggregate original payload below 20% of the
-  producing model's context, independent of remaining conversation capacity.
-  Bodies that exceed that intrinsic batch budget become model-facing retention
-  notices; full originals remain in durable tool records. See
-  [tool contracts](tools.md).
+  the existing context unchanged and report the failure. Tool delivery caps
+  projected text at 64 KiB per result and total inline payload, including
+  estimated native attachments, at strictly less than 20% of the producing
+  model's context, independent of remaining capacity. Overflow replaces the
+  inline payload with a notice, not the structured execution record. Replay
+  preserves that notice without reading the scratch file it references. See
+  [tool delivery limits and replay](tools.md#common-contracts).
 
 ## Summary and history retrieval
 
 - Freeze a committed cut; send its original structured actor prefix once with an
   appended developer instruction from [compaction.md](../prompt/compaction.md).
-  Keep message roles, raw calls/results, compatible native replay and attachment
-  references; use the normal retained-input projection, not a text transcript.
-  Preserve the actor's model, system instructions, tool schemas and coding
-  conversation/cache identity. Disable tools without removing their schemas.
-  Append optional focus from
+  Keep message roles, raw calls, model-facing tool results, compatible native
+  replay and attachment references; use normal delivery and retained-input
+  projection, not a text transcript. Preserve the actor's model, system
+  instructions, tool schemas and coding conversation/cache identity. Disable
+  tools without removing their schemas. Append optional focus from
   [compaction-messages.yaml](../prompt/compaction-messages.yaml) and the final
   summary instruction after the unchanged prefix, keeping it eligible for LLM
   input-cache reuse; actual hits depend on the provider. Attachments use normal

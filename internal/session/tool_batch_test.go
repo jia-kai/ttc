@@ -365,7 +365,7 @@ func TestToolBatchShellBackgroundHandoffsDoNotWaitForForegroundSibling(t *testin
 		t.Fatal(err)
 	}
 	for i, message := range messages[len(messages)-len(calls):] {
-		if message.CallID != calls[i].ID || message.Content != string(result.records[i].Result) {
+		if message.CallID != calls[i].ID || message.Content != result.records[i].ProjectedText() {
 			t.Fatal("background handoff replay lost declared order", i, message)
 		}
 	}

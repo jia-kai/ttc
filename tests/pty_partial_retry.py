@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from scratch import private_scratch
 from mock_naming import respond_to_naming
+from model_schema import scalar_field, successful_builtin_outputs
 
 
 def main():
@@ -92,9 +93,10 @@ def main():
                     assert 'Consult recorded outcomes before retrying actions' in warning
                     assert any(item.get('role') == 'assistant' and
                                'Edits saved' in item['content'][0]['text'] for item in body['input'])
-                    outputs = [item for item in body['input'] if item['type'] == 'function_call_output']
-                    assert len(outputs) == 1 and outputs[0]['call_id'] == 'edit_once'
-                    assert json.loads(outputs[0]['output'])['ok']
+                    outputs = successful_builtin_outputs(body)
+                    assert list(outputs) == ['edit_once'], outputs
+                    assert scalar_field(outputs['edit_once'], 'path') == str(result)
+                    assert scalar_field(outputs['edit_once'], 'replacements') == 1
                     assert not any(item.get('call_id') == 'unfinished' for item in body['input'])
                     text = 'Recovery verified without repeating the edit.'
                     frame({'type': 'response.output_text.delta', 'delta': text})

@@ -107,6 +107,11 @@ func TestSchema7ChildCompletionMigrationThroughSessionAdmission(t *testing.T) {
 				ALTER TABLE compactions ADD COLUMN archive_path TEXT NOT NULL DEFAULT '';
 				ALTER TABLE compactions ADD COLUMN archive_sha256 TEXT NOT NULL DEFAULT '';
 				ALTER TABLE compactions ADD COLUMN archive_exact_sha256 TEXT NOT NULL DEFAULT '';
+				DROP TRIGGER immutable_result;
+				ALTER TABLE tool_calls DROP COLUMN delivery_json;
+				CREATE TRIGGER immutable_result BEFORE UPDATE OF result_json ON tool_calls
+				WHEN OLD.result_json IS NOT NULL AND NEW.result_json IS NOT OLD.result_json
+				BEGIN SELECT RAISE(ABORT, 'delivered tool result is immutable'); END;
 				PRAGMA user_version=7`); err != nil {
 				t.Fatal(err)
 			}

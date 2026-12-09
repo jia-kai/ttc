@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -210,12 +209,8 @@ func TestDismissedQuestionNormalInputRedirectsWithoutAnotherTurn(t *testing.T) {
 			redirects, resultAt, inputAt := 0, -1, -1
 			for i, m := range messages {
 				if m.Type == llm.TypeToolResult && m.CallID == "q" {
-					var result struct {
-						Dismissed bool            `json:"dismissed"`
-						Answers   json.RawMessage `json:"answers"`
-					}
-					if err := json.Unmarshal([]byte(m.Content), &result); err != nil || !result.Dismissed || len(result.Answers) != 0 {
-						t.Fatal("wrong question result", m.Content, err)
+					if m.Content != "dismissed: true" {
+						t.Fatal("wrong question result", m.Content)
 					}
 					resultAt = i
 				}

@@ -2,18 +2,21 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ttc/internal/capture"
 	contextbuild "ttc/internal/context"
 	"ttc/internal/historytest"
 	"ttc/internal/llm"
 	"ttc/internal/render"
+	"ttc/internal/resultdelivery"
 	"ttc/internal/tool"
 )
 
@@ -23,21 +26,30 @@ func deliveryRecord(content string) tool.Record {
 	return tool.Record{Name: "read", Arguments: args, Result: result, Markdown: render.Tool("read", args, result)}
 }
 
+func testDelivery(t *testing.T, b *toolResultBudget, original tool.Record) (tool.Record, resultdelivery.Delivery) {
+	t.Helper()
+	record, delivery := b.deliver(original)
+	if delivery.Overflow != nil {
+		if delivery.Overflow.Path == "" {
+			t.Fatalf("no scratch result: %s", delivery.Text)
+		}
+		t.Cleanup(func() { _ = os.Remove(delivery.Overflow.Path) })
+	}
+	return record, delivery
+}
+
 func TestToolResultDeliveryBudgetBoundaryAndRetention(t *testing.T) {
-	r, _ := runtimeFixture(t, nil)
-	seedRuntime(t, r, "inspect output")
 	original := deliveryRecord(strings.Repeat("source material", 100))
-	tokens := contextbuild.Tokens([]llm.Message{{Type: llm.TypeToolResult, Content: string(original.Result)}})
+	projection := "status: complete\n\n" + strings.Repeat("source material\n", 100)
+	original.ModelText = &projection
+	tokens := contextbuild.Tokens([]llm.Message{{Type: llm.TypeToolResult, Content: projection}})
 	budget := toolResultBudget{limit: tokens + 1}
-	accepted, err := budget.deliver(r, r.Current(), original)
-	if err != nil || string(accepted.Result) != string(original.Result) || budget.used != tokens {
-		t.Fatal("strictly smaller result should fit", err, budget)
+	accepted, delivery := testDelivery(t, &budget, original)
+	if delivery.Text != projection || delivery.Overflow != nil || string(accepted.Result) != string(original.Result) || budget.used != tokens {
+		t.Fatal("strictly smaller projection should fit", budget)
 	}
 	budget = toolResultBudget{limit: tokens}
-	withheld, err := budget.deliver(r, r.Current(), original)
-	if err != nil {
-		t.Fatal(err)
-	}
+	withheld, delivery := testDelivery(t, &budget, original)
 	var notice struct {
 		OK    bool       `json:"ok"`
 		Path  string     `json:"detail_path"`
@@ -47,11 +59,17 @@ func TestToolResultDeliveryBudgetBoundaryAndRetention(t *testing.T) {
 		t.Fatal(string(withheld.Result), err)
 	}
 	exact, err := os.ReadFile(notice.Path)
-	if err != nil || string(exact) != string(original.Result) {
-		t.Fatal("retained original changed", err)
+	if err != nil || string(exact) != projection || !delivery.Available() || filepath.Base(notice.Path) != fmt.Sprintf("res-%x", sha256.Sum256([]byte(projection))) {
+		t.Fatal("retained model projection changed", err)
 	}
 	if budget.used != 0 || !strings.Contains(withheld.Markdown.Detail, "source material") {
 		t.Fatal("withholding consumed original payload budget or lost inspection")
+	}
+	if err := os.Remove(notice.Path); err != nil {
+		t.Fatal(err)
+	}
+	if delivery.Available() || !strings.Contains(delivery.Text, notice.Path) {
+		t.Fatalf("missing file altered the saved delivery: %+v", delivery)
 	}
 }
 
@@ -62,49 +80,43 @@ func TestToolResultDeliveryBatchSharesFixedCapacityBudget(t *testing.T) {
 	original := deliveryRecord(strings.Repeat("payload", 100))
 	tokens := contextbuild.Tokens([]llm.Message{{Type: llm.TypeToolResult, Content: string(original.Result)}})
 	budget := toolResultBudget{limit: tokens * 2}
-	first, err := budget.deliver(r, r.Current(), original)
-	if err != nil || string(first.Result) != string(original.Result) {
-		t.Fatal("remaining context incorrectly rejected fitting payload", err)
+	first, _ := testDelivery(t, &budget, original)
+	if string(first.Result) != string(original.Result) {
+		t.Fatal("remaining context incorrectly rejected fitting payload")
 	}
-	second, err := budget.deliver(r, r.Current(), original)
-	if err != nil || !strings.Contains(string(second.Result), "result_too_large") {
-		t.Fatal("aggregate equality must withhold second payload", err)
+	second, _ := testDelivery(t, &budget, original)
+	if !strings.Contains(string(second.Result), "result_too_large") {
+		t.Fatal("aggregate equality must withhold second payload")
 	}
 }
 
 func TestToolResultDeliveryPreservesExecutionAndSuppressesNativeFiles(t *testing.T) {
-	r, _ := runtimeFixture(t, nil)
-	seedRuntime(t, r, "inspect output")
 	original := deliveryRecord("image metadata")
 	original.Result = json.RawMessage(`{"ok":true,"job_id":"job_existing","status":"completed","exit_code":7}`)
 	original.Files = []llm.BinaryFile{{Path: "/fixture/document.pdf", MIMEType: "application/pdf", Bytes: 10000}}
 	budget := toolResultBudget{limit: 1000}
-	withheld, err := budget.deliver(r, r.Current(), original)
-	if err != nil || len(withheld.Files) != 0 || !strings.Contains(string(withheld.Result), `"job_id":"job_existing"`) || !strings.Contains(string(withheld.Result), `"exit_code":7`) {
-		t.Fatal(string(withheld.Result), err)
+	withheld, delivery := testDelivery(t, &budget, original)
+	if len(withheld.Files) != 0 || !strings.Contains(string(withheld.Result), `"job_id":"job_existing"`) || !strings.Contains(string(withheld.Result), `"exit_code":7`) {
+		t.Fatal(string(withheld.Result))
 	}
-	if len(original.Files) != 1 || !strings.Contains(string(withheld.Result), "Do not rerun") {
-		t.Fatal("execution evidence or retry guidance lost")
+	if len(original.Files) != 1 || !strings.Contains(delivery.Text, "Native attachments withheld: 1") {
+		t.Fatal("execution evidence or attachment count lost")
 	}
 }
 
 func TestToolResultDeliveryKeepsChildAssignmentAndTrackedCount(t *testing.T) {
-	r, _ := runtimeFixture(t, nil)
-	seedRuntime(t, r, "inspect child edits")
 	for _, name := range []string{"subagent", "child_diff"} {
 		original := tool.Record{Name: name, Arguments: json.RawMessage(`{}`), Result: json.RawMessage(`{"ok":true,"child_id":"main/child_test","child_turn_id":"ct_closed","tracked_file_count":0}`)}
 		budget := toolResultBudget{limit: 1}
-		withheld, err := budget.deliver(r, r.Current(), original)
-		if err != nil || !strings.Contains(string(withheld.Result), `"result_too_large"`) ||
+		withheld, _ := testDelivery(t, &budget, original)
+		if !strings.Contains(string(withheld.Result), `"result_too_large"`) ||
 			!strings.Contains(string(withheld.Result), `"child_turn_id":"ct_closed"`) || !strings.Contains(string(withheld.Result), `"tracked_file_count":0`) {
-			t.Fatal(string(withheld.Result), err)
+			t.Fatal(string(withheld.Result))
 		}
 	}
 }
 
 func TestToolResultByteLimitRetainsOriginalFilesAndWarnings(t *testing.T) {
-	r, _ := runtimeFixture(t, nil)
-	seedRuntime(t, r, "inspect output")
 	original := deliveryRecord(strings.Repeat("large payload", 6000))
 	var value map[string]any
 	if err := json.Unmarshal(original.Result, &value); err != nil {
@@ -114,9 +126,20 @@ func TestToolResultByteLimitRetainsOriginalFilesAndWarnings(t *testing.T) {
 	original.Result, _ = json.Marshal(value)
 	original.Files = []llm.BinaryFile{{Path: "/fixture/original.pdf", MIMEType: "application/pdf", Bytes: 100}}
 	budget := toolResultBudget{limit: 1000000}
-	withheld, err := budget.deliver(r, r.Current(), original)
-	if err != nil || len(withheld.Result) > 64<<10 || len(withheld.Files) != 0 || len(original.Files) != 1 || !strings.Contains(string(withheld.Result), "64-KiB") || !strings.Contains(string(withheld.Result), "input_clipped") {
-		t.Fatal("byte cap discarded execution evidence or corrections", err, string(withheld.Result))
+	withheld, _ := testDelivery(t, &budget, original)
+	if len(withheld.Result) > 64<<10 || len(withheld.Files) != 0 || len(original.Files) != 1 || !strings.Contains(string(withheld.Result), "64-KiB") || !strings.Contains(string(withheld.Result), "input_clipped") {
+		t.Fatal("byte cap discarded execution evidence or corrections", string(withheld.Result))
+	}
+}
+
+func TestToolResultByteLimitIgnoresUnprojectedFields(t *testing.T) {
+	original := deliveryRecord(strings.Repeat("audit only", 9000))
+	text := "ok: true"
+	original.ModelText = &text
+	budget := toolResultBudget{limit: 1000}
+	_, delivery := testDelivery(t, &budget, original)
+	if delivery.Overflow != nil || delivery.Text != text {
+		t.Fatalf("audit bytes affected delivery: %+v", delivery)
 	}
 }
 
@@ -145,9 +168,103 @@ func TestToolBatchStoresOriginalSeparatelyFromDelivery(t *testing.T) {
 	if err := json.Unmarshal([]byte(saved), &exact); err != nil || !strings.Contains(string(exact.Result), full) || delivered != string(records[0].Result) {
 		t.Fatal("exact execution and projected delivery were conflated", err)
 	}
+	var path struct {
+		Detail string `json:"detail_path"`
+	}
+	if err := json.Unmarshal([]byte(delivered), &path); err != nil || path.Detail == "" {
+		t.Fatalf("missing scratch path: %s (%v)", delivered, err)
+	}
+	t.Cleanup(func() { _ = os.Remove(path.Detail) })
 	messages, err := r.Store.Messages(r.Current())
-	if err != nil || !strings.Contains(messages[len(messages)-1].Content, "result_too_large") || strings.Contains(messages[len(messages)-1].Content, full) {
+	if err != nil || messages[len(messages)-1].Content != records[0].ProjectedText() || !strings.Contains(messages[len(messages)-1].Content, "result_too_large") || strings.Contains(messages[len(messages)-1].Content, full) {
 		t.Fatal("history reload resurrected withheld content", messages, err)
+	}
+	if err := os.Remove(path.Detail); err != nil {
+		t.Fatal(err)
+	}
+	messages, err = r.Store.Messages(r.Current())
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := messages[len(messages)-1]
+	if last.CallID != calls[0].ID || last.Content != records[0].ProjectedText() || !strings.Contains(last.Content, path.Detail) {
+		t.Fatalf("deleting scratch changed replay text or pairing: %+v", last)
+	}
+}
+
+func TestToolNoticeReplayIgnoresMissingScratchForEveryActor(t *testing.T) {
+	for _, role := range []string{"main", "child", "aside"} {
+		t.Run(role, func(t *testing.T) {
+			r, _ := runtimeFixture(t, nil)
+			r.Emit = nil
+			text := strings.Repeat("Evidence from the local fixture.\n", 1200)
+			if err := os.WriteFile(filepath.Join(r.Workspace.Root, "fixture.txt"), []byte(text), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var original string
+			var rounds int
+			spawned, replayed := false, false
+			r.Provider = &childProvider{stream: func(_ context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
+				call := func(id, name, args string) error {
+					return emit(llm.StreamEvent{Kind: "call", Call: &llm.ToolCall{ID: id, Name: name, Arguments: json.RawMessage(args)}})
+				}
+				if role == "child" && !strings.HasPrefix(req.ConversationID, "main/child_") {
+					if !spawned {
+						spawned = true
+						return call("spawn", "subagent", `{"label":"read fixture","prompt":"Review fixture","persistent":false}`)
+					}
+					return emit(llm.StreamEvent{Kind: "text", Text: "Child returned."})
+				}
+				if !strings.Contains(req.System, "scratch files are disposable and may be missing") {
+					return fmt.Errorf("%s did not receive overflow recovery guidance", role)
+				}
+				rounds++
+				if rounds == 1 {
+					return call("oversized", "read", `{"path":"fixture.txt","limit":2000}`)
+				}
+				var notice string
+				for _, m := range req.Messages {
+					if m.Type == llm.TypeToolResult && m.CallID == "oversized" {
+						notice = m.Content
+					}
+				}
+				if rounds == 2 {
+					_, tail, ok := strings.Cut(notice, "\nScratch text: ")
+					path, _, _ := strings.Cut(tail, "\n")
+					if !ok || !strings.HasPrefix(notice, "result_too_large:") {
+						return fmt.Errorf("expected overflow notice, got %.160q", notice)
+					}
+					if err := os.Remove(path); err != nil {
+						return fmt.Errorf("delete overflow scratch: %w", err)
+					}
+					original = notice
+					return call("bounded", "read", `{"path":"fixture.txt","limit":1}`)
+				}
+				if rounds != 3 || notice != original {
+					return fmt.Errorf("%s replay changed after deleting overflow scratch: %.160q", role, notice)
+				}
+				replayed = true
+				return emit(llm.StreamEvent{Kind: "text", Text: "Reviewed fixture."})
+			}}
+			if role == "aside" {
+				seedRuntime(t, r, "Initial context.")
+				id, err := r.startBTW("Review fixture.")
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				job, err := r.jobs().Wait(ctx, "main", id, nil)
+				if err != nil || job.Status != "completed" {
+					t.Fatal(job, err)
+				}
+			} else if _, err := r.Run(&llm.Message{Type: llm.TypeUserInput, Content: "Review fixture."}); err != nil {
+				t.Fatal(err)
+			}
+			if rounds != 3 || !replayed {
+				t.Fatalf("%s did not reach the replay check: %d rounds", role, rounds)
+			}
+		})
 	}
 }
 

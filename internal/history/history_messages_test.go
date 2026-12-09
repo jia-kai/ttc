@@ -134,7 +134,7 @@ func TestHistoryAdmissionMessages(t *testing.T) {
 	requireHistoryMessage(t, err, "only main requests accept human steering")
 	_, err = s.AdmitRequest(RequestAdmission{SessionID: v.ID, TurnID: turn, Actor: "main", Selection: v.Model, Steers: []llm.Message{{Type: llm.TypeAssistant}}})
 	requireHistoryMessage(t, err, "steering must be a human user message")
-	_, err = s.AdmitRequest(RequestAdmission{SessionID: v.ID, TurnID: turn, Actor: "main/child", Selection: v.Model, ChildInput: []llm.Message{{Type: llm.TypeToolResult, Content: fmt.Sprintf(`{"finish_event_seq":%d}`, int64(math.MaxInt64))}}})
+	_, err = s.AdmitRequest(RequestAdmission{SessionID: v.ID, TurnID: turn, Actor: "main/child", Selection: v.Model, ChildInput: []llm.Message{{Type: llm.TypeToolResult, Content: "Child finished", ToolFinishEventSeq: math.MaxInt64}}})
 	requireHistoryMessage(t, err, "child finish exceeds request cutoff")
 	if err := s.InvalidateContext(v.ID, "broken summary"); err != nil {
 		t.Fatal(err)

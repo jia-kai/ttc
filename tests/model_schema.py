@@ -78,6 +78,22 @@ def scalar_field(data, name):
     return value
 
 
+def successful_builtin_outputs(body):
+    """Collect projected results for fixtures that only invoke successful builtins."""
+    results = {}
+    for item in body['input']:
+        if item['type'] != 'function_call_output':
+            continue
+        text = item['output']
+        assert isinstance(text, str) and text.strip() and not text.lstrip().startswith('{'), item
+        # Invocation failures have this header, optionally preceded by warnings.
+        assert not re.match(r'(?:warnings: [^\n]*\n)?ok: false(?:\n|$)', text), item
+        call_id = item['call_id']
+        assert call_id not in results, (call_id, body['input'])
+        results[call_id] = text
+    return results
+
+
 def runtime_context(body):
     """Return actor/click fields used by mocks; verify baseline/update markers."""
     contexts = [item['content'][0]['text'] for item in body['input']

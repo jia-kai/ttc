@@ -19,4 +19,5 @@ func AddSkills(r *Registry, c *skills.Catalog) {
 		}
 		return map[string]any{"name": s.Name, "path": s.Path, "source": s.Source, "content": s.Content}, nil
 	})
+	r.SetProjector("skill", projectSkill)
 }

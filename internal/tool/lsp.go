@@ -133,4 +133,5 @@ func addLSP(r *Registry, m *jobs.Manager, w *workspace.Manager) {
 		}
 		return result, jobToolError(err)
 	}, normalizeLSP)
+	r.SetProjector("lsp_query", projectLSP)
 }

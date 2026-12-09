@@ -74,4 +74,5 @@ func (r *Runtime) addNotifyParentTool(registry *tool.Registry, actor string) {
 		}
 		return map[string]any{"state": "queued", "delivered": false, "message_event_seq": id, "child_id": child.id, "child_turn_id": child.turn, "job_id": child.job}, nil
 	})
+	registry.SetProjector("notify_parent", projectChildMessageAck)
 }

@@ -1,9 +1,21 @@
 import unittest
 
-from model_schema import model_data, runtime_context, scalar_field
+from model_schema import model_data, runtime_context, scalar_field, successful_builtin_outputs
 
 
 class ModelSchemaTests(unittest.TestCase):
+    def test_builtin_tool_outputs_preserve_payload_and_reject_failure_headers(self):
+        def body(text):
+            return {'input': [{'type': 'message'},
+                              {'type': 'function_call_output', 'call_id': 'read', 'output': text}]}
+
+        text = 'path: /sample\ncontent (10 bytes):\nok: false\n'
+        self.assertEqual(successful_builtin_outputs(body(text)), {'read': text})
+        for bad in ('', '{"ok":true}', 'ok: false\ncode: denied',
+                    'warnings: ["normalized"]\nok: false\ncode: denied'):
+            with self.subTest(bad=bad), self.assertRaises(AssertionError):
+                successful_builtin_outputs(body(bad))
+
     def test_tagged_data_requires_exact_marker(self):
         self.assertEqual(model_data('<runtime_notification>\ntype: job_exit\n</runtime_notification>',
                                     'runtime_notification'), 'type: job_exit')

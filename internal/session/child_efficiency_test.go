@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,27 +40,39 @@ func TestDisposableChildDeliversBoundedFinalAnswerAndStopsOwnedJobs(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	var result struct {
-		Answer     string `json:"answer"`
-		Truncated  bool   `json:"answer_truncated"`
-		Persistent bool   `json:"persistent"`
-		Entry      int64  `json:"result_entry_id"`
-		Stdout     *string
-	}
+	var entryID int64
 	for _, message := range messages {
 		if message.Type == llm.TypeToolResult && message.CallID == "child" {
-			if err := json.Unmarshal([]byte(message.Content), &result); err != nil {
-				t.Fatal(err)
+			head, delivered, hasAnswer := strings.Cut(message.Content, "\nanswer:\n")
+			if !hasAnswer || delivered == "" || len(delivered) > history.MaxChildAnswerBytes || !utf8.ValidString(delivered) || !strings.HasPrefix(answer, delivered) {
+				t.Fatal("invalid delivered answer", message.Content)
+			}
+			fields := strings.Split(head, "\n")
+			for _, key := range []string{"answer_truncated: true", "persistent: false"} {
+				if !slices.Contains(fields, key) {
+					t.Fatal("missing completion field", key, head)
+				}
+			}
+			for _, field := range fields {
+				if id, ok := strings.CutPrefix(field, "result_entry_id: "); ok {
+					entryID, err = strconv.ParseInt(id, 10, 64)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if strings.HasPrefix(field, "stdout:") {
+					t.Fatal("repeated stdout", head)
+				}
 			}
 		}
 		if strings.Contains(message.Content, "Intermediate commentary") {
 			t.Fatal("intermediate child transcript leaked")
 		}
 	}
-	if !result.Truncated || result.Persistent || result.Answer == "" || len(result.Answer) > history.MaxChildAnswerBytes || !utf8.ValidString(result.Answer) || !strings.HasPrefix(answer, result.Answer) || result.Stdout != nil {
-		t.Fatal("invalid delivered answer or repeated stdout", result)
+	if entryID <= 0 {
+		t.Fatal("missing original answer reference")
 	}
-	entry, err := r.Store.Entry(result.Entry)
+	entry, err := r.Store.Entry(entryID)
 	if err != nil {
 		t.Fatal(err)
 	}

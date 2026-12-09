@@ -18,6 +18,7 @@ type historyReader interface {
 	SubagentNames(context.Context, string) (map[string]string, error)
 	ReadInspection(context.Context, int64) (history.Inspection, error)
 	InspectPage(context.Context, int64, int, int) (history.InspectionPage, error)
+	InspectToolModelText(context.Context, int64, int, int) (history.InspectionPage, error)
 	ReadChildAnswer(context.Context, int64) (history.ChildAnswer, error)
 	Sessions(string) ([]history.Session, error)
 }

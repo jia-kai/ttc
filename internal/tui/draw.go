@@ -273,7 +273,16 @@ func drawWindowFrame(s tcell.Screen, window *Window) {
 	if hint == "" {
 		hint = "Esc closes"
 	}
-	title += render.Clean(" · " + hint)
+	if window.deliveredModelText {
+		title = render.Clean(hint) + " · " + title
+	} else {
+		title += render.Clean(" · " + hint)
+	}
+	if window.toolModelEntry != 0 {
+		// Tool titles include their compact summary, which can be long enough
+		// to hide an action appended at the end of the title bar.
+		title = "M model text · " + title
+	}
 	if window.subagentName != "" {
 		title = render.SubagentBadge(window.actor, window.subagentName, max(1, (width-2)/2), true) + " " + title
 	}

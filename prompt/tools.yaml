@@ -70,8 +70,9 @@ job_list:
     List readable jobs and accessible coding children. Main can read all jobs;
     children can read their own and descendant jobs plus grants from main. state
     defaults to running; state=all includes finished jobs and idle retained
-    children. For child outcomes use children.assignment_status, not
-    jobs.status. details=true adds exact commands; use job_read for output.
+    children. Jobs are newest first by finish time, or start time if running.
+    For child outcomes use children.assignment_status, not jobs.status.
+    details=true adds exact commands; use job_read for output.
 job_read:
   description: >-
     Read captured output from a readable job_id, including a job granted by

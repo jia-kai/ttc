@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 	"ttc/internal/history"
@@ -267,6 +268,9 @@ func (r *Runtime) addWakeupTools() {
 		}
 		return map[string]any{"wakeup_id": v.ID, "name": v.Name, "next_at": v.NextAt, "repeat_seconds": v.Repeat, "status": v.Status}, nil
 	})
+	r.Tools.SetProjector("wakeup_schedule", func(p tool.Projection) string {
+		return p.FieldsText("wakeup_id", "name", "status", "next_at", "repeat_seconds")
+	})
 	type list struct {
 		Details bool `json:"details,omitempty"`
 	}
@@ -280,6 +284,7 @@ func (r *Runtime) addWakeupTools() {
 		}
 		return map[string]any{"wakeups": views}, nil
 	})
+	r.Tools.SetProjector("wakeup_list", projectWakeupList)
 	type stop struct {
 		ID   *string `json:"wakeup_id,omitempty"`
 		Name *string `json:"name,omitempty"`
@@ -303,4 +308,25 @@ func (r *Runtime) addWakeupTools() {
 		}
 		return map[string]any{"wakeup_id": v.ID, "status": v.Status}, nil
 	})
+	r.Tools.SetProjector("wakeup_cancel", func(p tool.Projection) string {
+		return p.FieldsText("wakeup_id", "status")
+	})
+}
+
+func projectWakeupList(p tool.Projection) string {
+	var wakeups []map[string]json.RawMessage
+	if err := json.Unmarshal(p.Fields["wakeups"], &wakeups); err != nil {
+		return ""
+	}
+	if len(wakeups) == 0 {
+		return "wakeups: []"
+	}
+	var text strings.Builder
+	text.WriteString("wakeups:")
+	for _, wakeup := range wakeups {
+		row := (tool.Projection{Fields: wakeup}).FieldsText("wakeup_id", "name", "status", "next_at", "repeat_seconds", "fired_count", "last_result", "message")
+		text.WriteString("\n- ")
+		text.WriteString(strings.ReplaceAll(row, "\n", "\n  "))
+	}
+	return text.String()
 }

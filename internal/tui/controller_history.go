@@ -104,6 +104,7 @@ func (c *frontendController) inspectSaved(id int64) {
 			} else {
 				c.attributeWindow(c.modal.window, page.Actor)
 			}
+			c.modal.window.offerToolModelText(id, page.Kind)
 			return
 		}
 	}
@@ -135,6 +136,7 @@ func (c *frontendController) inspectSaved(id int64) {
 		} else {
 			c.attributeWindow(c.modal.window, inspection.Actor)
 		}
+		c.modal.window.offerToolModelText(id, inspection.Kind)
 		if c.modal.window.Markdown {
 			title, err := render.TerminalBriefing(c.modal.window.Title, 512, false)
 			if err != nil {

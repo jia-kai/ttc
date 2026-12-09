@@ -622,7 +622,7 @@ func (p *imagePreview) key(ev *tcell.EventKey) (close, confirm bool) {
 				return true, false
 			}
 		case "i":
-			p.details = &Window{Title: "Image details", Text: p.detailText, Markdown: true, actor: p.Window.actor, subagentName: p.Window.subagentName}
+			p.details = &Window{Title: "Image details", Text: p.detailText, Markdown: true, actor: p.Window.actor, subagentName: p.Window.subagentName, toolModelEntry: p.Window.toolModelEntry}
 		case "h":
 			p.panX -= float64(p.cellWidth) * 4 / p.scale
 		case "l":

@@ -35,34 +35,44 @@ These are TTC's complete target contracts. Current code:
   their documented minimum. Finite enum values accept surrounding whitespace and
   case normalization; commands, paths, content, identifiers and search patterns
   do not undergo intent repair.
-- Result is one JSON object: success adds `"ok":true`; failure returns
-  `{"ok":false,"error":{"code":"snake_case_code","message":"actionable detail"}}`.
-  Include `error.details` only for structured recovery. Empty search results and
-  nonzero shell exits are tool successes. Disclose omitted content with
-  `truncated:true` and a continuation or narrowing strategy.
+- Tools return structured Go results, saved as JSON. The result shapes below
+  describe structured history, not literal model syntax. Success adds
+  `"ok":true`; failure records
+  `{"ok":false,"error":{"code":"snake_case_code","message":"actionable detail"}}`,
+  with `error.details` only for structured recovery. Empty search results and
+  nonzero shell exits are tool successes. Truncated pages include a continuation
+  or narrowing strategy.
+- All 29 tools have explicit model-text projections, independent of history and
+  presentation. Short labels identify typed fields such as status, handles and
+  cursors; free-form bodies follow labeled headers verbatim, not as JSON
+  strings. Native attachments travel separately. Results saved in legacy
+  sessions replay the exact original JSON text, without conversion.
 - Historical call/entry IDs stay stable while retained. Jobs, timers, children
   and interactions are live-runtime state: compaction preserves them; session
   changes and restart invalidate handles (`not_found`). Versioned codecs persist
   arguments, historical states, results, errors and artifact references;
   decoding never executes work or restores handles. Reject unknown versions. See
   [runtime boundaries](design.md#boundaries).
-- Each tool's JSON result is capped at 64 KiB. Overflow returns
-  `result_too_large`; successful sidecar storage adds `truncated:true` and
-  retained JSON `detail_path`. Coding delivery also bounds aggregate original
-  result payloads, including estimated native attachment occupancy, to strictly
-  less than 20% of the producing model's context capacity. Allocate this fixed
-  batch budget in completion order; it does not shrink with remaining context.
-  Results reaching the individual/shared limit become small `result_too_large`
-  notices, outside the original-payload budget. Preserve full execution results
-  and attachment references in immutable tool records; conversation history and
-  later requests contain the delivery notices, not withheld payloads. Notices
-  retain a result artifact path and bounded job/status facts where available.
-  Execution may already have succeeded: inspect retained output instead of
-  rerunning side-effecting tools. Use narrower queries/pages for read-only
-  retries, or `shell` for bounded extraction of single-line JSON artifacts. When
-  the remaining conversation cannot fit acceptable results, compact its
-  preceding history while retaining the fresh call/result exchange outside the
-  summary; do not reject delivery merely because remaining capacity is low.
+- A result can deliver at most 64 KiB of projected UTF-8 text. A tool batch's
+  inline results, including estimated native attachment occupancy, must use
+  strictly less than 20% of the producing model's context capacity. Allocate
+  this budget in completion order, independent of remaining context. Overflow
+  delivers a small `result_too_large` notice outside the batch payload budget,
+  with bounded job/status facts when available.
+- The notice points to the withheld text at `/tmp/ttc/<uid>/tools/res-<sha256>`,
+  named by the digest of the projected UTF-8 bytes. Identical projections share
+  a path. Scratch files have no TTC TTL, contain no native attachments, and may
+  disappear. History retains the notice and, on successful save, the file's
+  path, size and digest. The original JSON execution record and attachment
+  references are separate. If the initial save fails, the notice is
+  `tool_result_unavailable`. All actors replay the saved notice without checking
+  the file; older notices retain their original paths.
+- Use bounded `read` or `grep` calls on the text file, or bounded byte reads
+  with `shell` for NUL-bearing output or exceptionally long lines. Use
+  `job_read` for captured job output when available. Do not rerun side-effecting
+  tools to recover output. If admitted results do not fit the remaining
+  conversation, compact older history while keeping the fresh call/result
+  exchange outside the summary.
 - Calls in one response must be independent. Read-only calls run concurrently
   before ordered mutations/controls; shells/subagents overlap both phases. File
   mutations share the workspace queue. Errors do not skip siblings; cancellation
@@ -76,6 +86,13 @@ These are TTC's complete target contracts. Current code:
 Each invocation saves a version-one portable Markdown record alongside its exact
 JSON. CLI and inspectors use the saved presentation; transcript Markdown uses
 its own projection. Neither changes model-facing results.
+
+In the tool inspector, press `M` to open **Delivered model text** and `M` again
+to return. This paged view shows the original literal text (unsafe controls
+display as escapes). For overflow it shows the original notice and separately
+flags an unavailable file. It verifies the file but does not display its
+contents or native attachments. Human-readable details and provider request
+inspection remain separate.
 
 - `summary`: normally one clipped row with the primary argument and
   status/error. Glob shows only its pattern plus any failure. Commands use `sh`
@@ -137,10 +154,11 @@ Input: `{path, format?, scope?}`.
   answers. Previewed call parameters are clipped to 80 terminal cells; final
   answers are not clipped. JSONL preserves exact saved records, including
   envelopes, tool records and replay metadata. Completed tool-result rows
-  include `delivered_result` for exact model-visible JSON separately from
-  execution evidence in `tool_record.result/files`; pending calls never expose a
-  later completion. This is one requested file, not `/export`'s
-  Markdown/JSONL/assets bundle. Use existing `grep`/`read` tools to inspect it.
+  distinguish structured `delivered_result`, exact original model text and
+  overflow metadata in `delivery`, and execution evidence in
+  `tool_record.result/files`. Exports do not embed withheld scratch text;
+  pending calls never expose a later completion. This is one requested file, not
+  `/export`'s Markdown/JSONL/assets bundle. Use `grep` or `read` to inspect it.
 - Success returns `path`, `bytes`, `actor`, `source_session`, `source_tip`,
   `scope` and `format`, identifying the frozen selection and file size in bytes.
 - `scope` is `full` (default) or `before_compaction`. Full freezes the selected
@@ -280,13 +298,14 @@ Input: `{path, format?, scope?}`.
 - Result:
   `{matches:[{path:string,line:integer,text:string}], truncated:boolean}`. Paths
   are relative to the session directory, lines are 1-based, and matches are
-  sorted by path then line. Ignore rules apply during recursive searches unless
-  overridden by `include`. Search executes `rg` directly, streams its output,
-  and cancels it after detecting the result limit or the 40,000-byte text
-  budget. The bounded returned subset is sorted by path and line; traversal uses
-  ripgrep's native parallel execution. Exceptionally large matching lines also
-  truncate the response. User rg configuration is disabled so project results
-  are reproducible.
+  sorted by path then line. Model text groups matches by path, with
+  `line:bytes: text` rows (UTF-8 byte counts and literal match text). Ignore
+  rules apply during recursive searches unless overridden by `include`. Search
+  executes `rg` directly, streams its output, and cancels it after detecting the
+  result limit or the 40,000-byte text budget. The bounded returned subset is
+  sorted by path and line; traversal uses ripgrep's native parallel execution.
+  Exceptionally large matching lines also truncate the response. User rg
+  configuration is disabled so project results are reproducible.
 
 ### `edit`
 
@@ -623,6 +642,15 @@ Input: `{path, format?, scope?}`.
   guidance or wait for admission to free capacity. Request admission, evidence
   acknowledgments and delivery reports commit in one transaction.
 
+### `notify_parent`
+
+- Input: `{message:string}`. Coding children only, during an active assignment.
+  The message must be nonblank UTF-8, at most 2048 bytes. Each assignment may
+  send up to 32 notifications.
+- The structured acknowledgment records `state:"queued"`, `delivered:false`,
+  `message_event_seq`, `child_id`, `child_turn_id` and `job_id`. Main receives a
+  separate `child_notification`; sending does not complete the assignment.
+
 ### `tmux_run`
 
 - Input:
@@ -720,9 +748,11 @@ Input: `{path, format?, scope?}`.
   authorize `job_stop` or `lsp_query`, subscribe the child to completion events,
   or affect `await`. Job control and event delivery retain their existing scope.
 - Result:
-  `{jobs:[{job_id:string, kind:"shell"|"lsp"|"subagent"|"btw"|"watch", status:"running"|"completed"|"failed"|"cancelled"|"interrupted", owner_actor_id:string, label:string, started_at:string, finished_at?:string, exit_code?:integer}]}`.
+  `{jobs:[{job_id:string, kind:"shell"|"lsp"|"subagent"|"btw"|"watch"|"grep", status:"running"|"completed"|"failed"|"cancelled"|"interrupted", owner_actor_id:string, label:string, started_at:string, finished_at?:string, exit_code?:integer}]}`.
   `owner_actor_id` is `main` or a live child ID; it stays unchanged through
-  compaction. Times are ISO 8601 UTC.
+  compaction. Times are ISO 8601 UTC. Jobs are sorted newest state change first
+  (finish time for terminal jobs, start time for running jobs), with ascending
+  job ID breaking ties.
 - Generic job boundary: `jobs` here and runtime `live_jobs` retain scheduler
   `status` even for `kind:"subagent"`, as do `job_read` and `job_stop(job_id)`.
   Scheduler status is not semantic child assignment status; `assignment_status`

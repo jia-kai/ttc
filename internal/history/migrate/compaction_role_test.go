@@ -13,6 +13,7 @@ func TestSchema12CompactionRoleMigrationPreservesCanonicalAndAuditEvidence(t *te
 		t.Run(fmt.Sprintf("commit=%t", commit), func(t *testing.T) {
 			db := fixture(t)
 			applyCurrent(t, db)
+			resetSchema15ToolCalls(t, db)
 			exec(t, db, "PRAGMA user_version=12")
 			const raw = ` { "type":"compaction_context", "content":"Continue using the summary below.\n\nSummary λ", "future":9007199254740993 } `
 			cases := []struct {

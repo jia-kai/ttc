@@ -685,8 +685,13 @@ See [system_prompt.md](system_prompt.md) for canonical sources and runtime use.
   and narrow services. Commit intent before dispatch, then exact
   arguments/result/Markdown. Validation errors retain original input in a
   dispatcher record.
-- Delivered results, including background launch snapshots, are immutable;
-  completion appends another entry. Historical IDs are not live handles.
+- Per-tool model projections are independent of the structured Go results and
+  the human-readable Markdown. History stores the JSON execution record and
+  delivery separately; `M` in the tool inspector shows original model text and
+  any overflow availability status, not a provider request capture. See
+  [tool delivery limits and replay](tools.md#common-contracts).
+- Delivery records, including background launch snapshots, are immutable. Async
+  notifications remain separate entries. Historical IDs are not live handles.
 - `render.Markdown` separates bounded summary, detail and optional export body.
   Persist its revision/document for CLI and inspection. Transcript Markdown
   instead projects messages and call summaries, omitting tool result bodies
@@ -777,11 +782,11 @@ See [system_prompt.md](system_prompt.md) for canonical sources and runtime use.
   table definitions. Entry/change/request IDs are monotonic; other IDs are
   opaque text. Times are UTC Unix milliseconds; typed codecs validate versioned
   JSON.
-- Empty databases initialize in one immediate transaction. Current schema is 15;
-  startup supports schemas 5–15 and runs ordered, adjacent upgrades (5 → 6 → 7 →
-  8 → 9 → 10 → 11 → 12 → 13 → 14 → 15) in one transaction, validating before
-  commit. Each step reports its own progress; completion of a step is not a
-  committed upgrade. Rebuilding entries temporarily indexes all incoming
+- Empty databases initialize in one immediate transaction. Current schema is 16;
+  startup supports schemas 5–16 and runs ordered, adjacent upgrades (5 → 6 → 7 →
+  8 → 9 → 10 → 11 → 12 → 13 → 14 → 15 → 16) in one transaction, validating
+  before commit. Each step reports its own progress; completion of a step is not
+  a committed upgrade. Rebuilding entries temporarily indexes all incoming
   foreign-key lookups to avoid per-entry table scans. Schemas below 5, nonempty
   unversioned databases and unknown newer versions fail explicitly; no automatic
   resets or credential deletion.
@@ -789,11 +794,11 @@ See [system_prompt.md](system_prompt.md) for canonical sources and runtime use.
   lifetime; initialization/upgrades require exclusive access. Stop all TTC
   instances sharing that directory before upgrading: pre-lock binaries cannot be
   fenced retroactively. Same-version runtimes may otherwise run concurrently.
-- Legacy decoding lives only in `internal/history/migrate`. Migration converts
-  retained inputs to current typed messages and legacy marker rows to nonvisible
-  status entries, preserving entry/source identities, cursor evidence and
-  original input provenance. The 7 → 8 step converts canonical direct and nested
-  child completion status records to `outcome` (`completed`, `failed`,
+- Legacy schema conversion lives in `internal/history/migrate`. Migration
+  converts retained inputs to current typed messages and legacy marker rows to
+  nonvisible status entries, preserving entry/source identities, cursor evidence
+  and original input provenance. The 7 → 8 step converts canonical direct and
+  nested child completion status records to `outcome` (`completed`, `failed`,
   `cancelled`) and `context_state` (`idle`, `closed`, `unknown`), preserving
   event identities, copied-entry relations and unknown fields. It also converts
   `child_state.child` snapshots to storage-owned `outcome` and `context_state`
@@ -828,7 +833,8 @@ See [system_prompt.md](system_prompt.md) for canonical sources and runtime use.
   payload size. The 14 → 15 step renames canonical child-steer receipt events to
   `child_steer_delivered` and `child_steer_undelivered`, preserving event
   identities and previously saved model messages, request snapshots and tool
-  results.
+  results. The 15 → 16 step adds separate tool delivery metadata without
+  re-encoding existing results; legacy calls replay their exact saved JSON.
 - History recovery returns typed pending-event data, not model-facing child
   messages. Explicit session DTO projections map `outcome` to
   `assignment_status` and known `context_state` to `child_state`, omitting

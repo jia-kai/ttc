@@ -61,18 +61,15 @@ SessionUserInterrupted: >-
   not stopped by the interruption.
 SessionToolIntentMismatch: tool call/intent count mismatch
 SessionToolResultBudget: >-
-  Result delivery withheld: this result or the aggregate tool-result batch
-  reaches 20% of the producing model's context capacity. Request smaller pages,
-  narrower searches or fewer results per batch. This is not a tool-execution
-  failure: commands or mutations may already have completed. Do not rerun
-  side-effecting tools merely to retrieve output; inspect the retained result or
-  job with bounded reads instead.
-SessionToolResultRetention: "retain oversized tool result: %w"
+  Output withheld from model delivery: this result or its batch reached the 20%
+  context budget.
 SessionToolResultByteLimit: >-
-  Result delivery withheld: JSON exceeds the 64-KiB per-result limit. Narrow
-  read-only queries or use bounded extraction from detail_path. Execution may
-  already have succeeded; do not rerun commands or mutations merely to retrieve
-  output. Full execution evidence and attachment references remain retained.
+  Output withheld from model delivery: the text exceeds the 64-KiB per-result
+  limit.
+SessionToolResultPath: "Scratch text: %s"
+SessionToolResultUnavailable: The withheld result text could not be saved.
+SessionToolResultFilesWithheld: >-
+  Native attachments withheld: %d. They are not included in the text file.
 SessionUnusableAfterCompaction:
   "session unusable after compaction: %s; inspect/export history or start/load
   another session"

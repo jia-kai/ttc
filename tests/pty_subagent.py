@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from scratch import private_scratch
 from mock_naming import respond_to_naming
-from model_schema import model_data, runtime_context, scalar_field
+from model_schema import model_data, runtime_context, scalar_field, successful_builtin_outputs
 from retry_policy import default_max_attempts
 
 
@@ -93,8 +93,7 @@ def main():
                 assert body['model'] == 'mock-audit'
                 assert body['reasoning']['effort'] == 'high'
                 assert body['prompt_cache_key'] == self.headers['session-id']
-                results = {item['call_id']: json.loads(item['output'])
-                           for item in body['input'] if item['type'] == 'function_call_output'}
+                results = successful_builtin_outputs(body)
                 calls, text = [], ''
                 if child:
                     assert step < (max_attempts + 1 if args.failure else 2), 'unexpected child request'
@@ -104,8 +103,9 @@ def main():
                         assert texts(body, 'user') == ['Audit evidence.txt and report the measurement.']
                         calls = [('read-evidence', 'read', {'path': 'evidence.txt'})]
                     else:
-                        assert results['read-evidence']['ok'] is True
-                        assert '42 µm' in results['read-evidence']['content']
+                        evidence = 'Measured value: 42 µm.\n'
+                        output = results['read-evidence']
+                        assert output.endswith(f'\ncontent ({len(evidence.encode())} bytes):\n{evidence}'), output
                         text = answer if step == 1 else ''
                 elif step == 0:
                     assert texts(body, 'user')[0] == prompt
@@ -117,11 +117,11 @@ def main():
                 else:
                     assert step < 3, 'unexpected parent request'
                     launch = results['audit-child']
-                    assert launch['ok'] is True and launch['persistent'] is False
-                    assert launch['assignment_status'] in ('running', 'completed', 'failed')
-                    assert launch['child_state'] in ('running', 'closed')
-                    assert 'status' not in launch and 'state' not in launch
-                    assert not {'stdout', 'answer', 'result_entry_id', 'finish_event_seq'} & launch.keys()
+                    assert scalar_field(launch, 'persistent') is False
+                    assert scalar_field(launch, 'assignment_status') in ('running', 'completed', 'failed')
+                    assert scalar_field(launch, 'child_state') in ('running', 'closed')
+                    labels = {line.split(':', 1)[0].split(' (', 1)[0] for line in launch.splitlines()}
+                    assert not {'status', 'state', 'stdout', 'answer', 'result_entry_id', 'finish_event_seq'} & labels, launch
                     notices = []
                     for message in texts(body, 'user'):
                         if message.startswith('<runtime_notification>\n'):

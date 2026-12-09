@@ -92,7 +92,7 @@ func (m *Manager) grep(ctx context.Context, owner, id string, options ReadOption
 	now := time.Now().UTC()
 	closed := make(chan struct{})
 	close(closed)
-	j := &job{startedAt: now, view: Snapshot{ID: history.NewID("job"), Kind: "grep", Owner: owner, Label: "grep", Status: "completed", StartedAt: now.Format(time.RFC3339Nano), FinishedAt: now.Format(time.RFC3339Nano), Grep: origin}, cancel: func() {}, done: closed, published: closed, stdout: out, inspector: grepInspector}
+	j := &job{startedAt: now, finishedAt: now, view: Snapshot{ID: history.NewID("job"), Kind: "grep", Owner: owner, Label: "grep", Status: "completed", StartedAt: now.Format(time.RFC3339Nano), FinishedAt: now.Format(time.RFC3339Nano), Grep: origin}, cancel: func() {}, done: closed, published: closed, stdout: out, inspector: grepInspector}
 	m.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		m.mu.Unlock()

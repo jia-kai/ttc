@@ -114,6 +114,7 @@ func AddShell(r *Registry, m *jobs.Manager, w *workspace.Manager, children Child
 		warnings = append(warnings, NormalizeTimeoutSeconds(a.Timeout, 86400)...)
 		return warnings
 	})
+	r.SetProjector("shell", projectShell)
 	type list struct {
 		State   string `json:"state,omitempty"`
 		Details bool   `json:"details,omitempty"`
@@ -136,6 +137,7 @@ func AddShell(r *Registry, m *jobs.Manager, w *workspace.Manager, children Child
 		}
 		return result, nil
 	}, func(a *list) []InputWarning { return NormalizeEnum("state", &a.State, "running", "all") })
+	r.SetProjector("job_list", projectJobList)
 	type read struct {
 		ID            string `json:"job_id"`
 		Cursor        string `json:"cursor,omitempty"`
@@ -158,6 +160,7 @@ func AddShell(r *Registry, m *jobs.Manager, w *workspace.Manager, children Child
 		}
 		return v, nil
 	}, func(a *read) []InputWarning { return NormalizeEnum("stream", &a.Stream, "stdout", "stderr") })
+	r.SetProjector("job_read", projectJobRead)
 	type stop struct {
 		ID    string `json:"job_id,omitempty"`
 		Child string `json:"child_id,omitempty"`
@@ -180,5 +183,6 @@ func AddShell(r *Registry, m *jobs.Manager, w *workspace.Manager, children Child
 		}
 		return map[string]any{"job_id": v.ID, "kind": v.Kind, "label": v.ReferenceLabel(), "status": v.Status}, nil
 	})
+	r.SetProjector("job_stop", projectJobStop)
 	addLSP(r, m, w)
 }

@@ -119,6 +119,7 @@ func AddFiles(r *Registry, w *workspace.Manager) {
 		})
 		return value, err
 	})
+	r.SetProjector("read", projectRead)
 	Register(r, "write", prompts.ToolDescription("write"), map[string]any{"path": Property("string"), "content": Property("string")}, []string{"path", "content"}, func(a writeArgs) error {
 		if e := Required("path", a.Path); e != nil {
 			return e
@@ -135,6 +136,7 @@ func AddFiles(r *Registry, w *workspace.Manager) {
 		}
 		return mutationResult(ctx, value, res, e, false)
 	})
+	r.SetProjector("write", func(p Projection) string { return p.FieldsText("path", "bytes", "created") })
 	Register(r, "edit", prompts.ToolDescription("edit"), map[string]any{"path": Property("string"), "old_text": Property("string"), "new_text": Property("string"), "replace_all": Property("boolean")}, []string{"path", "old_text", "new_text"}, func(a editArgs) error {
 		if e := Required("path", a.Path); e != nil {
 			return e
@@ -183,6 +185,7 @@ func AddFiles(r *Registry, w *workspace.Manager) {
 		}
 		return mutationResult(ctx, value, res, e, false)
 	})
+	r.SetProjector("edit", func(p Projection) string { return p.FieldsText("path", "replacements", "unchanged") })
 	addSearch(r, w)
 	addPatch(r, w)
 }

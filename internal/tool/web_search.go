@@ -75,6 +75,7 @@ func addWebSearch(r *Registry, client *http.Client, cache *webCache, config WebS
 		page["backend"], page["query"] = "exa", a.Query
 		return page, nil
 	})
+	r.SetProjector("web_search", projectWebSearch)
 }
 
 // CheckWebSearch verifies the configured Exa backend with one real search for

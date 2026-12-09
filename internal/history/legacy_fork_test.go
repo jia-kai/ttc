@@ -202,7 +202,7 @@ func TestSchema13LegacyManualCopyMigratesAndForksWithoutHistoricalCopies(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`ALTER TABLE sessions DROP COLUMN base_entry_id;
+	if _, err := db.Exec(schema15ToolCalls + `ALTER TABLE sessions DROP COLUMN base_entry_id;
 		ALTER TABLE sessions DROP COLUMN base_session_id;
 		PRAGMA user_version=13;`); err != nil {
 		db.Close()

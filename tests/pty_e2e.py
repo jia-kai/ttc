@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from scratch import private_scratch
 from mock_naming import respond_to_naming
 from retry_policy import default_max_attempts
-from model_schema import model_data, runtime_context, scalar_field
+from model_schema import model_data, runtime_context, scalar_field, successful_builtin_outputs
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -101,21 +101,20 @@ def main():
                     assert isinstance(definition['parameters']['properties'], dict)
                     assert isinstance(definition['parameters']['required'], list)
                 response = responses[index]
+                results = successful_builtin_outputs(body)
                 if response.get('text') == 'Parallel batch verified.':
-                    results = {item['call_id']: json.loads(item['output']) for item in body['input']
-                               if item['type'] == 'function_call_output'}
-                    assert results['parallel_left']['exit_code'] == 0, results
-                    assert results['parallel_right']['exit_code'] == 0, results
-                    assert results['parallel_left']['stdout'] == 'left-overlapped'
-                    assert results['parallel_right']['stdout'] == 'right-overlapped'
-                    assert all(results[call['id']]['ok'] for call in responses[index-1]['calls'])
+                    assert all(call['id'] in results for call in responses[index-1]['calls']), results
+                    for side in ('left', 'right'):
+                        output = results['parallel_' + side]
+                        stdout = side + '-overlapped'
+                        assert scalar_field(output, 'exit_code') == 0, output
+                        assert f'\nstdout ({len(stdout)} bytes):\n{stdout}\n' in output, output
                 # Undo/redo can introduce another baseline; model switches use
                 # flattened YAML updates, never a nested set/type discriminator.
                 runtime_context(body)
                 last = next(item for item in reversed(body['input']) if item.get('role') != 'developer')
                 if last['type'] == 'function_call_output':
-                    message = 'tool: ' + last['output']
-                    assert json.loads(last['output'])['ok'] is True
+                    message = 'tool: ' + results[last['call_id']]
                 else:
                     message = last['role'] + ': ' + ''.join(part.get('text', '') for part in last['content'])
                 if 'event_type' in response:

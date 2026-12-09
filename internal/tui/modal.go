@@ -16,7 +16,7 @@ type modalState struct {
 	requestHeader int64 // Live request row whose readable inspector is open; zero for snapshots.
 	expanded      bool  // Full readable request view; raw captures have their own mode.
 	generation    uint64
-	parent        *modalState // Prior view while a local Markdown image is enlarged.
+	parent        *modalState // Prior view while a local Markdown image or delivered tool text is open.
 }
 
 type rawBoundaryState struct {

@@ -106,10 +106,18 @@ func (c *frontendController) finishPreview(confirm bool) {
 			c.view.followTail = true
 		}
 	}
+	c.restoreModalParent()
+}
+
+func (c *frontendController) restoreModalParent() {
 	parent := c.modal.parent
 	c.modal.clear()
 	if parent != nil {
 		c.modal = *parent
+		if preview := c.modal.preview; preview != nil && c.renderer != nil {
+			// Cell dimensions can change while another modal hides the preview.
+			preview.cellWidth, preview.cellHeight = c.renderer.cellWidth, c.renderer.cellHeight
+		}
 	}
 	c.view.invalidate()
 }
