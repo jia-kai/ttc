@@ -281,6 +281,7 @@ func (r *Runtime) compactContext(ctx context.Context, focus string, selection ll
 		r.current = v.ID
 		automatic = r.activeTurn != ""
 		r.mainContext = contextCursor{}
+		r.mainPrefix.Reset()
 		r.usage = usageFromEstimate(selection, estimate)
 		// CommitCompaction returns the committed tip while routing remains locked. No
 		// later coding, child or stream revision may extend this replay cut.

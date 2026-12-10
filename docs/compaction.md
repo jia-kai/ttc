@@ -3,10 +3,9 @@
 Compaction replaces an actor's input with a user-role historical context message
 containing the generated Markdown summary verbatim, followed by retained inputs
 and recent messages. Shared system instructions teach continuation semantics;
-summaries do not become developer policy. Main creates a continuation and
-freezes its predecessor; child compaction changes only child context. Jobs,
-timers, queued input and interactions stay live; explicit session changes/exit
-cancel them.
+summaries do not become developer policy. Main freezes its predecessor in a new
+continuation; child compaction replaces only child context. Live work and
+pending input survive either handoff.
 
 ## Trigger and retention
 
@@ -27,30 +26,15 @@ cancel them.
   validation, including the distinction between context reserves and output
   caps.
 
-- `/compact [focus]` requests main compaction. Admission assembles the next
-  input and asks the provider for its token estimate before checking the budget
-  above. OpenAI uses the longest matching previously measured native input
-  prefix plus a local estimate of the unmatched suffix; without a measured
-  prefix, it estimates the complete input. Measurements require the same
-  underlying model, instructions, tool schemas and encoding policy. Reported
-  output is not added separately. Native replay estimates model-visible
-  occupancy, not encrypted transport JSON. Summary preflight estimates the
-  selected structured prefix plus its final instruction and reserves `Q + M`.
-  The reserves are proactive slack: uncapped output, heuristic estimates,
-  oversized committed input or model changes can still cause recoverable summary
-  or handoff failures. Explicit provider context-length rejection stops retries
-  and leaves the existing context usable; it does not trigger automatic
-  compaction. Use explicit compaction or select a larger-context model before
-  retrying.
-- Main, children and asides share the provider's bounded, concurrency-safe
-  measurement cache, not actor-local estimators. An aside may reuse the longest
-  matching measured main-input prefix and locally estimate its unmatched suffix.
-  Its conversation/cache-affinity ID remains separate, so upstream cache hits
-  are not guaranteed. Compaction changes input rather than clearing the shared
-  cache. Loads restore compatible saved provider checkpoints; older checkpoints
-  remain readable but do not seed measurements. `/btw` bypasses local
-  input-capacity checks and automatic compaction; an oversized aside reaches
-  upstream unchanged and any provider rejection is shown in its result.
+- Admission [estimates](models.md#usage-accounting) the assembled coding input;
+  do not add reported output separately. Summary preflight estimates the
+  selected input plus trailing focus/instruction and reserves `Q + M`. This is
+  proactive slack, not a guarantee: uncapped output, heuristic estimates or a
+  model switch can still leave too little room for summary or handoff. An
+  explicit provider context-length rejection leaves context usable without retry
+  or automatic compaction. Try `/compact [focus]` or a larger-context model.
+  `/btw` bypasses capacity checks and automatic compaction; provider rejection
+  appears in its result.
 - `/force-compact [focus]` is an explicit idle main-actor command that bypasses
   only the estimated summary input-size check. It uses the same structured
   request and cache identity as `/compact`; automatic and child compaction keep
@@ -63,21 +47,14 @@ cancel them.
 - Preserve up to two latest admitted normal/queued prompts combined and up to
   two committed steers independently, chronologically, with exact
   text/attachments. Child tasks/asides count as normal/queued prompts.
-  Unadmitted input stays live. Canonical history keeps each original input as an
-  individual `llm.Message`, with exact `input_time_ms`, `input_source`, text and
-  attachments. `retained_at_ms` records the compaction timestamp in UTC Unix
-  milliseconds; no developer marker accompanies the input. Entry/source
-  identities and undo checkpoints survive repeated compaction and loads. Model
-  requests project each contiguous group into one user message containing YAML
-  inside `<retained_inputs>`, sorted by exact original timestamps ascending with
-  stable ties. Items include explicit input types, original expanded text, a
-  relative timestamp formatted as `%.2f seconds before compaction`, and native
-  attachment occurrence indices assigned after sorting. Epoch times remain
-  canonical-only. Budget estimates include this exact projection; summarization
-  preserves typed provenance. Live runtime notices do not survive ordinary
-  loads. Shared system instructions explain retained-input semantics; no
-  per-group developer framing is added. Legacy marker decoding is isolated in
-  startup migration.
+  Unadmitted input stays live. Store retained inputs individually with exact
+  source, timestamps, text, attachments and undo checkpoints across repeated
+  compaction and loads. Budget and deliver each contiguous group as a single
+  [user-role retained-input message](system_prompt.md#message-shapes), sorted by
+  original timestamp with stable ties. Model input shows seconds before
+  compaction to two decimal places; absolute UTC millisecond timestamps stay
+  canonical-only. Assign attachment indices after sorting. No per-group
+  developer framing is added.
 - Retain complete assistant/tool cycles after the latest human input, not whole
   user/model turns. Target:
 
@@ -96,54 +73,38 @@ cancel them.
   defaults: 4096–16000 estimated tokens, excluding independently retained
   inputs. The replacement must fit capacity/next-turn headroom. If it cannot
   fit, or no older model work or unretained human input can be summarized, leave
-  the existing context unchanged and report the failure. Tool delivery caps
-  projected text at 64 KiB per result and total inline payload, including
-  estimated native attachments, at strictly less than 20% of the producing
-  model's context, independent of remaining capacity. Overflow replaces the
-  inline payload with a notice, not the structured execution record. Replay
-  preserves that notice without reading the scratch file it references. See
-  [tool delivery limits and replay](tools.md#common-contracts).
+  context unchanged. [Tool delivery limits](tools.md#common-contracts) apply
+  before retention; replay keeps the delivered notice for an overflow result
+  rather than rereading its scratch file.
 
 ## Summary and history retrieval
 
-- Freeze a committed cut; send its original structured actor prefix once with an
-  appended developer instruction from [compaction.md](../prompt/compaction.md).
-  Keep message roles, raw calls, model-facing tool results, compatible native
-  replay and attachment references; use normal delivery and retained-input
-  projection, not a text transcript. Preserve the actor's model, system
-  instructions, tool schemas and coding conversation/cache identity. Disable
-  tools without removing their schemas. Append optional focus from
-  [compaction-messages.yaml](../prompt/compaction-messages.yaml) and the final
-  summary instruction after the unchanged prefix, keeping it eligible for LLM
-  input-cache reuse; actual hits depend on the provider. Attachments use normal
-  resolution, including explicit unavailable-original notices. The temporary
-  instruction and summary-request records never enter live coding input.
-  Canonical main-summary input/reply records remain inspectable in the frozen
-  predecessor. Provider-boundary inspection rows and their artifact references
-  survive in the writable continuation alongside small lifecycle metadata.
-- The prompt requests optional handoff sections; their structure is guidance,
-  not a validated schema.
+- Freeze a committed cut; send the original structured actor messages selected
+  for summarization. Keep message roles, raw calls, model-facing tool results,
+  compatible native replay and attachment references; use normal delivery and
+  retained-input projection, not a text transcript. Preserve the actor's model,
+  system instructions, tool schemas and coding conversation/cache identity.
+  Disable tools without removing their schemas. Append
+  [optional focus](../prompt/compaction-messages.yaml) and then the
+  [summary instruction](../prompt/compaction.md). The cut may omit part of the
+  last coding input, so summarize a separate snapshot under the same cache
+  affinity, not by truncating or extending the live prefix. The snapshot can
+  project afresh with normal attachment resolution, including unavailable
+  notices. Preserve canonical summary request/reply inspection in the frozen
+  predecessor and provider-boundary inspection in the continuation; temporary
+  instructions and summary request records never enter live coding input.
 - No chunking or regeneration. Reject empty/tool-calling summaries and summaries
-  over 1 MiB. Estimated oversized input is refused unless explicitly forced.
-  Output reserves follow [model metadata](models.md#budget-metadata);
-  instructions live in [prompt/compaction.md](../prompt/compaction.md).
+  over 1 MiB; requested handoff sections are guidance, not a validated schema.
 - Main and coding-child compaction use a cooperative 10-minute deadline for the
   whole operation, including naming, summary inference/retries and handoff.
   Earlier owning-operation deadlines and cancellation still apply. Synchronous
   storage I/O or lock waits can delay return after the deadline expires.
-- Compaction writes no eager transcript files. Durable SQLite history remains
-  the source for inspection and on-demand
-  [`conversation_export`](tools.md#conversation_export). Its actor-selected
-  scope follows compaction and frozen-fork ancestry, deduplicates source entries
-  and excludes sibling branches and unrelated actors. Main exports only main
-  history; children export their own selected history across assignments; asides
-  include their recorded frozen main prefix and their own history.
-  `before_compaction` selects the latest successful actor cut, including its
-  retained suffix, not later arrivals. Without a successful cut it fails. The
-  tool contract specifies historical child/aside migration limits.
-- Export files live in per-UID scratch, not durable archive storage. They can
-  disappear with scratch cleanup and do not pin attachment cache contents. Stale
-  archive links in old summaries do not prevent history-based exports.
+- Compaction writes no eager transcript files. Inspect durable SQLite history or
+  use [`conversation_export`](tools.md#conversation_export) to recover the
+  actor's history on demand. `before_compaction` selects the latest successful
+  actor cut, including its retained suffix, excluding later arrivals. Export
+  files are disposable scratch, not archives; stale links in old summaries
+  cannot prevent history-based retrieval.
 - Drop opaque replay from replacement input; resupply full project instructions
   and current runtime context next request. Summaries are not live-job status.
 
@@ -171,18 +132,17 @@ cancel them.
   identity; update the runtime session pointer before releasing the gate.
   Summary-first input is a projection, not global event order. Retained
   checkpoints stay undoable; pre-cut edits establish the continuation floor.
-  Restoring just before a retained input uses its original checkpoint. Startup
-  migration preserves legacy cursor identities and evidence by converting marker
-  rows to nonvisible status entries; current replay does not decode markers.
+  Restoring just before a retained input uses its original checkpoint.
 - Child handoff preserves ID/read-only policy, leaving main session/file
   tip/undo untouched. Validate pending guidance and the next runtime-notice
   batch under the publication gate without consuming either. Commit one
   `child_compacted` on success with child/turn, estimated usage, not archive
   links or the summary body. Failure ends the child turn without a success
-  event. `/btw` does not compact its private context; its events and answers
-  stay outside main input.
-- Refresh main estimated occupancy immediately; label previous reported usage
-  separately. Summary inference counts once in run totals even if handoff fails.
+  event.
+- Only a successful handoff resets the compacting actor's
+  [live input prefix](models.md#live-input-prefix). Other actors keep theirs.
+- Refresh estimated occupancy at handoff. Count successful summary inference
+  even if the subsequent handoff fails; do not replace last coding usage.
 
 ## Failure policy
 
@@ -210,11 +170,9 @@ cancel them.
 
 ## Reload recovery
 
-- Reload reads durable history and needs no compaction archive files. Historical
-  assistant summaries retain their assistant role and content. Schema 13
-  normalizes typed `compaction_context` role indexes to user; canonical text,
-  saved provider requests and archive bytes stay unchanged. Model-facing
-  projection applies the current marker schema without rewriting saved text.
+- Reload uses durable history, not archive files. Historical assistant summaries
+  retain their role and content; current projection does not rewrite saved text
+  or provider requests.
 - `/load ID` and `--session ID` share a frozen writable-history prefix through
   its last complete tool exchange. If selected history ends at main compaction
   or a handoff before the next coding request, recover committed, undelivered

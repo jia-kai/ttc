@@ -13,8 +13,20 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
 	"ttc/internal/llm"
 )
+
+func wire(ctx context.Context, req llm.Request, resolve func(context.Context, llm.BinaryFile) (llm.BinaryPayload, error)) ([]byte, error) {
+	if err := validateConversationID(req.ConversationID); err != nil {
+		return nil, err
+	}
+	prepared, err := prepareWire(ctx, req, resolve, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	return prepared.body.CloneBytes(), nil
+}
 
 func TestExplicitAndSyntheticNoneReasoning(t *testing.T) {
 	for _, explicit := range []bool{false, true} {

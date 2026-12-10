@@ -160,7 +160,7 @@ func TestImageReadChangedOrMissingSourceRecoversThroughCacheAndNotices(t *testin
 			r, _ := runtimeFixture(t, nil)
 			path, checksum := readImageFixture(t, r)
 			requests := 0
-			unavailable := false
+			var cachedPrefix []json.RawMessage
 			adapter := openai.NewAdapter(openai.Config{BaseURL: "http://mock.invalid", ResolveBinary: binaryinput.Resolve,
 				TokenSource: func(context.Context) (openai.AccessTokens, error) {
 					return openai.AccessTokens{Access: "mock-token", AccountID: "mock-account"}, nil
@@ -174,14 +174,24 @@ func TestImageReadChangedOrMissingSourceRecoversThroughCacheAndNotices(t *testin
 				} else {
 					body, err := io.ReadAll(req.Body)
 					if err != nil {
-						t.Fatal(err)
-					}
-					if unavailable {
+						t.Errorf("read request body: %v", err)
+					} else if step >= 4 {
 						if !bytes.Contains(body, []byte("binary file unavailable")) || !bytes.Contains(body, []byte(path)) || !bytes.Contains(body, []byte(checksum)) || bytes.Contains(body, []byte("input_image")) {
-							t.Fatal("request lost explicit unavailable-image notice", string(body))
+							t.Error("rebuilt input lost explicit unavailable-image notice")
 						}
 					} else if !bytes.Contains(body, []byte("input_image")) || bytes.Contains(body, []byte("binary file unavailable")) {
-						t.Fatal("request lost cached image", string(body))
+						t.Error("request lost cached image")
+					} else if step == 2 || step == 3 {
+						var wire struct {
+							Input []json.RawMessage `json:"input"`
+						}
+						if err := json.Unmarshal(body, &wire); err != nil {
+							t.Errorf("decode request: %v", err)
+						} else if step == 2 {
+							cachedPrefix = wire.Input
+						} else if len(cachedPrefix) == 0 || len(wire.Input) <= len(cachedPrefix) || !reflect.DeepEqual(wire.Input[:len(cachedPrefix)], cachedPrefix) {
+							t.Error("asset eviction changed the admitted native prefix")
+						}
 					}
 					streamMockResponse(w, "image", step, nil, "Image received.")
 				}
@@ -217,9 +227,14 @@ func TestImageReadChangedOrMissingSourceRecoversThroughCacheAndNotices(t *testin
 			if err := cache.Prune(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			unavailable = true
 			if _, err := r.Run(&llm.Message{Type: llm.TypeUserInput, Content: "Continue after eviction."}); err != nil || requests != 4 {
-				t.Fatal("unavailable image blocked continuation", err, requests)
+				t.Fatal("eviction blocked live continuation", err, requests)
+			}
+			if _, err := r.Command("/load " + r.Current()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Run(&llm.Message{Type: llm.TypeUserInput, Content: "Rebuild after eviction."}); err != nil || requests != 5 {
+				t.Fatal("unavailable image blocked rebuilt input", err, requests)
 			}
 			messages, err := r.Store.Messages(r.Current())
 			if err != nil {

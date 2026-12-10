@@ -22,7 +22,8 @@ var errNeedsCompaction = errors.New("request requires compaction")
 // the payload-free checkpoint bound to the durable request.
 type requestAdmission struct {
 	history.Admission
-	input llm.Request
+	input  llm.Request
+	prefix llm.LivePrefix
 }
 
 // deliverNoticeEntries updates timer delivery state only after durable request
@@ -111,7 +112,10 @@ func (r *Runtime) admitMain(ctx context.Context, turn string, selection llm.Sele
 		if cm != nil {
 			messages = append(messages, *cm)
 		}
-		input, result, e := r.prepareInput(ctx, r.mainModelInput(selection, messages))
+		r.mu.Lock()
+		prefix := r.mainPrefix
+		r.mu.Unlock()
+		input, result, nextPrefix, e := r.prepareContinuation(ctx, r.mainModelInput(selection, messages), prefix)
 		if e != nil {
 			return fmt.Errorf(prompts.SessionEstimateMainInput, e)
 		}
@@ -135,6 +139,9 @@ func (r *Runtime) admitMain(ctx context.Context, turn string, selection llm.Sele
 			return e
 		}
 		admitted.input = input
+		r.mu.Lock()
+		r.mainPrefix = nextPrefix
+		r.mu.Unlock()
 		r.notifications.consume(count)
 		r.steers = nil
 		r.mainContext = next

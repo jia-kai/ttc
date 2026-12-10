@@ -19,25 +19,29 @@ func (r *Runtime) mainModelInput(selection llm.Selection, messages []llm.Message
 // inputs must be grouped here too: persisted accounting targets are not yet
 // admission projections.
 func (r *Runtime) estimateInput(ctx context.Context, request llm.Request) (llm.InputEstimate, error) {
-	_, estimate, err := r.prepareInput(ctx, request)
-	return estimate, err
-}
-
-// prepareInput returns the exact projected request admitted for streaming,
-// including its immutable provider preparation. Admission may refresh canonical
-// audit metadata after commit without changing the prepared native input.
-func (r *Runtime) prepareInput(ctx context.Context, request llm.Request) (llm.Request, llm.InputEstimate, error) {
 	messages, err := projectInputMessages(request.Selection, request.Messages)
 	if err != nil {
-		return llm.Request{}, llm.InputEstimate{Input: -1, Estimated: true}, err
+		return llm.InputEstimate{Input: -1, Estimated: true}, err
 	}
 	request.Messages = messages
-	estimate, err := r.Provider.EstimateInput(ctx, request)
+	return r.Provider.EstimateInput(ctx, request)
+}
+
+// prepareContinuation returns the candidate wire input and prefix. Publishing
+// canonical audit metadata does not change the admitted native input.
+func (r *Runtime) prepareContinuation(ctx context.Context, request llm.Request, prefix llm.LivePrefix) (llm.Request, llm.InputEstimate, llm.LivePrefix, error) {
+	messages, err := projectInputMessages(request.Selection, request.Messages)
 	if err != nil {
-		return llm.Request{}, estimate, err
+		return llm.Request{}, llm.InputEstimate{Input: -1, Estimated: true}, llm.LivePrefix{}, err
 	}
-	request.Prepared = estimate.Prepared
-	return request, estimate, nil
+	request.Messages = messages
+	return prefix.Prepare(ctx, request, r.Provider.EstimateInput)
+}
+
+func (r *Runtime) resetMainPrefix() {
+	r.mu.Lock()
+	r.mainPrefix.Reset()
+	r.mu.Unlock()
 }
 
 func projectInputMessages(selection llm.Selection, messages []llm.Message) ([]llm.Message, error) {

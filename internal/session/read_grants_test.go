@@ -160,7 +160,7 @@ func TestInitialAssignmentReadGrantsRequireSuccessfulAdmission(t *testing.T) {
 	if err := json.Unmarshal([]byte(noticeJSON), &notice); err != nil {
 		t.Fatal(err)
 	}
-	admitted, _, err := r.admitChild(context.Background(), task, []llm.Message{question, notice}, contextCursor{})
+	admitted, _, err := r.admitChild(context.Background(), task, []llm.Message{question, notice}, contextCursor{}, llm.LivePrefix{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -25,12 +25,16 @@ type InputEstimate struct {
 
 // PreparedInput is a provider-owned immutable native request preparation. Its
 // concrete contents are opaque outside its provider. It may own input payloads
-// for one request's lifetime; it is never persisted or retained by token caches.
+// for a live conversation; it is never persisted or retained by token caches.
 // Supply it only with the same input and generation options used to estimate it.
 // Providers reject foreign handles and input changes rather than sending stale
 // data. Request transport callbacks and retry bookkeeping may change independently.
+// When supplied as Request.Prefix instead, it seals the previous input items,
+// including attachment transport data, so they cannot be encoded again.
 type PreparedInput interface {
 	Provider() string
+	// NativeSequence returns the immutable sequence that Stream will send.
+	NativeSequence() NativeSequence
 }
 
 // TokenCheckpoint is versioned provider-owned accounting metadata, not input

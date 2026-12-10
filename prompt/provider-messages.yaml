@@ -1,6 +1,6 @@
 # Authored OpenAI inference diagnostics, including credential refresh failures.
 # Preserve exact printf slots, whitespace, wrapping, and safe diagnostic fragments.
-OpenAIBindPreparedInput: "bind prepared input: %w"
+OpenAIConflictingInputHandles: OpenAI request has both prefix and prepared input
 OpenAIForeignPreparedInput: OpenAI request has a foreign prepared input
 OpenAIChangedPreparedInput: OpenAI request input changed after preparation
 OpenAIRestoreEstimateUsage:

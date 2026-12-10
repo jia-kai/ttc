@@ -18,7 +18,8 @@ import (
 
 // codingChild retains one isolated context. coordinator.childMu protects its fields;
 // assignment's admission queue has its own orderMu discipline. Only the running
-// worker owns messages/cursor until publishing an idle state.
+// worker advances the transcript, cursor and live prefix until handing them back
+// for a possible persistent follow-up.
 type codingChild struct {
 	id, label, state, turn, job string
 	selection                   llm.Selection
@@ -26,6 +27,7 @@ type codingChild struct {
 	tools                       *tool.Registry
 	messages                    []llm.Message
 	cursor                      contextCursor
+	prefix                      llm.LivePrefix
 	closing                     bool
 	assignment                  *childAssignment
 	lastAnswer                  string // Last nonempty assistant text across persistent assignments, bounded like parent delivery.
@@ -303,7 +305,7 @@ func (r *Runtime) childNoticeBatchLocked(assignment *childAssignment) ([]llm.Mes
 	return notices, count, nil
 }
 
-func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm.Message, cursor contextCursor) (admitted requestAdmission, next contextCursor, err error) {
+func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm.Message, cursor contextCursor, prefix llm.LivePrefix) (admitted requestAdmission, next contextCursor, err error) {
 	next = cursor
 	if task.actor == "" || task.input.ConversationID != task.actor {
 		return admitted, next, errors.New(prompts.SessionChildInputIdentity)
@@ -328,7 +330,7 @@ func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm
 		}
 		request := task.input
 		request.Messages = input
-		prepared, estimate, e := r.prepareInput(ctx, request)
+		prepared, estimate, nextPrefix, e := r.prepareContinuation(ctx, request, prefix)
 		if e != nil {
 			return fmt.Errorf(prompts.SessionEstimateChildInput, e)
 		}
@@ -365,6 +367,7 @@ func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm
 					return err
 				}
 			}
+			admitted.prefix = nextPrefix
 		}
 		return e
 	})

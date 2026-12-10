@@ -16,13 +16,14 @@ import (
 	"ttc/internal/prompts"
 )
 
-// summaryBudgetActor retains the isolated actor's history and delivery cursor.
+// summaryBudgetActor retains the isolated actor's history, delivery cursor and live prefix.
 type summaryBudgetActor struct {
 	r        *Runtime
 	turn     string
 	task     *childTask
 	messages []llm.Message
 	cursor   contextCursor
+	prefix   llm.LivePrefix
 }
 
 func TestCodingInputFitsReservesInstructionAndSummaryAtStrictBoundary(t *testing.T) {
@@ -95,7 +96,7 @@ func TestCompactionHandoffUsesProviderEstimateAndNextTurnHeadroom(t *testing.T) 
 			b.ContextLimit = 123 + b.OutputAllowance + b.EstimationMargin + b.SummaryOutputAllowance + compactionInstructionTokens() + b.NextTurnInputReserve + extra
 			retained := []llm.Message{llm.NewCompactionContext("Summary handoff.")}
 			notices := []llm.Message{{Type: llm.TypeRuntimeNotification, Content: `{"type":"job_exit","job_id":"pending"}`}}
-			runtime := &llm.Message{Type: llm.TypeRuntimeContext, Content: "live context"}
+			runtime := &llm.Message{Type: llm.TypeRuntimeContext, Content: `{"type":"runtime_context","actor":"actor"}`}
 			want := append(append(append([]llm.Message(nil), retained...), notices...), *runtime)
 			r.Provider = &childProvider{estimate: func(_ context.Context, req llm.Request) (llm.InputEstimate, error) {
 				if req.ConversationID != "actor" || req.System != "system" || !reflect.DeepEqual(req.Messages, want) {
@@ -204,7 +205,7 @@ func TestSummarizePreflightUsesProviderCompleteRequest(t *testing.T) {
 				b := &snapshot.Selection.Model.Budget
 				b.ContextLimit = 256 + b.SummaryOutputAllowance + b.EstimationMargin + extra
 				var estimated llm.Request
-				prepared := &fixturePreparedInput{}
+				prepared := newFixturePreparedInput(t)
 				calls := 0
 				a.r.Provider = &childProvider{
 					estimate: func(_ context.Context, req llm.Request) (llm.InputEstimate, error) {
@@ -398,9 +399,9 @@ func (a *summaryBudgetActor) admit() (requestAdmission, error) {
 		admitted, _, err := a.r.admitMain(context.Background(), a.turn, *a.selection())
 		return admitted, err
 	}
-	admitted, next, err := a.r.admitChild(context.Background(), *a.task, a.messages, a.cursor)
+	admitted, next, err := a.r.admitChild(context.Background(), *a.task, a.messages, a.cursor, a.prefix)
 	if err == nil {
-		a.messages, a.cursor = admitted.Messages, next
+		a.messages, a.cursor, a.prefix = admitted.Messages, next, admitted.prefix
 	}
 	return admitted, err
 }

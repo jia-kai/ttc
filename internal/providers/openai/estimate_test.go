@@ -366,6 +366,8 @@ type foreignPreparedInput struct{}
 
 func (foreignPreparedInput) Provider() string { return "openai" }
 
+func (foreignPreparedInput) NativeSequence() llm.NativeSequence { return llm.NativeSequence{} }
+
 func TestPreparedInputRejectsForeignAndModifiedRequests(t *testing.T) {
 	a := &Adapter{}
 	req := tokenRequest("one")

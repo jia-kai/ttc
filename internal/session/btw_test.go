@@ -96,7 +96,8 @@ func TestBTWParallelFrozenPrefixReadOnlyAndCounters(t *testing.T) {
 	defer close(release)
 	var parentCalls, asideCalls atomic.Int32
 	var parent llm.Request
-	r.Provider = &childProvider{stream: func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
+	var asidePrior llm.PreparedInput
+	r.Provider = &childProvider{estimate: estimateAssignmentTestPrefix, stream: func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
 		cached, written, reasoning := 600, 100, 2
 		finish := func() error {
 			return emit(llm.StreamEvent{Kind: "completed", Usage: &llm.Usage{InputTokens: 1000, OutputTokens: 10, CachedInputTokens: &cached, CacheWriteTokens: &written, ReasoningOutputTokens: &reasoning}})
@@ -121,6 +122,8 @@ func TestBTWParallelFrozenPrefixReadOnlyAndCounters(t *testing.T) {
 			}
 			return finish()
 		}
+		checkAssignmentTestPrefix(t, req, asidePrior)
+		asidePrior = req.Prepared
 		if req.System != parent.System || req.System != systemTemplate || !reflect.DeepEqual(req.Selection, parent.Selection) || req.OutputTokens != parent.OutputTokens {
 			return errors.New("aside changed main system instructions, selection, or output allowance")
 		}

@@ -2,20 +2,16 @@
 
 ## Catalog and startup
 
-- OpenAI is the sole production module and the default `--provider openai`.
-  `internal/providers/openai/module.go` wires its transport, credential owner
-  and scoped catalog binding, and registers `--openai-base-url` and
-  `--import-codex-auth`. The CLI selects the configured factory and owns
-  `catalog.Manager` policy, deadlines and lifecycle. Module configuration uses
-  flags, not a provider JSON file; [composition](design.md#adding-a-provider)
-  defines extension points.
-- Fetch authenticated `/models` with `client_version` set by `CatalogVersion` in
-  `internal/providers/openai/catalog.go`, independent of TTC and installed Codex
-  versions. Discovery and selection make no inference requests.
+- Configure OpenAI with flags (`--openai-base-url`, `--import-codex-auth`), not
+  provider JSON. [Provider composition](design.md#adding-a-provider) defines the
+  extension points.
+- Authenticated `/models` uses a protocol `client_version` independent of TTC
+  and installed Codex versions. Discovery and selection make no inference
+  requests.
 - Deadline: 30 seconds or the caller's shorter limit. Retry transport failures,
   429 and 5xx up to three total attempts with exponential jitter; Retry-After
-  overrides delay, capped at 30 seconds. Close bodies before retry. Credential,
-  certificate, other status and invalid-catalog errors fail immediately.
+  overrides delay, capped at 30 seconds. Credential, certificate, other status
+  and invalid-catalog errors fail immediately.
 - Show only `visibility="list"`, ordered by provider priority; each exact model
   ID is a family. Catalog metadata defines reasoning
   efforts/descriptions/defaults, not name heuristics. Reject unsupported choices
@@ -28,41 +24,29 @@
   failure keeps the active model but leaves the accepted startup preference. Cap
   the file at 64 KiB, reject invalid input and serialize read-modify-write saves
   across instances with a short file lock.
-- The transport implements `catalog.Source`, returning remote `ModelInfo`
-  without TTC reserves. Provider-neutral `catalog.Manager` validates it and
-  applies application `Policy` to produce independently owned `ModelSpec`
-  snapshots.
-- The manager caches raw `ModelInfo`, not resolved budgets, in private `0600`
+- Cache raw remote `ModelInfo`, not resolved budgets, in private `0600`
   `openai-models.json` beside TTC's credentials (4 MiB maximum). Schema v2 is
   scoped to provider, account, endpoint and catalog/client version; account and
   endpoint are stored only as SHA-256 hashes. Other schemas are cache misses,
   not migration inputs. Empty cache paths disable disk caching.
-- `Open` validates identity locally, then uses a valid cache without synchronous
-  catalog HTTP and starts one bounded refresh. The identity guard can wait for
-  another process's credential writer/token refresh until the startup deadline;
-  it is not bypassed for latency. Missing, mismatched or corrupt caches require
+- Startup validates identity, uses a valid cache without synchronous catalog
+  HTTP, and starts one bounded refresh. Identity validation can wait for another
+  process's credential writer/token refresh until the startup deadline; it is
+  not bypassed for latency. Missing, mismatched or corrupt caches require
   synchronous discovery and persistence. Corruption warns after replacement.
   Unsafe/unreadable files and cold persistence failures are errors; warm refresh
-  failures warn and retain cached choices. `Initial` remains the startup
-  snapshot; `Updates` delivers the refresh outcome and stays open until `Close`.
-  `Close` cancels/joins work and closes the channel. `--offline-script` bypasses
-  provider construction, catalog discovery and caching. This deterministic test
-  mode is not a registered production provider and rejects `--login`, explicit
-  `--provider` and all provider-specific flags.
+  failures warn and retain cached choices. `--offline-script` bypasses provider
+  construction and discovery; it rejects login and provider flags.
 - Background refresh updates picker choices and the disk cache, not the active
   selection or existing requests. An open picker retains its snapshot;
   submission resolves against the latest catalog and fails for removed choices.
   Explicit reselection adopts refreshed metadata even with the same ID and
-  variant. `Refresh` cancels/joins the prior worker, discards buffered delivery,
-  rebinds current identity and synchronously returns fresh choices, without
-  publishing through `Updates`. Account guards cover preparation, cache
-  replacement and publication. Plain-mode `/login` clears picker choices and
-  calls `Invalidate` before authorization, canceling/joining discovery and
-  discarding old delivery. Success then calls `Refresh`; authorization or
-  discovery failure/cancellation leaves the picker unavailable. The active main
-  selection remains frozen. Both `/login` and `--login` clear the selected
-  provider's saved easy choice before authorization, even if authorization or
-  discovery fails; a failure to clear it aborts authorization.
+  variant. Plain-mode `/login` clears picker choices and discards old discovery
+  work before authorization; success discovers choices under the new identity.
+  Failure or cancellation leaves the picker unavailable but the active main
+  selection unchanged. Both `/login` and `--login` clear the selected provider's
+  saved easy choice before authorization, even if authorization or discovery
+  fails; a failure to clear it aborts authorization.
 - Resolve the startup choice against available metadata. With no saved choice or
   an unavailable model, use the first selectable model/default variant;
   unavailable variants use that model's default. Notify on either unavailable
@@ -88,11 +72,72 @@
   keeps the old active model. Save turn-start and per-request selections,
   linking each request to its assistant message. Main and easy model switches do
   not affect existing children; follow-ups retain the child's frozen selection.
-- Native replay provenance includes provider/base model/codec version. Standard
-  and Fast of one base are compatible; other bases strip foreign native items
-  from the request copy, preserving stored originals.
+- Native replay replaces canonical assistant messages on the wire, not in
+  history. Provenance binds provider, underlying model and codec. Standard and
+  Fast of one base are compatible; foreign replay is stripped from request
+  copies, while unsupported compatible representations fail validation. Validate
+  text, calls, phase, item IDs and encrypted reasoning. Stored JSON arguments
+  compare after marshaling (preserving large numbers); finalized argument events
+  must match completed output items exactly, unlike fragments. Estimate
+  model-visible occupancy, not encrypted transport JSON size.
 - Writable loads keep runtime/CLI choice and record a target-session switch if
   needed. Read-only loads display stored selection without enabling requests.
+
+## Live input prefix
+
+- Shared, provider-neutral `LivePrefix` validates that canonical projected input
+  and its configuration extend the last admitted request unchanged. For native
+  input it also checks exact sequence lineage; a rewritten but equivalent
+  encoding is not a valid extension. Admission uses the same native preparation
+  for estimation and streaming. The prefix advances only on admission commit;
+  mismatch fails rather than silently rebuilding it.
+- An applied model switch (including a variant), successful compaction handoff,
+  session open/load, `/new`, `/clear` or history restore starts a fresh prefix
+  for the affected conversation. Persistent children keep independent prefixes
+  across assignments. An aside starts from a canonical snapshot; naming and
+  compaction summaries do not advance the coding prefix.
+- OpenAI encodes only the suffix but sends the full input, including the exact
+  retained native items. Previously encoded attachments and unavailable-original
+  notices stay unchanged even if source files or cache entries disappear. New
+  attachments resolve normally. Retained input, including attachment bytes,
+  costs memory proportional to its encoded size, is not persisted for reuse, and
+  does not pin filesystem cache entries.
+
+## Request retries
+
+- An inference attempt has a 90-second inactivity watchdog from before send, not
+  a total generation deadline. Only validated model progress (including
+  reasoning, tool progress and recognized lifecycle events) refreshes it. Raw
+  bytes, partial frames, pings and unknown events do not; parse failures end the
+  attempt. Catalog and authorization instead track raw HTTP progress such as
+  headers and nonempty reads. Caller deadlines still win, and Linux suspend time
+  does not count toward the watchdog.
+- Retry upstream HTTP, transport, stream and protocol failures within the
+  request budget. Explicit structured context-length rejection does not retry or
+  auto-compact; local validation, TLS certificate errors, callback/storage
+  failure and cancellation stop. Default budget: nine attempts across retries
+  and partial-response continuations, resetting after success. Unpublished
+  parser state does not block retry. Naming and summary replies are buffered and
+  retried atomically.
+- Retry waits are cancelable and inspectable. Exponential jittered backoff caps
+  at 150 seconds; numeric/date `Retry-After` overrides it within that cap (zero
+  or past values retry immediately). Failures retain request IDs and bounded,
+  control-safe error details rather than arbitrary bodies.
+- A provider-issued partial error can start a new coding request with the saved
+  canonical partial output, no partial native replay, and a
+  [recovery warning](../prompt/recovery.md); it never resumes the failed stream
+  or repeats side effects. A restart does not retry unfinished requests. Calls
+  become executable in output-index order only after `response.completed`, with
+  finalized arguments, name and call ID validated against completed items.
+  Failed/truncated streams execute no calls; SSE events/arguments are capped at
+  8 MiB and retained output at 32 MiB.
+- Abort cancels the local HTTP attempt and closes its body. Subscription
+  inference has no supported remote cancel path; local abort does not guarantee
+  upstream inference or billing stops. `/force-reconnect` closes provider-owned
+  inference, catalog and authorization connections; active exchanges see
+  retryable transport errors. It does not reset credentials, retry budgets or
+  partial-response rules, or restart failed turns. Unsupported transports reject
+  reset explicitly.
 
 ## Standard and Fast
 
@@ -187,13 +232,12 @@ admission and handoff inequalities, retention defaults and failure behavior.
   Mixed-model totals determine neither cost nor a subscription bill. See
   [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
 - Send stable `prompt_cache_key` and matching `session-id`: main uses its local
-  session ID through turns/tools/reloads, continuations get new IDs, children
-  keep actor IDs through parent compaction. Compaction reuses the compacting
-  actor's coding identity, system instructions, schemas and structured history
-  prefix; tools are disabled and the summary instruction is appended at the end.
-  Naming uses a purpose-suffixed identity. Identities expose no
-  paths/credentials; OpenAI rejects empty, whitespace/control/non-ASCII IDs
-  before auth/network.
+  session ID across turns and tool cycles. Writable loads and compaction
+  continuations get new IDs; children keep actor IDs through parent compaction.
+  The [compaction summary](compaction.md#summary-and-history-retrieval) uses the
+  compacting actor's coding identity for its selected history cut. Naming uses a
+  purpose-suffixed identity. Identities expose no paths/credentials; OpenAI
+  rejects empty, whitespace/control/non-ASCII IDs before auth/network.
 - `store:false` disables server response storage, not caching. Replay locally,
   without `previous_response_id`; stable prefixes/affinity cannot guarantee
   hits. Codex 0.159.2 shares storage, affinity and

@@ -13,9 +13,19 @@ import (
 	"ttc/internal/providers/openai"
 )
 
-type fixturePreparedInput struct{}
+type fixturePreparedInput struct{ sequence llm.NativeSequence }
 
-func (*fixturePreparedInput) Provider() string { return "script" }
+func (*fixturePreparedInput) Provider() string                     { return "script" }
+func (p *fixturePreparedInput) NativeSequence() llm.NativeSequence { return p.sequence }
+
+func newFixturePreparedInput(t *testing.T) *fixturePreparedInput {
+	t.Helper()
+	sequence, err := llm.AppendNativeSequence(context.Background(), struct{}{}, "input", llm.NativeSequence{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &fixturePreparedInput{sequence: sequence}
+}
 
 // estimateUsage is a fixture helper for constructing conservative budgets. Runtime
 // admission and handoff checks always delegate the complete request to Inference.
@@ -184,7 +194,7 @@ func TestAsideAdmissionReusesMainMeasuredPrefix(t *testing.T) {
 		t.Fatal("fixture must refuse the uncalibrated estimate", local)
 	}
 	asideRequest.Selection = selection
-	if _, _, err := r.admitChild(ctx, childTask{actor: actor, turn: turn, input: asideRequest, tools: tools, aside: true}, messages, contextCursor{}); err != nil {
+	if _, _, err := r.admitChild(ctx, childTask{actor: actor, turn: turn, input: asideRequest, tools: tools, aside: true}, messages, contextCursor{}, llm.LivePrefix{}); err != nil {
 		t.Fatal("aside refused admission", err)
 	}
 }
@@ -193,7 +203,7 @@ func TestActorStreamUsesExactPreparedAdmission(t *testing.T) {
 	for _, role := range []string{"main", "child", "aside"} {
 		t.Run(role, func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
-			prepared := &fixturePreparedInput{}
+			prepared := newFixturePreparedInput(t)
 			var estimated llm.Request
 			estimates, streams := 0, 0
 			r.Provider = &childProvider{

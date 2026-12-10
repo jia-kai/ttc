@@ -1,56 +1,27 @@
 # TTC - True Terminal Coding
 
-TTC is an opinionated coding agent for terminal-native, research-heavy coding
-workflows on headless servers. If you agree with the following, then TTC may be
-helpful to you:
-
-- Agents should be collaborative tools, not owners of the whole project.
-- A minimalistic, fully terminal-based workflow is productive. Agents should
-  live in tmux as normal processes instead of having their own background
-  session management or a lifespan longer than their TUIs. No need for
-  complications like a server-client agent architecture.
-- Agents should not try to decide the safety of individual tool calls. Users
-  choose their isolation boundary: run directly, use the opt-in `ttc rail`
-  [filesystem wrapper](#filesystem-guardrails-with-rail), or provide an external
-  container. Agents should be fully autonomous within the predefined boundary.
-- Agents should provide a small set of useful LLM-facing tools to make effective
-  use of LLM capabilities.
-- Agents should work out of the box, with minimum configurations needed.
-- Agents only need to run on Linux hosts.
-
-Besides conventional tools like file editing, web access, and shell execution,
-TTC also supports the following:
+TTC is a coding agent for collaborative research workflows on headless Linux. It
+runs as a normal terminal process over SSH or in tmux, not a server with a
+detached agent lifecycle. TTC does not ask for per-tool approval: choose your
+isolation boundary before launch by running directly, using the opt-in
+[`ttc rail` filesystem wrapper](#filesystem-guardrails-with-rail), or using a
+container.
 
 - Background jobs, subagents, wakeup timers, and
-  [durable runs in the `ttc-runs` tmux session](docs/tools.md#tmux_run).
-- Built-in planning, tmux, LSP and TTC-configuration skills.
-- [File reads](docs/tools.md#read) can return multiple line ranges from one
-  file.
-- Image display and confirmed point coordinates delivered to the LLM as a later
-  runtime message. Native binary input through `read()`: original PNG/JPEG/
-  non-animated GIF images and provider-announced documents such as PDF, Word,
-  PowerPoint and spreadsheets. Thumbnails, full-resolution image previews and
-  terminal placements share antialiased downsampling; preview enlargement uses
-  bilinear interpolation.
-- Inline and block math using MathJax.
-- Click a message or tool row to inspect saved details. In the tool inspector,
-  press `M` to see the exact text originally delivered to the model.
+  [durable tmux runs](docs/tools.md#tmux_run) for work that must outlive TTC.
+- Terminal-native image previews, confirmed pixel coordinates sent to the agent,
+  and rendered math. [`read`](docs/tools.md#read) supports multiple line ranges,
+  original PNG/JPEG/single-frame GIF inputs and provider-supported documents.
+- Inspect saved request and tool details; in the tool inspector, press `M` for
+  the exact text delivered to the model.
+- Reads `AGENTS.md` and `.agents/skills`; bundles planning, tmux, LSP and
+  configuration [skills](docs/tools.md#skill). No MCP, plugins or plan mode.
 
-TTC reads `AGENTS.md` and `.agents/skills`. TTC deliberately omits things like
-MCP, plugins, and modes such as plan mode.
-
-Skills may restrict their audience with opening YAML frontmatter, for example
-`roles: [main]`; supported roles are `main`, `child` and `aside`. Omitting
-`roles` makes a skill available to all roles. The bundled `file-based-plan`
-skill is main-only. Role restrictions control catalog visibility and skill
-loading without filesystem access checks. See the
-[skill contract](docs/tools.md#skill).
-
-The [requirements](docs/requirement.md),
-[implementation design](docs/design.md), [tool contracts](docs/tools.md),
-[compaction design](docs/compaction.md), and
-[system prompt](docs/system_prompt.md) describe the intended behavior and
-architecture. TTC's design draws from [Codex](https://github.com/openai/codex),
+See the [requirements](docs/requirement.md) for intent and the
+[implementation design](docs/design.md), [model contracts](docs/models.md),
+[tool contracts](docs/tools.md), [compaction design](docs/compaction.md) and
+[system prompt](docs/system_prompt.md) for behavior. TTC draws from
+[Codex](https://github.com/openai/codex),
 [pi](https://github.com/earendil-works/pi), and
 [OpenCode](https://github.com/anomalyco/opencode).
 
@@ -101,15 +72,6 @@ make build
 ./ttc                         # start with the last model choice
 ```
 
-TTC can delegate bounded, readily verifiable tasks to an optional easy model,
-such as a cheaper or faster model, while using the main model for other work.
-Choose both models and their reasoning variants with `/model` or Ctrl+X M. If no
-easy model is configured, those tasks use the main model. The running jobs
-sidebar marks easy-requested agents as `agent*`. See
-[model selection](docs/models.md#switching-and-replay) for plain-mode commands.
-Switching speed or reasoning effort on the same model preserves context-estimate
-calibration.
-
 Instead of logging in, you can explicitly copy existing Codex subscription
 credentials into TTC's private store:
 
@@ -130,10 +92,6 @@ Inside rail, run setup from the host and recreate rail because setup atomically
 replaces the config file; see
 [restart rules](prompt/skills/ttc-config/SKILL.md#restart-rules).
 
-The TUI uses tcell v3's built-in parser timeout: unfinished terminal control
-strings expire after one second without input, allowing typing to recover from a
-truncated reply.
-
 Use Kitty as the terminal client for TTC's graphics features. When running
 through tmux, enable graphics passthrough in your tmux configuration:
 
@@ -141,10 +99,9 @@ through tmux, enable graphics passthrough in your tmux configuration:
 set -g allow-passthrough on
 ```
 
-For math rendering, install Node 20 or 22+, npm, and `rsvg-convert` (run
-`sudo pacman -S nodejs npm librsvg` on Arch). Graphics-capable TUI startup
-automatically installs or upgrades TTC's pinned MathJax packages in the
-background. See [math setup](docs/mathjax.md).
+For math rendering,
+[install Node, npm and `rsvg-convert`](docs/mathjax.md#setup-and-cache). TTC
+prepares its pinned MathJax dependencies in the background.
 
 ## Usage
 
@@ -234,73 +191,47 @@ boundaries, see [rail layering](docs/design.md#rail-layering).
 
 ### Interactive usage
 
-Enter starts a normal turn while idle; while busy, it steers the active main
-turn after the current LLM response and foreground tool batch finish. Alt+Enter
-sends while idle or queues a new turn FIFO while busy. Neither key steers child
-agents. After dismissing a question, the next message redirects the current turn
-instead.
+Use `/help` for the full keyboard and command guide.
 
-TTC labels model-facing steering with `<steer>` and runtime data with XML-style
-markers containing YAML. Ordinary input stays unchanged; compaction summaries
-remain historical user-role content rather than developer instructions. See
-[message shapes](docs/system_prompt.md#message-shapes).
+- **Enter** sends while idle or steers main after the current response and
+  foreground tool batch. **Alt+Enter** sends while idle or queues FIFO while
+  busy. Neither steers children. After dismissing a question, the next message
+  redirects the current main turn.
+- **Shift+Enter** inserts a newline. If the terminal cannot distinguish it from
+  Enter, paste multiline text or open the draft in an editor with **Ctrl+X E**.
+  **Ctrl+J/K** scrolls the composer without moving its cursor.
+- **Up/Down** recalls prompts across sessions and restarts; **Ctrl+R** searches
+  them. `@` opens path suggestions: Up/Down select, Tab or Enter accepts, and
+  Esc dismisses. Both searches match each letter-only word as a case-insensitive
+  substring in any order; punctuation and digits, including repetitions, must
+  also match in order. Whitespace-only queries match all; a typed directory
+  prefix sets the `@` search root. Ctrl+R searches the most recent 1000 prompts
+  (at most 8 MiB), newest first; Enter recalls the selection and Esc preserves
+  the draft.
+- **Ctrl+C** clears a nonempty draft; with an empty draft, it exits and cancels
+  live work.
+- **`/model` or Ctrl+X M** selects the main model, reasoning variant and
+  optional easy model for bounded tasks. Easy-model tasks use main if none is
+  configured; `agent*` marks easy-requested agents. See
+  [model selection](docs/models.md#switching-and-replay) for plain-mode
+  commands.
 
-Use `/help` for the keyboard and command guide. Up/Down select entries while `@`
-path suggestions are open; Tab or Enter accepts, and Esc dismisses. Otherwise
-Up/Down recall prompts across sessions and restarts, even in multiline input.
-The composer soft-wraps without changing the text and grows to six rows, limited
-by terminal height. Ctrl+J/K scroll its viewport down/up without moving the
-cursor; editing or cursor movement reveals the cursor again. Shift+Enter inserts
-a newline when the terminal reports it distinctly from Enter; otherwise paste
-multiline text or use Ctrl+X E for the external editor. Pasted and editor
-newlines are preserved. Ctrl-C clears a nonempty prompt; with an empty prompt,
-it exits TTC and cancels live work. Ctrl-R searches the most recent 1000 prompts
-(at most 8 MiB), newest matches first. History and `@` path search split queries
-on all non-letter characters (including digits); every word must match a
-case-insensitive substring, in any order. Non-letter, non-space characters must
-also occur in order as a subsequence, so `abc-def` matches `abcxyz-uvdefww` but
-not `abcxyz_uvdefww`. Whitespace-only queries match everything. In path search,
-a typed directory prefix sets the search root; only the remainder is matched.
-History word matches are highlighted; Enter fills the input and Esc cancels.
-
-Multiple TTC instances can share the default data directory and the same
-workspace. Each starts an independent conversation; workspace conflicts are your
-responsibility. Session history is a tree: `/load ID` or `--session ID` forks
-writable history into a new session, sharing a frozen prefix through its last
-complete tool exchange. Later work diverges independently, and only new work is
-undoable.
-
-Archived predecessors remain read-only. Loading restores neither files nor live
-jobs and does not repair interrupted work; after a crash, files may be ahead of
-saved history.
-
-At a compaction boundary, loading also recovers saved, undelivered notifications
-(including completed subagent answers) and automatically resumes their delivery.
-It does not replay already delivered events or restore memory-only queued
-prompts and unadmitted steers. Ordinary loads do not restore pending
-notifications.
-
-The first model request includes cwd, whether Git inspection found a repository,
-and its branch (`detached` when HEAD has no branch). Git is optional. Ordinary
-shell commands have a one-hour execution deadline, independent of foreground or
-background mode. Foreground calls wait up to 10 seconds, then return the same
-running job in the background without restarting it or resetting its deadline.
-Background completions always notify the agent. See the [tool contracts]
-(docs/tools.md#shell) for limits and normalization warnings.
-
-Runtime-owned jobs, subagents, and timers belong to the active runtime.
-Compaction preserves them; switching TTC sessions or exiting cancels them.
-
-Main, child and aside compaction have a **10-minute timeout** and remain
-cancelable. A failed or interrupted main turn pauses automatic notification
-turns; pending messages stay queued. Send a prompt, successfully `/compact` or
-`/load`, or change session/model to resume. `/compact [focus]` while idle uses
-the same handoff as automatic compaction.
-
-Original `read()` image bytes and rendered thumbnails/formulas share a
-disposable filesystem cache at `${XDG_CACHE_HOME:-~/.cache}/ttc/assets`: **4 GiB
-total**, with least-recently-used eviction and **30-day idle retention**. Active
-images are not pinned.
+- **Sessions:** multiple instances can share the data directory and workspace,
+  but do not coordinate workspace edits. `/load ID` or `--session ID` forks
+  writable history through the last complete tool exchange; archived history
+  stays read-only and only new work is undoable. Loading restores neither files
+  nor live work and does not repair a crash. Only
+  [compaction-boundary loads](docs/compaction.md#reload-recovery) recover saved,
+  undelivered notifications, not queued prompts or unadmitted steers.
+- **Jobs:** ordinary [shell calls](docs/tools.md#shell) default to a one-hour
+  deadline; foreground calls still running after 10 seconds become background
+  jobs without restarting or extending that deadline. Compaction preserves live
+  jobs, subagents and timers; switching sessions or exiting cancels them.
+- **Compaction:** use `/compact [focus]` while idle for the same handoff as
+  automatic compaction. Main and coding-child compaction are cancelable, with a
+  10-minute deadline; `/btw` does not compact. Failed or interrupted main turns
+  pause automatic notification turns; see
+  [how to resume](docs/compaction.md#failure-policy).
 
 View a file directly without starting an agent session:
 
@@ -318,6 +249,10 @@ at most 32 MiB, with image canvases limited to 16,777,216 pixels. Image viewing
 requires Kitty graphics and supports the shared pan/zoom controls. Redirected
 Markdown output is plain text wrapped at 80 columns; redirected images fail.
 File viewing cannot be combined with agent launch flags.
+
+Original `read()` images and rendered thumbnails/formulas share the disposable
+`${XDG_CACHE_HOME:-~/.cache}/ttc/assets` cache (4 GiB, least-recently-used
+eviction and 30-day idle retention). Active images are not pinned.
 
 ## Testing
 

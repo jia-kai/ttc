@@ -10,12 +10,15 @@ import (
 	"ttc/internal/prompts"
 )
 
-// assignmentAgentContext owns a private transcript and request-context cursor.
+// assignmentAgentContext owns a private transcript, request-context cursor and
+// live wire prefix. Parent compaction can move journal writes to a new session
+// but cannot replace these actor-local inputs.
 type assignmentAgentContext struct {
 	runtime  *Runtime
 	task     childTask
 	messages []llm.Message
 	cursor   contextCursor
+	prefix   llm.LivePrefix
 }
 
 func (c *assignmentAgentContext) admit(ctx context.Context, recovery *llm.Message) (agentRequest, error) {
@@ -26,16 +29,18 @@ func (c *assignmentAgentContext) admit(ctx context.Context, recovery *llm.Messag
 			return agentRequest{}, err
 		}
 		r.routeMu.RLock()
-		admitted, next, err := r.admitChild(ctx, c.task, c.messages, c.cursor)
+		admitted, next, err := r.admitChild(ctx, c.task, c.messages, c.cursor, c.prefix)
 		if !c.task.aside && errors.Is(err, errNeedsCompaction) {
 			r.routeMu.RUnlock()
 			if compacted {
 				return agentRequest{}, errors.New(prompts.ChildAdmissionAfterCompaction)
 			}
-			c.messages, c.cursor, err = r.compactChild(ctx, c.task, c.messages, c.cursor, recovery)
+			messages, cursor, err := r.compactChild(ctx, c.task, c.messages, c.cursor, recovery)
 			if err != nil {
 				return agentRequest{}, err
 			}
+			c.messages, c.cursor = messages, cursor
+			c.prefix.Reset()
 			compacted = true
 			continue
 		}
@@ -43,7 +48,7 @@ func (c *assignmentAgentContext) admit(ctx context.Context, recovery *llm.Messag
 			r.routeMu.RUnlock()
 			return agentRequest{}, err
 		}
-		c.cursor, c.messages = next, admitted.Messages
+		c.cursor, c.messages, c.prefix = next, admitted.Messages, admitted.prefix
 		_, err = r.Store.RecordSystemPrompt(r.Current(), c.task.turn, c.task.actor, admitted.RequestID, admitted.input.System)
 		r.routeMu.RUnlock()
 		if err != nil {
@@ -132,6 +137,10 @@ func (p *assignmentAgentPolicy) complete(ctx context.Context, _ llm.Selection, r
 		}
 		r.coordinator.childMu.Lock()
 		task.child.messages, task.child.cursor = p.context.messages, p.context.cursor
+		if task.assignment.persistent {
+			task.child.prefix = p.context.prefix
+			p.context.prefix.Reset()
+		}
 		r.coordinator.childMu.Unlock()
 	}
 	return true, nil

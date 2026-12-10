@@ -60,8 +60,10 @@ type Inference interface {
 	// transport abort. Missing identity/unsupported APIs must no-op, never cancel
 	// another attempt; implementations must honor context and concurrency.
 	Cancel(context.Context, string) error
-	// EstimateInput accounts for the complete native input. Optional preparation
-	// is passed unchanged to Stream; only checkpoints are persisted in history.
+	// EstimateInput accounts for the complete model input. Native backends must
+	// return a preparation that extends Request.Prefix, if supplied, and Stream
+	// must send that preparation unchanged. Canonical-only backends may omit it.
+	// Only checkpoints are persisted in history.
 	EstimateInput(context.Context, llm.Request) (llm.InputEstimate, error)
 	// RestoreEstimate imports completed usable response evidence into the
 	// provider's content-keyed cache. Legacy version 1 checkpoints are a no-op.
@@ -120,6 +122,7 @@ type Runtime struct {
 	reported          *ReportedUsage // Protected by mu; loads restore selected parent feedback after reset.
 	totals            UsageTotals    // All inference usage since construction or /new, protected by mu.
 	mainContext       contextCursor  // Owned by serial Run/Command; reset on explicit session changes.
+	mainPrefix        llm.LivePrefix // Last admitted main input, protected by mu.
 	mainInput         llm.Request    // Latest balanced main model input; canonical messages and headers are immutable after publication under mu. No provider preparation or callbacks.
 	prefixTurn        string
 	prefixSession     string // Durable source of mainInput, frozen at request admission.
@@ -323,6 +326,7 @@ func (r *Runtime) Close() {
 		}
 		r.timers.close()
 		r.clearImages()
+		r.resetMainPrefix()
 	})
 }
 
@@ -600,6 +604,7 @@ func (r *Runtime) runCommand(text string) (string, error) {
 		r.mu.Lock()
 		r.current = history.NewID("session")
 		r.persisted = false
+		r.mainPrefix.Reset()
 		if parts[0] == "/new" {
 			// Workers have joined, so no response from the old run can arrive
 			// after its counters are cleared. Other session changes keep totals.
@@ -630,6 +635,9 @@ func (r *Runtime) runCommand(text string) (string, error) {
 			return "", e
 		}
 		e = r.Workspace.Restore(r.ctx, target)
+		if e == nil {
+			r.resetMainPrefix()
+		}
 		return strings.TrimPrefix(parts[0], "/") + " completed", e
 	case "/branch":
 		id, err := strconv.ParseInt(arg, 10, 64)

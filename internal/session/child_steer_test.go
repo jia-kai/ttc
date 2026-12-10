@@ -241,7 +241,8 @@ func TestChildSteerQueuedDuringCompaction(t *testing.T) {
 			r.selection.Model.Budget.ContextLimit += 6000
 			started, release := make(chan struct{}), make(chan struct{})
 			var coding, summaries atomic.Int32
-			r.Provider = &childProvider{stream: func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
+			var prior llm.PreparedInput
+			r.Provider = &childProvider{estimate: estimateAssignmentTestPrefix, stream: func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
 				if req.NoTools {
 					summaries.Add(1)
 					close(started)
@@ -249,11 +250,14 @@ func TestChildSteerQueuedDuringCompaction(t *testing.T) {
 					return emit(llm.StreamEvent{Kind: "text", Text: "Concise child handoff."})
 				}
 				if n := coding.Add(1); n <= 2 {
+					checkAssignmentTestPrefix(t, req, prior)
+					prior = req.Prepared
 					if err := emit(llm.StreamEvent{Kind: "text", Text: strings.Repeat("Old child research notes. ", 700)}); err != nil {
 						return err
 					}
 					return emit(llm.StreamEvent{Kind: "call", Call: &llm.ToolCall{ID: fmt.Sprintf("noop-%d", n), Name: "child_noop", Arguments: []byte(`{}`)}})
 				}
+				checkAssignmentTestPrefix(t, req, nil) // Child compaction explicitly rebuilt the prefix.
 				count := 0
 				for _, message := range req.Messages {
 					if strings.Contains(message.Content, `"type":"child_message"`) {
@@ -375,7 +379,7 @@ WHEN json_extract(NEW.content_json,'$.body.type')='child_steer_delivered'
 BEGIN SELECT RAISE(ABORT,'injected child delivery report failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	admitted, cursor, err := r.admitChild(context.Background(), task, input, contextCursor{})
+	admitted, cursor, err := r.admitChild(context.Background(), task, input, contextCursor{}, llm.LivePrefix{})
 	if err == nil || !strings.Contains(err.Error(), "injected child delivery report failure") || admitted.RequestID != 0 || len(admitted.Notifications) != 0 || !reflect.DeepEqual(cursor, contextCursor{}) {
 		t.Fatal(admitted, cursor, err)
 	}
@@ -398,7 +402,7 @@ BEGIN SELECT RAISE(ABORT,'injected child delivery report failure'); END`); err !
 	if _, err := historytest.DB(t, r.Store).Exec(`DROP TRIGGER reject_child_steer_report`); err != nil {
 		t.Fatal(err)
 	}
-	admitted, _, err = r.admitChild(context.Background(), task, input, contextCursor{})
+	admitted, _, err = r.admitChild(context.Background(), task, input, contextCursor{}, llm.LivePrefix{})
 	if err != nil || admitted.RequestID == 0 || len(admitted.Notifications) != 1 || len(pendingMainNotices(t, r)) != 1 || len(assignment.queued) != 0 || assignment.queuedTokens != 0 {
 		t.Fatal(admitted, err)
 	}

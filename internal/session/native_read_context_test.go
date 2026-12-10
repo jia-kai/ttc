@@ -130,6 +130,7 @@ func TestNativeReadAnnouncementFailedAdmissionRetries(t *testing.T) {
 		if !initial {
 			r.selection.Model.Images = !r.selection.Model.Images
 			r.selection.Model.BinaryFiles = pdfCapability()
+			r.mainPrefix.Reset()
 		}
 		before := r.mainContext
 		if _, err := historytest.DB(t, r.Store).Exec(`CREATE TRIGGER fail_native_admission BEFORE INSERT ON model_requests BEGIN SELECT RAISE(ABORT,'forced admission failure'); END`); err != nil {

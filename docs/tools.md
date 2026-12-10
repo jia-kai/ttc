@@ -1,9 +1,7 @@
 # LLM-facing tool contracts
 
-These are TTC's complete target contracts. Current code:
-[registry](../internal/tool/tool.go), [file tools](../internal/tool/files.go),
-[session tools](../internal/session/session.go). Canonical LLM guidance lives in
-[prompt/tools.yaml](../prompt/tools.yaml).
+This reference records tool behavior, limits, and runtime boundaries. See
+[prompt/tools.yaml](../prompt/tools.yaml) for canonical LLM guidance.
 
 ## Common contracts
 
@@ -35,24 +33,21 @@ These are TTC's complete target contracts. Current code:
   their documented minimum. Finite enum values accept surrounding whitespace and
   case normalization; commands, paths, content, identifiers and search patterns
   do not undergo intent repair.
-- Tools return structured Go results, saved as JSON. The result shapes below
-  describe structured history, not literal model syntax. Success adds
-  `"ok":true`; failure records
+- Result shapes below describe saved JSON, not literal model syntax. Success
+  adds `"ok":true`; failure records
   `{"ok":false,"error":{"code":"snake_case_code","message":"actionable detail"}}`,
   with `error.details` only for structured recovery. Empty search results and
   nonzero shell exits are tool successes. Truncated pages include a continuation
   or narrowing strategy.
-- All 29 tools have explicit model-text projections, independent of history and
-  presentation. Short labels identify typed fields such as status, handles and
-  cursors; free-form bodies follow labeled headers verbatim, not as JSON
-  strings. Native attachments travel separately. Results saved in legacy
-  sessions replay the exact original JSON text, without conversion.
-- Historical call/entry IDs stay stable while retained. Jobs, timers, children
-  and interactions are live-runtime state: compaction preserves them; session
-  changes and restart invalidate handles (`not_found`). Versioned codecs persist
-  arguments, historical states, results, errors and artifact references;
-  decoding never executes work or restores handles. Reject unknown versions. See
-  [runtime boundaries](design.md#boundaries).
+- Model text is separate from structured history and UI presentation. Short
+  labels identify typed fields such as status, handles and cursors; free-form
+  bodies follow labeled headers verbatim, not as JSON strings. Native
+  attachments travel separately. Results saved in legacy sessions replay the
+  exact original JSON text, without conversion.
+- Historical IDs stay stable while retained. Compaction preserves live jobs,
+  timers, children and interactions; session changes and restart invalidate
+  their handles (`not_found`). Loading records never executes work or restores
+  handles. See [runtime boundaries](design.md#boundaries).
 - A result can deliver at most 64 KiB of projected UTF-8 text. A tool batch's
   inline results, including estimated native attachment occupancy, must use
   strictly less than 20% of the producing model's context capacity. Allocate
@@ -94,48 +89,27 @@ flags an unavailable file. It verifies the file but does not display its
 contents or native attachments. Human-readable details and provider request
 inspection remain separate.
 
-- `summary`: normally one clipped row with the primary argument and
-  status/error. Glob shows only its pattern plus any failure. Commands use `sh`
-  fences (192-byte preview); other arguments use escaped inline code (128
-  bytes). Applied mutations add at most six diff lines, each at most 120
-  characters. Shell rows show the final 64 UTF-8 bytes per stream, collapsed and
-  labeled stdout/stderr; model shell results use a separate configurable byte
-  budget. Child response rows use clipped prefixes. Final-answer rows open the
-  full saved Markdown answer with available assignment IDs, timing, easy flag
-  and model metadata; D opens saved completion details. Request rows retain
-  provider captures.
-- `detail`: paths and highlighted immutable snapshot diffs precede labeled
-  supplied parameters/results. GNU diff has a shared 256 KiB capture and
-  five-second deadline per call; disclose failures/truncation and show only
-  applied changes, including partial patches. Language-tag
-  commands/contents/patches, structure question options, preserve large integers
-  and fence long text. Exact JSON stays in records and export sidecars; click
-  metadata is separate.
-- Escape/fence untrusted values and strip terminal controls. Clip narrow rows by
-  terminal cell width without splitting generated ANSI styles. Display completed
-  jobs as `done` while JSON retains `completed`. Colored `[name]` badges label
-  child rows/inspectors; names over 26 characters display 23 plus `...`,
-  unchanged in storage.
-- Job-stop summaries and runtime notices share a bounded `kind=label` reference,
-  preferring an explicit label, then a command preview, then the exact ID.
-- Live job and completion inspection share typed metadata and job-local fields/
-  stream policies. Shell, watch and child records save at most the last 8 KiB
-  per stream; LSP exposes stderr only, and `/btw` keeps at most 64 KiB per
-  stream with its answer rendered as Markdown. Job running time uses whole
-  seconds as `1h2m3s`; watch time measures observation, not external workload
-  runtime. Historical inspection uses saved text, never live callbacks. Live
-  subagent-job inspectors also show the assignment's initial prompt (4 KiB) and
-  latest two accepted parent steering messages (2 KiB each), with
-  truncation/omission notices and no pagination. Reusing a child does not change
-  an older job's prompt snapshot. `job_read` inspectors show only the returned
-  page with its stream/cursor/filter, never additional current capture tails.
-- `Execution.Update` replaces the card identified by its committed call and
-  refreshes open inspection. Shell/child waits sample bounded captures every 250
-  ms with synchronous callbacks, no polling queue or separate polling goroutine.
-  Final results are immutable durable entries. Background completion appends a
-  separate clickable card even when completion precedes the launch result; it
-  never rewrites that result. History restores no polling handles. Session
-  changes join jobs; lifecycle commands pause live inspector polling.
+- Summary rows clip by terminal width and show bounded previews: 192 bytes for
+  commands, 128 for other arguments, 64 per shell stream, and up to six applied
+  diff lines (120 characters each). These are separate from model budgets.
+  `done` in the UI means `completed` in JSON. Job references fall back from
+  label to command preview to exact ID. Final-answer rows open the full saved
+  answer; `D` opens completion details.
+- Details escape untrusted values and filter terminal controls. Diffs show only
+  applied changes, including partial patches, from immutable snapshots. GNU diff
+  has a shared 256 KiB capture and five-second deadline per call; failures and
+  truncation are visible. Exact JSON and click metadata stay separate from
+  presentation.
+- Completion records keep the last 8 KiB per stream for shell, watch and child
+  jobs; `/btw` keeps at most 64 KiB per stream. LSP exposes only stderr. Watch
+  time measures observation, not workload runtime. A live child inspector shows
+  the assignment's prompt (4 KiB) and latest two accepted steers (2 KiB each),
+  with truncation/omission indicated. Reusing the child does not change earlier
+  snapshots. `job_read` inspectors show only the returned page.
+- Foreground shell/child waits refresh the call card and open inspection every
+  250 ms. Final results are immutable; a background completion adds a separate
+  card even if it precedes the launch result. Historical inspection uses saved
+  text and restores no polling handles. Lifecycle commands pause live polling.
 
 ## Files and search
 
@@ -165,21 +139,15 @@ Input: `{path, format?, scope?}`.
   committed history at the call; before-compaction freezes the latest successful
   cut for the calling actor, including retained messages at that cut, and fails
   if there is no successful compaction. Later arrivals are excluded.
-- Actor selection is automatic, with no actor/session selector. Main exports
-  only selected main history; a child exports only its own selected history,
-  including earlier compactions and assignments. An aside exports its admitted
-  frozen main prefix plus its own history, not main messages arriving later.
-  Durable SQLite selection follows compaction and frozen-fork ancestry,
-  deduplicates source identities and excludes sibling branches and unrelated
-  actors. An admitted omitted child completion also includes its exact source
-  event, preserving answers, failure details and transcript paths without
-  exporting the child's private conversation. This is not a dump of the lineage
-  or live runtime state.
-- Migration from schemas 5–8 does not backfill isolated `actor_compacted` or
-  `actor_context_prefix` records. Historical child/aside cuts are therefore
-  unavailable to `before_compaction`; historical aside exports include only
-  their own recorded entries, not an unreconstructable frozen main prefix.
-  Historical main cuts remain available through `compactions`.
+- There is no actor/session selector: main exports its own history, children
+  their own history across assignments, and asides their frozen main prefix plus
+  their own history. Selection follows compaction and frozen-fork ancestry
+  without duplicates or unrelated branches. If an admitted child completion was
+  omitted from delivery, export includes its source event, not the child's
+  private conversation. Live runtime state is excluded.
+- Migrated schema 5–8 histories retain historical main cuts, but do not
+  reconstruct child/aside cuts or frozen aside prefixes. Historical aside
+  exports then contain only the aside's own recorded entries.
 - Export files are ephemeral scratch artifacts outside undo and durable
   retention. Scratch cleanup may remove them; exports do not pin or recreate
   evicted attachment bytes. Compaction and reload do not depend on these files.
@@ -219,15 +187,6 @@ Input: `{path, format?, scope?}`.
   Entries are sorted by name. Enumeration is cancellable and capped at 10,000
   entries; larger directories return `directory_too_large`. Use `glob` with a
   narrower pattern instead.
-- A successful file read (including a partial text page) records the whole-file
-  content hash. Full-file `write` is allowed when that agent observed the
-  current contents, or no other agent has modified the file in this workspace
-  runtime. A successful full-file write also records its resulting contents as
-  observed. Targeted `edit` and patch operations retain their matching rules and
-  record the modifying agent; they do not require a prior read. Rejected
-  rewrites explain how to recover. Shell commands and other runtimes are outside
-  this mechanism; detected external changes to known content require a fresh
-  read.
 - Native binary formats are announced in runtime `binary_files` as deduplicated
   extension groups and `max_bytes`, at first admission, after compaction and on
   capability changes. Omission retains the prior announcement; `[]` clears it.
@@ -253,22 +212,17 @@ Input: `{path, format?, scope?}`.
   Limit original files to 32 MiB or a lower announced limit. ZIP-based documents
   allow at most 4096 entries and 2 MiB of central-directory metadata; ZIP64 and
   multi-disk archives are rejected.
-- All successful binary reads cache exact original bytes in the shared
-  SHA-256-addressed filesystem cache, deduplicated across paths and formats.
-  Original and rendered blobs share a 4 GiB file-content cap, including recipe
-  references/staging but excluding filesystem overhead, with 32 MiB per blob.
-  Cache operations enforce 30-day idle retention and least-recently-used
-  eviction; no pruning daemon or active-blob pinning. Human binary attachments
-  selected through `@` or `/attach` share the same validation and original-byte
-  cache. History stores only absolute source paths, checksums and metadata.
-  Requests use cached originals; a miss verifies the saved source and
-  repopulates the cache. Unavailable originals become explicit outgoing text
-  notices with path, checksum and reason, without changing history or tool
-  association. Invalid references, cancellation and cache errors fail; changed
-  contents are never substituted. References survive history loading and
-  retained compaction, but summarized attachments are represented by
-  metadata/prior observations rather than their bytes. No graphics terminal is
-  needed.
+- Binary reads and human attachments (`@` or `/attach`) share validation and a
+  [SHA-256-addressed cache](design.md#binary-image-and-math-assets). Originals
+  and rendered assets share a 4 GiB cap (including recipes and staging,
+  excluding filesystem overhead), with 32 MiB per blob, 30-day idle retention
+  and LRU eviction. Cache operations enforce these limits; no pruning daemon or
+  pinning. History keeps absolute paths, checksums and metadata, not bytes. On a
+  cache miss, TTC recovers the source only if its checksum matches; otherwise it
+  sends an unavailable-original notice without changing history. Invalid
+  references, cancellation and cache errors fail. Retained references survive
+  reload and compaction; summarized attachments do not carry their bytes. No
+  graphics terminal is needed.
 - Unannounced recognized binary formats return `unsupported_binary_input`;
   invalid content returns `unsupported_content`; missing paths return
   `not_found`. Reads follow symlinks and use one descriptor for validation and
@@ -298,14 +252,10 @@ Input: `{path, format?, scope?}`.
 - Result:
   `{matches:[{path:string,line:integer,text:string}], truncated:boolean}`. Paths
   are relative to the session directory, lines are 1-based, and matches are
-  sorted by path then line. Model text groups matches by path, with
-  `line:bytes: text` rows (UTF-8 byte counts and literal match text). Ignore
-  rules apply during recursive searches unless overridden by `include`. Search
-  executes `rg` directly, streams its output, and cancels it after detecting the
-  result limit or the 40,000-byte text budget. The bounded returned subset is
-  sorted by path and line; traversal uses ripgrep's native parallel execution.
-  Exceptionally large matching lines also truncate the response. User rg
-  configuration is disabled so project results are reproducible.
+  sorted by path then line within the returned subset. Model text groups by
+  path, with `line:bytes: text` rows (UTF-8 byte counts and literal text).
+  Search stops at the result or 40,000-byte text budget; exceptionally large
+  lines also truncate it. User rg configuration is disabled.
 
 ### `edit`
 
@@ -315,9 +265,8 @@ Input: `{path, format?, scope?}`.
 - Result: `{path:string, replacements:integer}`. With `replace_all=false`,
   exactly one occurrence must match. No match or multiple matches fails without
   writing. Matching includes whitespace and line endings; there is no fuzzy
-  fallback. Replacements exceeding the 8 MiB file limit return `file_too_large`
-  before allocating the expanded contents; reduce `new_text` or replace fewer
-  occurrences.
+  fallback. Replacements exceeding the 8 MiB file limit fail with
+  `file_too_large`; reduce `new_text` or replace fewer occurrences.
 - Identical old/new text still requires the normal match-count validation, then
   returns `replacements:0, unchanged:true` without writing or recording a
   mutation.
@@ -327,8 +276,12 @@ Input: `{path, format?, scope?}`.
 - Input: `{path:string, content:string}`. `content` is the entire new file,
   including its intended final newline. Missing parent directories are made.
 - Result: `{path:string, created:boolean, bytes:integer}`. `bytes` is the UTF-8
-  byte count written. The read guard above also applies to `write` and other
-  mutations; a partial read qualifies because its hash covers the full snapshot.
+  byte count written. The full-file write guard permits a rewrite if the agent
+  observed the current contents or no other agent modified the file in this
+  workspace runtime. A successful file read (even a partial page) or full write
+  records the whole-file hash. `edit` and `patch` record their modifications but
+  require no prior read. Shell and other runtimes are outside this mechanism;
+  detected external changes to known contents require a fresh read.
 
 ### `patch`
 
@@ -343,15 +296,14 @@ Input: `{path, format?, scope?}`.
 
 ### Reversible file operations
 
-- `edit`, `write` and `patch` prepare durable before/after states through the
-  workspace mutation service. Internal results add stable `change_id` and
-  reversibility status for history, not new LLM arguments. Undo/redo uses the
-  same service; redo restores saved bytes/metadata, never reruns a patch.
-- Record every applied path, including partial failures. Outside-workspace edits
-  are allowed but explicitly non-undoable. Filesystem effects and history
+- `edit`, `write`, `patch` and undo/redo reject symlinks anywhere in a resolved
+  mutation path, non-directory parents, and existing targets that are not singly
+  linked regular files. These checks also apply outside the workspace.
+- `edit`, `write` and `patch` record all applied paths, including partial
+  failures. Outside-workspace edits are allowed but non-undoable. Redo restores
+  saved bytes/metadata, never reruns a patch. Filesystem effects and history
   commits are independent; no crash repair. See
-  [design](design.md#serialized-edits-and-shared-undo) for ordering and
-  restoration conflict checks.
+  [shared undo](design.md#serialized-edits-and-shared-undo).
 - Failed mutations with applied effects include `error.details.applied` and
   `remaining` path lists, `history_recorded`, `undoable`, and
   `retry_safe:false`. `change_id` appears only after a successful history
@@ -369,19 +321,13 @@ Input: `{path, format?, scope?}`.
   input or cancellation; supply a deadline when no event is guaranteed. The
   countdown starts only after sibling foreground tools have settled and their
   results are saved. This deadline resumes inference, never kills a command.
-- Successful output: `{"ok":true,"wait_time_seconds":123.45}`. The result is
-  saved after waking. Elapsed seconds run from tool-batch admission through
-  wakeup, including all sibling settlement, and use `%.2f` formatting.
-  Cancellation saves an error result with elapsed seconds before ending the
-  turn. A crash leaves the call pending; loading uses the last complete main
-  tool exchange and does not restore the wait.
 - Eligible job completions, timer firings, parent guidance, user input or the
-  deadline resume inference. Awaiting children still occupy their slot and
-  active assignment; `persistent:false` does not prevent awaiting. `/btw` asides
-  cannot await. Cancellation ends the wait; session changes never restore it.
-- The UI distinguishes awaiting from active inference and final completion.
-  Event registration and pending-input checks serialize with delivery so a
-  racing completion cannot be lost. This is not a job dependency mechanism.
+  deadline resume inference. This is not a job dependency mechanism. Awaiting
+  children keep their active assignment and slot, regardless of `persistent`;
+  `/btw` asides cannot await.
+- `wait_time_seconds` measures batch admission through wakeup, including sibling
+  settlement, to two decimal places. Cancellation records elapsed time in the
+  error. A crash leaves a pending call; reloading does not resume the wait.
 
 ### `shell`
 
@@ -427,12 +373,8 @@ Input: `{path, format?, scope?}`.
   loss. Raw output and `job_read` cursors remain independent of selection. The
   same job settings govern its completion snapshot; TUI summary rows remain
   short.
-- Foreground completion returns its terminal result without a duplicate async
-  event. Automatic or manual promotion produces exactly one terminal background
-  event, including when completion races promotion. Background completions
-  always notify; teardown retains diagnostics but suppresses model wakeups.
-  Cancellation reasons distinguish execution deadline, explicit stop, caller
-  interruption and scope/runtime cleanup.
+- See [async messages](#async-messages-sent-to-the-model) for completion after
+  foreground or background execution, including promotion races.
 - `record_dir` saves raw `stdout`, `stderr`, and `completion.json` in a new
   private directory. A relative path uses the workspace, not `workdir`; the
   parent must exist and the directory must not. Timeout and cancellation are
@@ -453,14 +395,9 @@ Input: `{path, format?, scope?}`.
   writes/pages are indexed; reconstructing more than 64 KiB of preceding source
   reports a cleaning error. Request a raw page in that case. Selection metadata
   exposes `cleaning_error` when a preview cannot be cleaned.
-- `protocol="lsp"` automatically enables background mode with a warning when
-  needed. LSP servers default to no execution deadline; explicit
-  `timeout_seconds` follows the ordinary normalization rules above. TTC runs
-  without a PTY, reserves raw stdin/stdout for LSP framing, and keeps stderr in
-  the job log. The command must replace the shell with the server and must print
-  nothing to stdout first. The LSP manager alone reads/writes protocol stdio.
-  `job_read` exposes only stderr for this job. A stopped or exited job cannot be
-  queried.
+- `protocol="lsp"` enables background mode with a warning if needed. It defaults
+  to no execution deadline; explicit `timeout_seconds` uses the ordinary
+  normalization rules. See [LSP](#lsp) for command and stream rules.
 
 ### `subagent`
 
@@ -478,17 +415,8 @@ Input: `{path, format?, scope?}`.
   match; the child's selection remains fixed. New assignments get distinct
   child-turn/job IDs. Running children return `child_busy` with wait guidance;
   closed/unknown handles require a new child.
-- Children may call `notify_parent` to send a milestone message of at most 2048
-  UTF-8 bytes; each assignment may send at most 32. Delivery is durable and
-  wakes a waiting parent. The child assignment continues after notification.
-  Parent-facing events have `type: child_notification` and attach the child,
-  turn and job IDs. Use it for useful interim progress, not as a replacement for
-  the final completion answer.
-- `job_read_grants` lists up to 128 job IDs per call, counting duplicates, whose
-  data the child may read. Grants take effect on assignment delivery and
-  accumulate for the child's lifetime, including persistent follow-ups. If any
-  ID is invalid or inaccessible, the whole call is rejected, even when other IDs
-  are valid. See [job access](#job-list).
+- Use [`notify_parent`](#notify_parent) for interim milestones.
+  `job_read_grants` follow the shared [job access rules](#job_list).
 - Coding-child contexts (including idle children) and running `/btw` asides
   share a limit of 16 slots. Close an unused child with `job_stop(child_id=...)`
   to free its slot. Children cannot spawn children, assign follow-ups or use
@@ -516,29 +444,20 @@ Input: `{path, format?, scope?}`.
   close the context after managed-work cleanup. Foreground results carry that
   event for acknowledgment at request admission; background turns always notify
   the main agent, whether busy or idle. Do not emit an additional `job_exit`.
-- A new completion answer is limited to 6 KiB of UTF-8; existing 8 KiB
-  historical answers remain readable. Child handoffs should stay under 500
-  words: summarize result, evidence and unresolved issues. Put lengthy reports
-  in shared scratch and return paths instead of copying reports into the answer.
 - Result: a child-specific named-stream snapshot with `kind:"subagent"`,
   `child_id`, `child_turn_id`, `persistent`, and a terminal `finish_event_seq`
   when available. Unlike shell results, it uses `assignment_status` (`running`,
   `completed`, `failed`, `cancelled`), never generic `status`. `child_state`
   (`running`, `idle`, `closed`) records the context state at observation or
   completion. Both fields are historical snapshots, not guarantees of current
-  state. This child-specific contract does not rename generic scheduler job
-  metadata: `job_list.jobs`, runtime `live_jobs`, `job_read` and
-  `job_stop(job_id)` retain scheduler `status` even for `kind:"subagent"`, not
-  semantic assignment status. Recovered historical completions may omit
-  `child_state` (unknown historical state, not closed or restorable); see
-  [async messages](#async-messages-sent-to-the-model). `completed` means no
-  runtime error, not verified claims. New completions include `answer` capped at
-  6 KiB of UTF-8 and `answer_truncated:true` only when the answer exceeds that
-  limit; historical 8 KiB answers remain readable. `result_entry_id` identifies
-  the exact final assistant message; the result never contains the full child
-  transcript. Background finish notifications carry the same answer and
-  reference. Ordinary answers need no `job_read`, and disposable children need
-  no `job_stop`.
+  state. [Generic job metadata](#job_list) still uses scheduler `status`.
+  Recovered completions may omit `child_state` when unknown. `completed` means
+  no runtime error, not verified claims. New completions include `answer` capped
+  at 6 KiB of UTF-8 and `answer_truncated:true` only when the answer exceeds
+  that limit; historical 8 KiB answers remain readable. `result_entry_id`
+  identifies the exact final assistant message; the result never contains the
+  full child transcript. Put lengthy reports in shared scratch and hand off
+  paths. A disposable child needs no `job_stop`.
 - Failure: if automatic recovery cannot continue, `assignment_status` remains
   `failed` (or `cancelled` for a stop). `error` reports the terminal cause as
   text; `answer` contains the last nonempty assistant message from the child
@@ -612,11 +531,8 @@ Input: `{path, format?, scope?}`.
   new assignments. Supply the assignment's existing `job_id`; alternatively
   supply both `child_id` and `child_turn_id`; stale/inactive assignments reject
   the message rather than sending it to a later assignment.
-- Optional `job_read_grants` lists up to 128 job IDs per call, counting
-  duplicates, to grant read access. Grants take effect on delivery, not
-  queueing; undelivered messages confer no grants. Delivered grants accumulate
-  for the child's lifetime, including follow-ups. If any ID is invalid or
-  inaccessible, the whole call is rejected, even when other IDs are valid.
+- Optional `job_read_grants` follow the shared [job access rules](#job_list); a
+  queued but undelivered message confers no grants.
 - Result:
   `{state:"queued",delivered:false,message_event_seq:integer, child_id:string,child_turn_id:string,job_id:string}`.
   `state` here is message delivery state, not child or assignment lifecycle. The
@@ -639,8 +555,7 @@ Input: `{path, format?, scope?}`.
   estimated model-facing tokens per assignment, including markers and any grant
   notice. Zero reserved headroom rejects sends. `message_queue_capacity` rejects
   oversized individual/cumulative submissions before recording them; shorten
-  guidance or wait for admission to free capacity. Request admission, evidence
-  acknowledgments and delivery reports commit in one transaction.
+  guidance or wait for admission to free capacity.
 
 ### `notify_parent`
 
@@ -649,7 +564,8 @@ Input: `{path, format?, scope?}`.
   send up to 32 notifications.
 - The structured acknowledgment records `state:"queued"`, `delivered:false`,
   `message_event_seq`, `child_id`, `child_turn_id` and `job_id`. Main receives a
-  separate `child_notification`; sending does not complete the assignment.
+  separate durable `child_notification` with the child, turn and job IDs; this
+  wakes an awaiting main agent without ending the assignment.
 
 ### `tmux_run`
 
@@ -660,25 +576,18 @@ Input: `{path, format?, scope?}`.
   defaults to the workspace. The record parent must exist and its final
   directory must not. Cosmetic watch labels normalize controls/whitespace and
   truncate to at most 64 UTF-8 bytes, reporting changes in input warnings.
-- Requires tmux 3.2 or later on PATH, but not a live tmux pane or `$TMUX_PANE`.
-  If `$TMUX` is unset or empty, TTC uses the default server, starting it with a
-  detached session if needed. Otherwise, TTC uses the inherited socket and
-  verifies that the server PID matches `$TMUX`. Invalid or stale `$TMUX` fails
-  the launch without falling back to the default server.
-- Each launch opens one window without switching focus in `ttc-runs`, a
-  dedicated session created on demand. An existing `ttc-runs` must have the
-  exact session-local marker `@ttc-managed-runs=v1`; otherwise launch refuses to
-  use it. User tmux hooks still apply and can interfere with initialization.
-- The sole recorder pane displays live stdout and stderr and saves both raw
-  streams and completion metadata in `record_dir`. Use the tmux session chooser
-  or, from outside tmux, `tmux attach -t ttc-runs` (add `-S <socket>` for a
-  custom server).
-- There is no execution deadline. Run windows close when their sole panes exit;
-  the `info` window keeps the session open when no runs remain. TTC does not
-  automatically remove the session or records. Closing a run pane or window may
-  interrupt that run; closing `ttc-runs` may interrupt all runs in it. Launch
-  automatically starts a local watch job; completion notifies the observing
-  runtime except during teardown.
+- Requires tmux 3.2+ on PATH, not a live pane. An unset/empty `$TMUX` selects
+  the default server (started if needed); otherwise TTC verifies the inherited
+  socket and server PID. Invalid/stale `$TMUX` fails without fallback.
+- Launch opens a window without stealing focus in `ttc-runs`. An existing
+  session must have the session-local marker `@ttc-managed-runs=v1`. User tmux
+  hooks can interfere. Use the session chooser or `tmux attach -t ttc-runs` (add
+  `-S <socket>` for a custom server) to see live output.
+- The recorder writes raw stdout/stderr and completion metadata; disk logs are
+  unbounded. Runs have no deadline. The `info` window keeps the session alive
+  after run windows exit; TTC does not remove it or the records. Closing a run
+  window/pane may interrupt its run; closing `ttc-runs` may interrupt all runs
+  in it.
 - `strip_ansi` defaults to true for watcher output views. Durable stdout/stderr
   records always retain raw bytes; false selects raw model-facing previews.
 - Result includes absolute `record_dir` and `status`. `watching` includes
@@ -695,30 +604,21 @@ Input: `{path, format?, scope?}`.
 
 ### `tmux_run_reattach`
 
-- Input: `{record_dir:string,label?:string,strip_ansi?:boolean}`. Reattach to
-  saved runs created by `tmux_run`, without starting a command. Relative paths
-  use the workspace. Returns a background job snapshot with kind `watch`. There
-  is no execution deadline; completion always notifies except during teardown.
-  `label` supplies a short job name; omission uses `External run`.
-- `strip_ansi` defaults to true for previews, without changing raw record files.
-  `job_read` pages saved stdout/stderr; `job_list` shows the watcher and
-  `job_stop` cancels observation. Session changes and TTC exit also stop only
-  observation, never signal the external wrapper/workload. A new runtime can
-  watch the same saved run, including one already completed. Observers are
-  independent and never modify the shared records.
+- Input: `{record_dir:string,label?:string,strip_ansi?:boolean}`. Observe an
+  existing `tmux_run` record, even after completion, without starting a command
+  or changing the record. Relative paths use the workspace; the label defaults
+  to `External run`, `strip_ansi` to true. Returns a background `watch` job with
+  the same read/stop semantics as a launch watcher.
 - An observed command exit is `completed`, including nonzero exits and signal
   termination, unless cancellation or supervision failure determines the status.
   Stopping observation returns `cancelled`; wrapper/logging/observation failures
   return `failed`. Wrapper disappearance without a matching completion record
   reports an unknown outcome, never success. Boot ID, PID and process start
   ticks identify the wrapper and avoid PID reuse.
-- Observation uses Linux inotify and pidfd notifications with a 10-second backup
-  poll. Unavailable or restricted APIs fall back to polling; remote filesystem
-  changes may not generate events. Notifications trigger a rescan of durable
-  records, not a separate source of completion status.
-- Wrapper artifacts are durable externally owned files, not TTC process adoption
-  or a durable scheduler. Logs are unbounded on disk; completion previews are
-  bounded.
+- Observation can fall back to 10-second polling when Linux notifications are
+  unavailable or remote-filesystem changes do not generate events. Records, not
+  notifications, determine completion. This is not process adoption or a durable
+  scheduler.
 
 ### `tmux_run_stop`
 
@@ -746,18 +646,21 @@ Input: `{path, format?, scope?}`.
   their own and descendant jobs plus jobs granted by main. Read access includes
   listing metadata and `job_read`, including grep snapshots. A grant does not
   authorize `job_stop` or `lsp_query`, subscribe the child to completion events,
-  or affect `await`. Job control and event delivery retain their existing scope.
+  or affect `await`.
+- `subagent` and `child_steer` accept up to 128 `job_read_grants` IDs per call,
+  including duplicates. An invalid or inaccessible ID rejects the entire call.
+  Grants take effect on delivery and accumulate across assignments for the
+  child's lifetime.
 - Result:
   `{jobs:[{job_id:string, kind:"shell"|"lsp"|"subagent"|"btw"|"watch"|"grep", status:"running"|"completed"|"failed"|"cancelled"|"interrupted", owner_actor_id:string, label:string, started_at:string, finished_at?:string, exit_code?:integer}]}`.
   `owner_actor_id` is `main` or a live child ID; it stays unchanged through
   compaction. Times are ISO 8601 UTC. Jobs are sorted newest state change first
   (finish time for terminal jobs, start time for running jobs), with ascending
   job ID breaking ties.
-- Generic job boundary: `jobs` here and runtime `live_jobs` retain scheduler
-  `status` even for `kind:"subagent"`, as do `job_read` and `job_stop(job_id)`.
-  Scheduler status is not semantic child assignment status; `assignment_status`
-  and `child_state` belong to child-specific results, completion notices and the
-  separate `children` listing.
+- `jobs`, runtime `live_jobs`, `job_read` and `job_stop(job_id)` use scheduler
+  `status` even for `kind:"subagent"`. Child-specific results, notices and the
+  separate `children` listing use semantic `assignment_status` and
+  `child_state`.
 - Routine lists contain metadata only, never stdout/stderr. Labels are bounded
   short names, not commands. `details=true` adds exact `command` values for jobs
   the actor owns or controls. Grant-only entries have `read_only:true` and omit
@@ -819,18 +722,14 @@ Input: `{path, format?, scope?}`.
   truncation flag reports source retention loss. `record_error`, when present,
   separately reports known recording errors for the source. Output positions are
   local to the grep job's concatenated matches, not original source line/byte
-  positions. `status` is scheduler job status, including for `kind:"subagent"`,
-  not the semantic child assignment outcome. `truncated` describes retained loss
-  in the selected stream or grep source, rather than whether another page
-  exists. EOF-relative requests extending before the original stream start clamp
-  to zero without reporting loss; actual eviction still reports truncation. A
-  running job always returns a next cursor; a finished stream at EOF returns
-  null. Memory-only capture disappears when the runtime ends; saved stream files
-  remain. Saved `job_read` results remain inspectable after reload; their output
-  is fenced literal text, with large inspector records paged independently of
-  the capture cursor. Paging preserves split code delimiters; fence-row metadata
-  over 64 KiB switches to explicitly labeled plain-text display rather than
-  accumulating unbounded hints.
+  positions. `truncated` describes retained loss in the selected stream or grep
+  source, rather than whether another page exists. EOF-relative requests
+  extending before the original stream start clamp to zero without reporting
+  loss; actual eviction still reports truncation. A running job always returns a
+  next cursor; a finished stream at EOF returns null. Memory-only capture
+  disappears when the runtime ends; saved stream files remain. Saved `job_read`
+  results remain inspectable after reload. Inspector paging is independent of
+  the capture cursor.
 
 ### `job_stop`
 
@@ -838,11 +737,9 @@ Input: `{path, format?, scope?}`.
 - Job result:
   `{job_id:string,kind:string,label:string,status:"cancelled"|"completed"|"failed"|"interrupted"}`.
   `label` is a bounded display identity: explicit label, then normalized command
-  preview, then job ID. Resolving it does not read captured output. This is
-  scheduler job status even for subagent jobs, not semantic assignment status.
-  Already-finished jobs return their existing state. Stopping a `watch` job
-  cancels observation only, not the external wrapper/workload. Use
-  `tmux_run_stop` to request that a durable run stop.
+  preview, then job ID. Already-finished jobs return their existing state.
+  Stopping a `watch` job cancels observation only, not the external
+  wrapper/workload. Use `tmux_run_stop` to request that a durable run stop.
 - Child result:
   `{label:string,child_id:string,child_turn_id:string,job_id:string,child_state:"closed",assignment_status:"completed"|"failed"|"cancelled"}`
   (the full child view). `assignment_status` describes the latest assignment,
@@ -855,8 +752,9 @@ Input: `{path, format?, scope?}`.
 ## LSP
 
 Start a managed stdio server with `shell(background=true, protocol="lsp")`; load
-the bundled `lsp` skill for commands and setup. TTC owns protocol stdin and
-stdout; `job_read` defaults to stderr and rejects stdout for these jobs.
+the bundled `lsp` skill for commands and setup. Use `exec` to replace the shell
+with the server and write nothing to stdout before it starts. TTC owns protocol
+stdin/stdout; `job_read` defaults to stderr and rejects stdout for these jobs.
 Messages and synchronized files are bounded to 8 MiB. Each client caches at most
 eight documents/16 MiB, closing evicted documents; result source reads share a
 16 MiB budget per page. Server crashes, unsupported methods and bad positions
@@ -887,13 +785,9 @@ return actionable errors without reviving old jobs.
   `{kind:"symbols", symbols:[{name:string,kind:string, path:string,start_line:integer,start_column:integer, end_line:integer,end_column:integer,container_name?:string}], next_offset:integer|null, truncated:boolean}`.
   The server's advertised capabilities determine availability; unsupported
   operations return `unsupported_operation`.
-- On the first query, TTC sends `initialize` and `initialized` using the job's
-  `workdir` as workspace root. It opens the requested disk file with the
-  inferred or supplied language ID, then syncs later disk changes before
-  querying. It matches replies by request ID, handles server notifications, and
-  responds to server requests within advertised client capabilities. Timeout
-  cancels the request; server exit returns `job_not_running`. The skill supplies
-  server commands and project setup, not JSON-RPC messages.
+- The job's `workdir` is the workspace root. Queries use current disk contents,
+  not unsaved editor buffers. A timeout cancels the request, not the server;
+  server exit returns `job_not_running`.
 
 ## Web, images, and user input
 
@@ -917,12 +811,6 @@ Discover source URLs and highlights through Exa's headless MCP endpoint.
   endpoint, which is not retained as document metadata. A rate-limit or backend
   failure is explicit; no hidden fallback backend.
 
-This follows
-[OpenCode's headless search approach](https://github.com/anomalyco/opencode/blob/dev/packages/opencode/src/tool/mcp-websearch.ts)
-and [Exa's documented MCP service](https://exa.ai/docs/get-started/exa-mcp).
-Pi's core tools do not include web search; Codex uses a hosted search tool whose
-provider-specific replay/citation contract is outside this standalone backend.
-
 ### `web_fetch`
 
 Fetch HTTP(S) text or inspect a retained immutable document without refetching.
@@ -942,13 +830,11 @@ Fetch HTTP(S) text or inspect a retained immutable document without refetching.
   each match has its one-based source `line`, text `content` with context, and
   an optional truncation marker. Limit to 100 matches and the character budget;
   the next cursor counts consumed matching lines, not source lines.
-- Downloads and converted documents are capped at 4 MiB. HTML decoding supports
-  declared encodings. Markdown keeps headings, links, lists, tables and fenced
-  code, preferring main/article content and omitting scripts/navigation/forms.
-  Conversion follows the readable-Markdown approach used by
-  [OpenCode](https://github.com/anomalyco/opencode/blob/dev/packages/opencode/src/tool/webfetch.ts),
-  using the existing Go HTML parser. It is best effort; no browser/script
-  execution, image download, PDF parsing or unrelated asset fetch is performed.
+- Downloads and converted documents are capped at 4 MiB. HTML decoding uses
+  declared encodings. Markdown conversion is best effort: it prefers
+  main/article content, preserves common structure (including tables and code),
+  and omits scripts/navigation/forms. No browser, script execution, PDF parsing
+  or separate asset fetch.
 - A shared runtime cache retains at most eight documents / 16 MiB, expires after
   15 minutes, and evicts oldest entries. Compaction preserves it; explicit
   session changes discard it. An expired/evicted/foreign ID is an explicit
@@ -1002,22 +888,17 @@ Fetch HTTP(S) text or inspect a retained immutable document without refetching.
   unsupported. A recommendation identifies an existing option ID, with optional
   explanation in that option's description. Invalid recommendation IDs fail
   validation; omitted recommendations are valid.
-- The terminal form replaces the input area, keeping conversation context
-  visible. Ctrl+U/D scroll the conversation; PgUp/PgDn scroll the question body.
-  The form shows question tabs and a final Submit tab. Tab/Shift+Tab switches
-  tabs; Left/Right also switches tabs outside text editing. Up/Down focuses
-  options. Enter selects an option or finishes text editing and advances to the
-  next tab (Submit after the last question). Choosing Other opens custom entry
-  instead. Space selects without advancing. Selecting an option replaces the
-  previous choice and does not toggle it off. Recommendations start focused but
-  unselected. Custom text and selected options are mutually exclusive answers;
-  drafts survive switching tabs and answer type. Free-form answers use the main
-  input's cursor, word/line and kill/yank keys, plus Ctrl+X E for the external
-  editor. Left/Right moves the text caret; Shift+Enter inserts a newline when
-  the terminal reports it distinctly. Each answer has its own draft and kill
-  buffer. Edited text must remain valid UTF-8 and within 16 KiB; rejected edits
-  preserve text, cursor and kill buffer. Only Enter on Submit sends the round.
-  Missing answers return focus to the first unanswered question.
+- The form keeps the conversation visible. Tab/Shift+Tab and Left/Right (outside
+  text editing) switch tabs; Up/Down focuses options. Ctrl+U/D scrolls the
+  conversation; PgUp/PgDn scrolls the question. Recommendations start focused,
+  not selected. Space selects without advancing; Enter selects or finishes
+  editing and advances. Other opens custom entry. Choices replace, rather than
+  toggle, answers; drafts survive switching tabs and answer type.
+- Custom entry uses main-input editing keys, including Ctrl+X E for the external
+  editor and Shift+Enter for newline where the terminal supports it. Each answer
+  has its own draft and kill buffer; rejected invalid UTF-8 or oversized edits
+  leave them and the caret unchanged. Only Enter on Submit sends the round;
+  missing answers return focus to the first unanswered item.
 - Esc leaves custom editing first, then dismisses without answering.
   `/questions` reopens the pending round with its drafts; an optional `FORM_ID`
   must match it. The next normal user message settles a dismissed call and
@@ -1046,16 +927,15 @@ Fetch HTTP(S) text or inspect a retained immutable document without refetching.
 - The available-skills list includes embedded bundled skills even when those
   files are absent from disk. Project skills override user skills, which
   override bundled skills of the same name.
-- Opening YAML frontmatter may specify `roles: [main, child, aside]`, or a
-  nonempty subset. Omit `roles` for all roles; unknown/duplicate roles, empty
-  lists and malformed frontmatter fail discovery. Frontmatter permits one YAML
-  mapping. Bounds: 64 KiB of YAML source between delimiters, excluding the final
-  newline before the closing delimiter; 256 pairs per mapping, including nested
-  metadata; 4096 syntax nodes including the root, keys and aliases, excluding
-  the document wrapper and alias targets. Local skill documents are limited to 1
-  MiB. Plain Markdown is supported. The selected definition controls
-  eligibility; a denied role does not fall back to a lower-precedence
-  definition. The bundled `file-based-plan` is main-only.
+- Plain Markdown is supported. Optional YAML frontmatter is one mapping and may
+  restrict `roles` to a nonempty subset of `[main, child, aside]`; omission
+  allows all roles. Unknown/duplicate roles and malformed metadata fail
+  discovery. The selected definition controls eligibility; denial never falls
+  back to a lower-precedence skill. Bundled `file-based-plan` is main-only.
+- Local skill files are limited to 1 MiB. YAML limits are 64 KiB between
+  delimiters (excluding the final newline), 256 pairs per mapping (including
+  nested mappings), and 4096 syntax nodes (excluding the document wrapper and
+  alias targets).
 - Catalog metadata is captured at startup. Loading checks both those
   restrictions and the current selected file, so edits can revoke access
   immediately. Broadening access beyond startup restrictions or refreshing
@@ -1115,17 +995,11 @@ Fetch HTTP(S) text or inspect a retained immutable document without refetching.
 
 ## Async messages sent to the model
 
-Job handles are scoped to the current runtime and do not survive its end. Job
-read access and control have distinct scopes; see [job access](#job-list). Saved
-history and external-run records remain; externally owned workloads continue
-independently. The UI records terminal status. Foreground shell exits return
-results without `job_exit`; background shell and watch jobs always notify,
-including shells moved to background with Ctrl+B or after their foreground wait
-expires. Teardown suppresses model wakeups, not diagnostic recording. Completion
-notices include the exact `job_id`, job `kind`, optional display `label`,
-selected stdout/stderr, truncation/selection metadata and known exit code or
-signal. Labels are cosmetic; use `job_id` for follow-up tools. Coding children
-always deliver their turn event.
+Foreground shell exits return results without `job_exit`. Background shell and
+watch jobs notify exactly once, including shells promoted by Ctrl+B or
+foreground wait expiry, even if completion races promotion. Teardown suppresses
+model wakeups, not diagnostic recording. Use `job_id` for follow-ups; labels are
+cosmetic.
 
 Main and child runtime-event backlogs retain compact durable source references
 and drain in bounded admission batches (32 events / 2048 estimated tokens;
@@ -1144,11 +1018,10 @@ completion; failed admission consumes nothing. Human steering remains separate
 from this output budget. Committed child-message delivery receipts also wake an
 awaiting main agent.
 
-Events arrive at the owning actor's next model boundary or resume its awaiting
-inference as user-role messages using typed metadata/raw-payload blocks or YAML
-inside `<runtime_notification>`. The canonical semantic type determines role and
-presentation; payload text does not control authority. Projection preserves
-event-specific fields but omits `message_type` and source `event_seq`. See
+Events arrive at the owning actor's next model boundary or resume awaiting
+inference. They use user-role typed metadata/raw-payload blocks or YAML inside
+`<runtime_notification>`. Payload text cannot change the event's authority.
+Projection omits `message_type` and source `event_seq`. See
 [message shapes](system_prompt.md#message-shapes).
 
 ```xml
@@ -1159,42 +1032,19 @@ type: job_exit
 </runtime_notification>
 ```
 
-Coding child events use the same ordering/delivery contract:
+| Type                  | Payload and delivery                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `job_exit`            | `job_id`, kind, status, optional label, selected streams and truncation metadata, known exit code or signal. |
+| `child_compacted`     | `child_id`, `turn_id`, `context_tokens_estimate`; emitted only after successful handoff.                     |
+| `child_turn_finished` | [Assignment snapshot](#subagent); carried by the foreground result or enqueued once for main.                |
+| `wakeup`              | `wakeup_id` and `message`.                                                                                   |
+| `job_read_grants`     | `job_ids`, alongside assignment/steering guidance; routing IDs are not projected.                            |
 
-```xml
-<runtime_notification>
-child_id: c7
-context_tokens_estimate: 12000
-turn_id: t3
-type: child_compacted
-</runtime_notification>
-```
+Human and parent steering enclose original instructions directly in `<steer>`
+and update the current task, not start another assignment. `/btw` stays UI-only.
 
-```xml
-<runtime_notification>
-answer: Verified the fixture.
-assignment_status: completed
-child_id: c7
-child_state: closed
-child_turn_id: t3
-job_id: j9
-persistent: false
-result_entry_id: 123
-type: child_turn_finished
-</runtime_notification>
-```
-
-Wakeups use the same wrapper with `type: wakeup`, `wakeup_id` and `message`.
-Human and parent steering instead enclose original instructions directly in
-`<steer>`, updating the current task rather than starting another assignment.
-Optional read grants accompany assignment/steering instructions as a
-`job_read_grants` notification with `job_ids`; routing IDs remain
-canonical-only.
-
-- A foreground child result carries its finish event; otherwise enqueue one main
-  message. Emit `child_compacted` only after successful handoff. Payloads
-  reference committed immutable results; sequence, not wall-clock time or later
-  child state, determines order. `/btw` stays UI-only.
+- Event order follows committed sequence, not wall-clock time or later child
+  state. Payloads reference immutable results.
 - Commit history before delivery. Tool results and later messages are distinct
   events visible in the TUI/model conversation. The live pending queue is
   memory-only; semantic event bodies and admitted delivery IDs are durable.
@@ -1203,10 +1053,7 @@ canonical-only.
   not replay copied notices. Session switch/exit discards the live queue;
   explicit [compaction-boundary loads](compaction.md#reload-recovery) recover
   undelivered durable events with fresh ownership, never live work.
-- Schema-8 history stores child completions as `outcome` and `context_state`.
-  Session projects live and recovered completions identically to the API fields
-  above; migrated `context_state:"unknown"` omits `child_state`, never inferring
-  liveness. Legacy conversion occurs only in startup migration 7 → 8, not
-  runtime reads. Original provider requests, tool results, model messages and
-  archive files retain their saved spelling. See the
+- Recovered child completions use the same fields as live delivery, omitting
+  `child_state` when historical state is unknown. Saved requests, results,
+  messages and archives keep their original spelling. See the
   [storage contract](design.md#minimal-sqlite-schema).

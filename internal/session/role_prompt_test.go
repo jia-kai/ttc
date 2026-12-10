@@ -156,7 +156,7 @@ func TestAsideAdmissionPreservesFullMainSystemDespiteLocalBudget(t *testing.T) {
 			Tools: r.Tools.Definitions(), Messages: messages, OutputTokens: r.selection.Model.Budget.OutputAllowance,
 		},
 	}
-	admitted, _, err := r.admitChild(context.Background(), task, messages, contextCursor{})
+	admitted, _, err := r.admitChild(context.Background(), task, messages, contextCursor{}, llm.LivePrefix{})
 	if err != nil {
 		t.Fatal("aside admission rejected the locally oversized main prompt", err)
 	}

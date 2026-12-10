@@ -149,9 +149,12 @@ func TestBackgroundChildFrozenSelectionAcrossCompaction(t *testing.T) {
 	frozen := r.selection
 	started, release := make(chan struct{}), make(chan struct{})
 	childCycle := 0
-	p := &childProvider{}
+	var childPrior llm.PreparedInput
+	p := &childProvider{estimate: estimateAssignmentTestPrefix}
 	p.stream = func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
 		if strings.HasPrefix(req.ConversationID, "main/child_") {
+			checkAssignmentTestPrefix(t, req, childPrior)
+			childPrior = req.Prepared
 			var latest runtimeContext
 			for _, message := range req.Messages {
 				if message.Role() == "developer" && message.Type.IsRuntime() {

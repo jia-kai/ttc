@@ -7,6 +7,21 @@ LLMScriptNoTools: script returned tools to a no-tools request
 LLMInvalidMeasuredUsage: invalid measured token usage
 LLMInvalidTokenCheckpoint: invalid token checkpoint version or count
 LLMInvalidTokenFingerprint: invalid token checkpoint fingerprint
+LLMPrefixBinding: "bind conversation input prefix: %w"
+LLMPrefixChangedHeader:
+  conversation input configuration changed without rebuilding the prefix
+LLMPrefixTruncated:
+  conversation input was truncated without rebuilding the prefix
+LLMPrefixChangedMessage:
+  "conversation input message %d changed without rebuilding the prefix"
+LLMPrefixLostPreparation:
+  provider did not return a preparation for an existing input prefix
+LLMPrefixInvalidNativeExtension:
+  provider preparation did not extend the existing native input sequence
+LLMNativeSequenceInvalidHeader: native sequence header is not a JSON object
+LLMNativeSequenceDuplicateField:
+  native sequence header already contains the array field
+LLMNativeSequenceInvalidItem: invalid native sequence item JSON
 LLMInputTokenOverflow: input token estimate overflow
 LLMEstimateInputMessage: "estimate input message %d: %w"
 LLMInvalidMessageType: "invalid message type %q"

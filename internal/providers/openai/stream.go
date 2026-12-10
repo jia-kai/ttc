@@ -2,7 +2,6 @@ package openai
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -36,6 +35,14 @@ func (a *Adapter) observeBoundary(req llm.Request, attempt int, direction string
 	if req.Observe == nil {
 		return nil
 	}
+	return a.observeOwnedBoundary(req, attempt, direction, append(json.RawMessage(nil), payload...))
+}
+
+// observeOwnedBoundary transfers ownership of payload to the observer.
+func (a *Adapter) observeOwnedBoundary(req llm.Request, attempt int, direction string, payload json.RawMessage) error {
+	if req.Observe == nil {
+		return nil
+	}
 	document, err := a.InspectBoundary(direction, payload)
 	if err != nil {
 		// Inspection is a readable projection, not protocol validation. Preserve
@@ -51,7 +58,7 @@ func (a *Adapter) observeBoundary(req llm.Request, attempt int, direction string
 		}}}
 	}
 	err = req.Observe(llm.BoundaryEvent{
-		Attempt: attempt, Direction: direction, Payload: append(json.RawMessage(nil), payload...), Inspection: &document,
+		Attempt: attempt, Direction: direction, Payload: payload, Inspection: &document,
 	})
 	if err != nil {
 		return &callbackError{err: err}
@@ -144,11 +151,10 @@ type nativeReasoning struct {
 	Summary string `json:"summary"`
 }
 
-type nativeRequest struct {
+type nativeRequestHeader struct {
 	Model             string           `json:"model"`
 	ServiceTier       string           `json:"service_tier"`
 	Instructions      string           `json:"instructions"`
-	Input             []map[string]any `json:"input"`
 	Tools             []nativeTool     `json:"tools"`
 	ToolChoice        string           `json:"tool_choice"`
 	ParallelToolCalls bool             `json:"parallel_tool_calls"`
@@ -159,55 +165,63 @@ type nativeRequest struct {
 	Reasoning         *nativeReasoning `json:"reasoning,omitempty"`
 }
 
-func wire(ctx context.Context, req llm.Request, resolve func(context.Context, llm.BinaryFile) (llm.BinaryPayload, error)) ([]byte, error) {
-	body, err := prepareWire(ctx, req, resolve)
-	if err != nil {
-		return nil, err
+func requestHeader(req llm.Request) nativeRequestHeader {
+	tools := make([]nativeTool, 0, len(req.Tools))
+	// Keep supplied schemas in the cache prefix even when tool choice is disabled.
+	for _, t := range req.Tools {
+		tools = append(tools, nativeTool{Type: "function", Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
-	return marshalWire(req, body)
+	body := nativeRequestHeader{Model: req.Selection.Model.RequestID(), ServiceTier: "default", Instructions: req.System, Tools: tools, ToolChoice: "auto", ParallelToolCalls: true, Stream: true, PromptCacheKey: req.ConversationID, Include: []string{"reasoning.encrypted_content"}}
+	if req.Selection.Model.ServiceTier != "" {
+		body.ServiceTier = req.Selection.Model.ServiceTier
+	}
+	if req.Selection.Variant != "" && (req.Selection.Variant != "none" || req.Selection.Model.SupportsReasoning) {
+		body.Reasoning = &nativeReasoning{Effort: req.Selection.Variant, Summary: "auto"}
+	}
+	if req.NoTools {
+		body.ToolChoice = "none"
+	}
+	return body
 }
 
-// prepareWire is the shared native projection for streaming and estimation.
-// Its maps and slices belong to this call and are never retained by the cache.
-func prepareWire(ctx context.Context, req llm.Request, resolve func(context.Context, llm.BinaryFile) (llm.BinaryPayload, error)) (*nativeRequest, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if req.Selection.Provider != "openai" || req.Selection.Model.RequestID() == "" {
-		return nil, errors.New(prompts.OpenAISelectionRequired)
-	}
-	input := []map[string]any{}
-	for _, m := range llm.ContextFor(req.Selection, req.Messages) {
+// projectInput projects only the supplied canonical suffix, emitting each item
+// before proceeding so already encoded binary payloads need not stay in maps.
+func projectInput(ctx context.Context, selection llm.Selection, messages []llm.Message, resolve func(context.Context, llm.BinaryFile) (llm.BinaryPayload, error), emit func(map[string]any) error) error {
+	for _, m := range llm.ContextFor(selection, messages) {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
 		for _, file := range m.Files {
 			mt := file.MIMEType
 			if mt != "" {
-				if _, err := supportedBinaryType(req.Selection.Model, mt, file.Bytes); err != nil {
-					return nil, err
+				if _, err := supportedBinaryType(selection.Model, mt, file.Bytes); err != nil {
+					return err
 				}
-			} else if !req.Selection.Model.Images {
-				return nil, errors.New(prompts.OpenAIImagesUnsupported)
+			} else if !selection.Model.Images {
+				return errors.New(prompts.OpenAIImagesUnsupported)
 			}
 		}
 		if m.State != nil {
 			if len(m.Files) > 0 {
-				return nil, errors.New(prompts.OpenAIReplayBinaryUnsupported)
+				return errors.New(prompts.OpenAIReplayBinaryUnsupported)
 			}
 			if err := m.Validate(); err != nil {
-				return nil, fmt.Errorf(prompts.OpenAIProjectModelMessage, err)
+				return fmt.Errorf(prompts.OpenAIProjectModelMessage, err)
 			}
 			items, err := replayItems(m)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			input = append(input, items...)
+			for _, item := range items {
+				if err := emit(item); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		content, err := m.ModelContent()
 		if err != nil {
-			return nil, fmt.Errorf(prompts.OpenAIProjectModelMessage, err)
+			return fmt.Errorf(prompts.OpenAIProjectModelMessage, err)
 		}
 		m.Content = content
 		if m.Type == llm.TypeToolResult {
@@ -215,15 +229,17 @@ func prepareWire(ctx context.Context, req llm.Request, resolve func(context.Cont
 			if len(m.Files) > 0 {
 				parts := []any{map[string]any{"type": "input_text", "text": m.Content}}
 				for _, im := range m.Files {
-					part, err := binaryPart(ctx, im, req.Selection.Model, "input_text", resolve)
+					part, err := binaryPart(ctx, im, selection.Model, "input_text", resolve)
 					if err != nil {
-						return nil, fmt.Errorf(prompts.OpenAIToolBinaryFile, m.CallID, err)
+						return fmt.Errorf(prompts.OpenAIToolBinaryFile, m.CallID, err)
 					}
 					parts = append(parts, part)
 				}
 				output = parts
 			}
-			input = append(input, map[string]any{"type": "function_call_output", "call_id": m.CallID, "output": output})
+			if err := emit(map[string]any{"type": "function_call_output", "call_id": m.CallID, "output": output}); err != nil {
+				return err
+			}
 			continue
 		}
 		if m.Content != "" || len(m.Files) > 0 {
@@ -236,9 +252,9 @@ func prepareWire(ctx context.Context, req llm.Request, resolve func(context.Cont
 				content = append(content, map[string]any{"type": kind, "text": m.Content})
 			}
 			for _, im := range m.Files {
-				part, err := binaryPart(ctx, im, req.Selection.Model, kind, resolve)
+				part, err := binaryPart(ctx, im, selection.Model, kind, resolve)
 				if err != nil {
-					return nil, fmt.Errorf(prompts.OpenAIMessageBinaryFile, m.Role(), err)
+					return fmt.Errorf(prompts.OpenAIMessageBinaryFile, m.Role(), err)
 				}
 				content = append(content, part)
 			}
@@ -246,41 +262,20 @@ func prepareWire(ctx context.Context, req llm.Request, resolve func(context.Cont
 			if m.Type == llm.TypeAssistant && m.Phase != "" {
 				message["phase"] = m.Phase
 			}
-			input = append(input, message)
+			if err := emit(message); err != nil {
+				return err
+			}
 		}
 		for _, c := range m.Calls {
 			if !json.Valid(c.Arguments) {
-				return nil, errors.New(prompts.OpenAIInvalidHistoryCallJSON)
+				return errors.New(prompts.OpenAIInvalidHistoryCallJSON)
 			}
-			input = append(input, map[string]any{"type": "function_call", "call_id": c.ID, "name": c.Name, "arguments": string(c.Arguments)})
+			if err := emit(map[string]any{"type": "function_call", "call_id": c.ID, "name": c.Name, "arguments": string(c.Arguments)}); err != nil {
+				return err
+			}
 		}
 	}
-	tools := []nativeTool{}
-	// Keep supplied schemas in the cache prefix even when tool choice is disabled.
-	for _, t := range req.Tools {
-		tools = append(tools, nativeTool{Type: "function", Name: t.Name, Description: t.Description, Parameters: t.Parameters})
-	}
-	body := &nativeRequest{Model: req.Selection.Model.RequestID(), ServiceTier: "default", Instructions: req.System, Input: input, Tools: tools, ToolChoice: "auto", ParallelToolCalls: true, Stream: true, PromptCacheKey: req.ConversationID, Include: []string{"reasoning.encrypted_content"}}
-	if req.Selection.Model.ServiceTier != "" {
-		body.ServiceTier = req.Selection.Model.ServiceTier
-	}
-	if req.Selection.Variant != "" && (req.Selection.Variant != "none" || req.Selection.Model.SupportsReasoning) {
-		body.Reasoning = &nativeReasoning{Effort: req.Selection.Variant, Summary: "auto"}
-	}
-	if req.NoTools {
-		body.ToolChoice = "none"
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return body, nil
-}
-
-func marshalWire(req llm.Request, body *nativeRequest) ([]byte, error) {
-	if err := validateConversationID(req.ConversationID); err != nil {
-		return nil, err
-	}
-	return json.Marshal(body)
+	return ctx.Err()
 }
 
 func validateConversationID(id string) error {
@@ -351,10 +346,12 @@ func (a *Adapter) Stream(ctx context.Context, req llm.Request, emit func(llm.Str
 			}
 			continue
 		}
-		h, e := http.NewRequestWithContext(ctx, "POST", a.BaseURL+"/responses", bytes.NewReader(body))
+		h, e := http.NewRequestWithContext(ctx, "POST", a.BaseURL+"/responses", body.Reader())
 		if e != nil {
 			return e
 		}
+		h.ContentLength = int64(body.Len())
+		h.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(body.Reader()), nil }
 		if (h.URL.Scheme != "http" && h.URL.Scheme != "https") || h.URL.Host == "" {
 			return errors.New(prompts.OpenAIEndpointHTTPHostRequired)
 		}
@@ -375,8 +372,10 @@ func (a *Adapter) Stream(ctx context.Context, req llm.Request, emit func(llm.Str
 				}
 			}
 		}
-		if err := a.observeBoundary(req, attempt+1, "request", body); err != nil {
-			return err
+		if req.Observe != nil {
+			if err := a.observeOwnedBoundary(req, attempt+1, "request", body.CloneBytes()); err != nil {
+				return err
+			}
 		}
 		exchange := newResponseExchange(ctx, a.Cancel, a.idleTimeout)
 		resp, upstreamErr := a.Client.Do(h.WithContext(exchange.ctx))

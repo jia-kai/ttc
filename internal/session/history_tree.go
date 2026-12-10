@@ -40,5 +40,9 @@ func (r *Runtime) restoreBranch(entryID int64) error {
 	if err != nil {
 		return err
 	}
-	return r.Workspace.Restore(r.ctx, target)
+	if err := r.Workspace.Restore(r.ctx, target); err != nil {
+		return err
+	}
+	r.resetMainPrefix()
+	return nil
 }

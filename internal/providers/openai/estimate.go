@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -59,74 +60,27 @@ type preparedTokenPrefix struct {
 // preparedOpenAIInput owns the exact wire bytes measured by its checkpoint.
 // Neither its payload nor its canonical binding can be mutated by callers.
 type preparedOpenAIInput struct {
-	body    []byte
+	body    llm.NativeSequence
 	tokens  preparedTokenInput
-	binding [sha256.Size]byte
+	binding llm.PrefixBinding
+	noTools bool
 }
 
 func (*preparedOpenAIInput) Provider() string { return "openai" }
 
-// requestBinding checks mutable canonical input without resolving attachments or
-// repeating native projection. Retry bookkeeping and callbacks are not input.
-func requestBinding(req llm.Request) ([sha256.Size]byte, error) {
-	type bindingCall struct{ ID, Name, Arguments string }
-	type bindingMessage struct {
-		Role, Content, Phase, CallID string
-		Calls                        []bindingCall
-		Files                        []llm.BinaryFile
-		State                        *llm.ReplayState
-	}
-	messages := make([]bindingMessage, 0, len(req.Messages))
-	for _, message := range llm.ContextFor(req.Selection, req.Messages) {
-		content, err := message.ModelContent()
-		if err != nil {
-			return [sha256.Size]byte{}, err
-		}
-		binding := bindingMessage{Role: message.Role(), Content: content, CallID: message.CallID, State: message.State}
-		if len(message.Files) > 0 {
-			binding.Files = message.Files
-		}
-		if message.Type == llm.TypeAssistant {
-			binding.Phase = message.Phase
-		}
-		for _, call := range message.Calls {
-			// Arguments are native strings, so preserve their whitespace. Tool
-			// schemas and replay items instead use normalized JSON on the wire.
-			binding.Calls = append(binding.Calls, bindingCall{call.ID, call.Name, string(call.Arguments)})
-		}
-		messages = append(messages, binding)
-	}
-	tools := make([]nativeTool, 0, len(req.Tools))
-	for _, tool := range req.Tools {
-		tools = append(tools, nativeTool{Type: "function", Name: tool.Name, Description: tool.Description, Parameters: tool.Parameters})
-	}
-	tier := req.Selection.Model.ServiceTier
-	if tier == "" {
-		tier = "default"
-	}
-	var reasoning *nativeReasoning
-	if variant := req.Selection.Variant; variant != "" && (variant != "none" || req.Selection.Model.SupportsReasoning) {
-		reasoning = &nativeReasoning{Effort: variant, Summary: "auto"}
-	}
-	value := struct {
-		Conversation, Provider, Model, Tier, System string
-		Reasoning                                   *nativeReasoning
-		Messages                                    []bindingMessage
-		Tools                                       []nativeTool
-		NoTools                                     bool
-	}{req.ConversationID, req.Selection.Provider, req.Selection.Model.RequestID(), tier, req.System, reasoning, messages, tools, req.NoTools}
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return [sha256.Size]byte{}, fmt.Errorf(prompts.OpenAIBindPreparedInput, err)
-	}
-	return sha256.Sum256(encoded), nil
-}
+func (p *preparedOpenAIInput) NativeSequence() llm.NativeSequence { return p.body }
 
 func (a *Adapter) preparedInput(ctx context.Context, req llm.Request) (*preparedOpenAIInput, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	binding, err := requestBinding(req)
+	if req.Selection.Provider != "openai" || req.Selection.Model.RequestID() == "" {
+		return nil, errors.New(prompts.OpenAISelectionRequired)
+	}
+	if req.Prefix != nil && req.Prepared != nil {
+		return nil, errors.New(prompts.OpenAIConflictingInputHandles)
+	}
+	binding, err := llm.BindPrefix(req)
 	if err != nil {
 		return nil, err
 	}
@@ -136,27 +90,65 @@ func (a *Adapter) preparedInput(ctx context.Context, req llm.Request) (*prepared
 		if !ok || prepared == nil {
 			return nil, errors.New(prompts.OpenAIForeignPreparedInput)
 		}
-		if binding != prepared.binding {
+		suffixStart, err := prepared.binding.Extend(binding)
+		if err != nil || suffixStart != len(req.Messages) || req.NoTools != prepared.noTools {
 			return nil, errors.New(prompts.OpenAIChangedPreparedInput)
 		}
 		return prepared, nil
 	}
-	native, err := prepareWire(ctx, req, a.resolveBinary)
+	var prior *preparedOpenAIInput
+	var suffixStart int
+	if req.Prefix != nil {
+		var ok bool
+		prior, ok = req.Prefix.(*preparedOpenAIInput)
+		if !ok || prior == nil {
+			return nil, errors.New(prompts.OpenAIForeignPreparedInput)
+		}
+		suffixStart, err = prior.binding.Extend(binding)
+		if err != nil {
+			return nil, err
+		}
+	}
+	prepared, err := prepareWire(ctx, req, a.resolveBinary, prior, suffixStart)
 	if err != nil {
 		return nil, err
 	}
-	tokens, err := prepareTokenInput(ctx, native)
+	prepared.binding = binding
+	return prepared, nil
+}
+
+// prepareWire encodes the request after the canonical suffix start is validated.
+func prepareWire(ctx context.Context, req llm.Request, resolve func(context.Context, llm.BinaryFile) (llm.BinaryPayload, error), prior *preparedOpenAIInput, suffixStart int) (*preparedOpenAIInput, error) {
+	header := requestHeader(req)
+	var tokens preparedTokenInput
+	var priorBody llm.NativeSequence
+	if prior == nil {
+		var err error
+		tokens, err = prepareTokenHeader(header)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		priorBody = prior.body
+		tokens = prior.tokens
+		tokens.prefixes = slices.Clone(tokens.prefixes)
+	}
+	body, err := llm.AppendNativeSequence(ctx, header, "input", priorBody, func(appendItem func(json.RawMessage) error) error {
+		return projectInput(ctx, req.Selection, req.Messages[suffixStart:], resolve, func(item map[string]any) error {
+			encoded, err := json.Marshal(item)
+			if err != nil {
+				return fmt.Errorf(prompts.OpenAIPrepareInputItem, err)
+			}
+			if err := tokens.appendItem(item, encoded); err != nil {
+				return err
+			}
+			return appendItem(encoded)
+		})
+	})
 	if err != nil {
 		return nil, err
 	}
-	body, err := json.Marshal(native)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return &preparedOpenAIInput{body: body, tokens: tokens, binding: binding}, nil
+	return &preparedOpenAIInput{body: body, tokens: tokens, noTools: req.NoTools}, nil
 }
 
 func (p preparedTokenInput) checkpoint() llm.TokenCheckpoint {
@@ -258,10 +250,7 @@ func (c *inputTokenCache) estimate(prepared preparedTokenInput) (llm.InputEstima
 	return result, nil
 }
 
-func prepareTokenInput(ctx context.Context, native *nativeRequest) (preparedTokenInput, error) {
-	if err := ctx.Err(); err != nil {
-		return preparedTokenInput{}, err
-	}
+func prepareTokenHeader(native nativeRequestHeader) (preparedTokenInput, error) {
 	// Include only input encoding configuration. Tier, reasoning effort, tool
 	// choice and transport/cache affinity flags do not change input occupancy.
 	header := struct {
@@ -290,34 +279,26 @@ func prepareTokenInput(ctx context.Context, native *nativeRequest) (preparedToke
 			return preparedTokenInput{}, err
 		}
 	}
-	chain := prepared.compatible
-	input := native.Input
-	prepared.prefixes = make([]preparedTokenPrefix, 1, len(input)+1)
-	prepared.prefixes[0] = preparedTokenPrefix{exact: chain, local: local}
-	for _, item := range input {
-		if err := ctx.Err(); err != nil {
-			return preparedTokenInput{}, err
-		}
-		encoded, err := json.Marshal(item)
-		if err != nil {
-			return preparedTokenInput{}, fmt.Errorf(prompts.OpenAIPrepareInputItem, err)
-		}
-		itemHash := sha256.Sum256(encoded)
-		var link [sha256.Size * 2]byte
-		copy(link[:], chain[:])
-		copy(link[sha256.Size:], itemHash[:])
-		chain = sha256.Sum256(link[:])
-		count, err := nativeItemTokens(item)
-		if err != nil {
-			return preparedTokenInput{}, err
-		}
-		local, err = tokenSum(local, count)
-		if err != nil {
-			return preparedTokenInput{}, err
-		}
-		prepared.prefixes = append(prepared.prefixes, preparedTokenPrefix{exact: chain, local: local})
-	}
+	prepared.prefixes = []preparedTokenPrefix{{exact: prepared.compatible, local: local}}
 	return prepared, nil
+}
+
+func (p *preparedTokenInput) appendItem(item map[string]any, encoded []byte) error {
+	previous := p.prefixes[len(p.prefixes)-1]
+	count, err := nativeItemTokens(item)
+	if err != nil {
+		return err
+	}
+	local, err := tokenSum(previous.local, count)
+	if err != nil {
+		return err
+	}
+	itemHash := sha256.Sum256(encoded)
+	var link [sha256.Size * 2]byte
+	copy(link[:], previous.exact[:])
+	copy(link[sha256.Size:], itemHash[:])
+	p.prefixes = append(p.prefixes, preparedTokenPrefix{exact: sha256.Sum256(link[:]), local: local})
+	return nil
 }
 
 func textTokens(text string) int { return len(text)/3 + (len(text)%3+2)/3 }

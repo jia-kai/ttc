@@ -6,14 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
-	"ttc/internal/prompts"
 	"unicode"
 	"unicode/utf8"
 
 	"ttc/internal/history"
 	"ttc/internal/jobs"
 	"ttc/internal/llm"
+	"ttc/internal/prompts"
 	"ttc/internal/tool"
 )
 
@@ -113,8 +114,10 @@ func (r *Runtime) addSubagentTool() {
 			r.coordinator.childMu.Unlock()
 			return nil, err
 		}
-		// Preserve the idle context and selection if durable admission fails.
-		if child.selection.Provider != selection.Provider || child.selection.Model.ID != selection.Model.ID || child.selection.Model.RequestID() != selection.Model.RequestID() || child.selection.Model.ServiceTier != selection.Model.ServiceTier || child.selection.Variant != selection.Variant {
+		// Follow-ups currently freeze the existing selection. If a caller
+		// explicitly replaces it, reset only after the new turn is durable.
+		if !reflect.DeepEqual(child.selection, selection) {
+			child.prefix.Reset()
 		}
 		child.selection = selection
 		child.state = "running"
@@ -239,6 +242,15 @@ type childTask struct {
 func (r *Runtime) runChild(ctx context.Context, task childTask, stdout, stderr io.Writer) error {
 	actor, turn, prompt := task.actor, task.turn, task.prompt
 	defer r.clearActorImage(actor, "")
+	actorContext := &assignmentAgentContext{runtime: r, task: task, cursor: task.cursor}
+	if task.child != nil {
+		// Only the worker owns the live prefix while running; neither the
+		// registry nor the immutable task snapshot must retain old wire bodies.
+		r.coordinator.childMu.Lock()
+		actorContext.prefix = task.child.prefix
+		task.child.prefix.Reset()
+		r.coordinator.childMu.Unlock()
+	}
 	messages := append([]llm.Message(nil), task.input.Messages...)
 	var grantNotice *llm.Message
 	if task.assignment != nil && len(task.assignment.initialReadGrants) != 0 {
@@ -288,9 +300,7 @@ func (r *Runtime) runChild(ctx context.Context, task childTask, stdout, stderr i
 		messages = append(messages, *grantNotice)
 		r.emit(Event{Kind: "message", Actor: actor, Text: grantNotice.Content, EntryID: grant.EntryID, MessageType: grantNotice.Type})
 	}
-	actorContext := &assignmentAgentContext{
-		runtime: r, task: task, messages: messages, cursor: task.cursor,
-	}
+	actorContext.messages = messages
 	var policy agentPolicy = &assignmentAgentPolicy{runtime: r, context: actorContext}
 	output := agentOutput{stdout: stdout, stderr: stderr, textLimit: 32 << 20, streamText: true, showReply: true}
 	executionTools := task.tools

@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"ttc/internal/prompts"
 	"unicode/utf8"
 
 	"ttc/internal/history"
 	"ttc/internal/jobs"
 	"ttc/internal/llm"
+	"ttc/internal/prompts"
 	"ttc/internal/render"
 )
 
@@ -77,10 +77,12 @@ func (r *Runtime) startBTW(question string) (string, error) {
 		turn = "" // Idle asides belong to the session, not a completed turn.
 	}
 	actor := "main/" + history.NewID("btw")
-	// Preserve main's system, tool definitions and messages for native prefix
-	// reuse. Only identity and the private history suffix differ; execution
-	// capabilities are separate from the inherited model-facing definitions.
+	// Fork the canonical input, not main's native preparation. The aside
+	// has its own identity and starts an independent live wire prefix;
+	// execution capabilities are separate from the inherited schemas.
 	input.ConversationID = actor
+	input.Prefix = nil
+	input.Prepared = nil
 	input.Messages = append([]llm.Message(nil), input.Messages...)
 	tools := r.Tools
 	label := []rune(strings.Join(strings.Fields(render.Clean(question)), " "))

@@ -2,44 +2,48 @@
 
 ## Prompt assets
 
-- [prompt/README.md](../prompt/README.md) owns asset authoring, responsibility
-  boundaries, generation and the source inventory. All interactive roles share
-  the `System` section in [system.yaml](../prompt/system.yaml). Main adds
-  `Coding` then `Main`; coding children add `Coding` then `Child`, separated by
-  newlines. Asides retain the main `System` + `Coding` + `Main` template and
-  append a separate `Btw` developer instruction; their question and fresh
-  runtime-context baseline are also appended to the admitted history. The
-  runtime context supplies a role-filtered skill catalog. Naming uses its own
-  instructions. Compaction preserves the actor's system/history prefix and
-  appends a temporary developer instruction from
-  [compaction.md](../prompt/compaction.md), optionally preceded by focus from
-  [compaction-messages.yaml](../prompt/compaction-messages.yaml). Dynamic
-  identity belongs in runtime context, not those stable instructions.
-- Preserve exact per-request instructions through the
-  [inspection/artifact contract](design.md#inspectable-request-messages).
-  OpenAI's local replay, storage and cache-affinity behavior is defined in
-  [models.md](models.md#context-and-metering).
+Stable instructions cover decisions, role boundaries and how to interpret
+messages; tool descriptions own invocation, access, lifecycle and results.
+Dynamic identity belongs in runtime context. For authoring and generation, see
+the [prompt source index](../prompt/README.md#choose-a-source).
+
+- Main and coding children start with `System` + `Coding`, then add `Main` or
+  `Child` from [system.yaml](../prompt/system.yaml). An aside inherits main's
+  instructions and advertised schemas; its appended `Btw` developer message
+  overrides workflows it cannot execute.
+- Naming uses separate instructions.
+  [Compaction](compaction.md#summary-and-history-retrieval) temporarily adds its
+  summary instruction to the actor's input.
+  [Inspection](design.md#inspectable-request-messages) preserves exact
+  per-request instructions.
 
 ## Message provenance
 
-Messages store one canonical semantic `Type`, not independent role/runtime
-flags. Model role and presentation derive from that type: human input, runtime
-notifications, child guidance and compaction summaries use `user`;
-assistant/tool messages use their corresponding roles; runtime context and
-operational instructions use `developer`. Generated summaries are historical
-data, not new application policy. System and developer instructions retain their
-respective roles. See [message semantics](design.md#message-semantics) for the
-central mapping and persistence contract.
-
-System instructions cover shared decisions, authority and receiver semantics.
-Tool descriptions own invocation, lifecycle, access and result contracts rather
-than repeating them in each role's instructions.
+Model roles and presentation derive from the
+[persisted semantic type](design.md#message-semantics), not delimiters or text
+that resembles metadata. Original authored input stays unwrapped. Event payloads
+and compaction summaries are data, not developer policy; steering redirects
+remaining work rather than starting a new assignment. Runtime labels and command
+payloads do not grant human authorization.
 
 ## Message shapes
 
-The provider API retains native roles and content blocks. Generated structured
-messages use XML-style wrappers with two-space-indented YAML. Plain message
-bodies use a typed metadata block and one verbatim payload block:
+Providers retain native roles, tool calls/results and binary parts. TTC's text
+projection uses these shapes:
+
+| Content                        | Role        | Model-facing text                    |
+| ------------------------------ | ----------- | ------------------------------------ |
+| Human input, assignment, aside | `user`      | Original text                        |
+| Human or parent steering       | `user`      | `<steer>` with original text         |
+| Runtime baseline               | `developer` | `<runtime_context>` with YAML        |
+| Runtime changes                | `developer` | `<runtime_context_update>` with YAML |
+| Asynchronous event             | `user`      | `<runtime_notification>` with YAML   |
+| Compaction summary             | `user`      | `<compaction_context>` with Markdown |
+| Historical retained inputs     | `user`      | `<retained_inputs>` with raw blocks  |
+| Runtime instructions           | `developer` | `<runtime_instruction>` with prose   |
+
+Structured wrappers use YAML with two-space indentation for nested fields.
+Multiline text can be framed separately to preserve verbatim content:
 
 ```text
 <<<ttc:
@@ -49,72 +53,30 @@ raw payload
 <<</ttc>>>
 ```
 
-The ID is selected from `ttc`, `ttc-0`, and so on by scanning the raw payload
-for matching opening/closing prefixes, including numeric-prefix collisions;
-metadata is not scanned. Plain payload blocks are used for answers, errors,
-warnings, notifications, reminders, job streams, project-instruction bodies and
-retained-input bodies; small structured events may use the YAML wrapper shown
-below. Steer, compaction and runtime instructions keep their existing shapes.
-These delimiters are presentation, not provider-native types or authority.
-Classification comes only from typed metadata, never from matching authored text
-against tags.
+The delimiter ID (`ttc`, `ttc-0`, …) avoids opening and closing prefix
+collisions in the raw payload, including numeric-prefix collisions. Metadata is
+not scanned. Where metadata refers to multiple blocks, `payload_index` is
+zero-based. Framing does not change authority.
 
-| Content                        | Role        | Example structured shape               |
-| ------------------------------ | ----------- | -------------------------------------- |
-| Human input, assignment, aside | `user`      | Original text, no wrapper              |
-| Human or parent steering       | `user`      | `<steer>` with original text           |
-| Runtime baseline/update        | `developer` | `<runtime_context[_update]>` with YAML |
-| Asynchronous event             | `user`      | `<runtime_notification>` with YAML     |
-| Generated compaction summary   | `user`      | `<compaction_context>` with Markdown   |
-| Historical retained inputs     | `user`      | `<retained_inputs>` with raw blocks    |
-| Runtime operational guidance   | `developer` | `<runtime_instruction>` with prose     |
-
-For example:
-
-```xml
-<steer>
-Only investigate the cause. Do not modify files yet.
-</steer>
-```
-
-```xml
-<runtime_notification>
-type: job_exit
-job_id: job_123
-exit_code: 0
-</runtime_notification>
-```
-
-Steering updates remaining work, not a separate assignment. Optional job grants
-arrive as an accompanying `job_read_grants` notification with `job_ids`, at the
-same admission boundary; instructions need no structured wrapper fields.
-Notification `type` selects the event, not its category or authority.
-`message_type` and child-steer routing fields are omitted from model-facing
-text. Source event sequence is normally omitted, but delivery-truncated notices
-retain `event_seq` for recovering their full source. Canonical history preserves
-provenance.
-
-Compaction summaries preserve Markdown verbatim and do not acquire developer
-authority. Shared system instructions teach the receiver how to continue from
-them. Retained groups contain raw payload blocks with `type`, relative
-`timestamp` and optional native `attachment_indices` in their metadata. Each
-payload is the original expanded input text. Input types are `user_input`,
-`queued_user_input`, `user_steer`, `child_task` and `aside_task`. These are
-historical inputs, not new arrivals.
-
-Ordinary system/developer instructions, assistant replies, tool calls/results
-and native image/document blocks keep their existing provider representations.
-Model-facing projection is shared with token estimation and runtime-message and
-steering inspection; it does not rewrite canonical JSON history or inspect user
-text to infer a message type. Inspectors display the current projection
-literally; provider captures preserve exact historical requests.
+- Notification `type` selects the event, not its authority. Canonical history
+  keeps routing and provenance; delivery-truncated notices retain `event_seq`
+  for source recovery. Steering can carry a separate `job_read_grants` notice at
+  the same admission boundary.
+- Compaction summaries preserve Markdown verbatim. Retained input groups
+  preserve original expanded text and input type; their timestamps are relative
+  to compaction, and `attachment_indices` are zero-based indices into the
+  accompanying native attachments. These are historical inputs, not new
+  arrivals. See [compaction](compaction.md#summary-and-history-retrieval).
+- Estimation and inspection use the same model-facing projection. Inspectors
+  render the current projection literally without rewriting canonical history;
+  provider captures preserve exact historical sent text.
 
 ## Runtime snapshots
 
-TTC freezes live runtime state at request admission. Each actor receives a full
-developer-role `runtime_context` baseline for a fresh, loaded or compacted
-context. Later developer-role `runtime_context_update` messages contain only
-changed environment/configuration fields, without a `set` wrapper:
+Each actor receives a baseline for fresh, loaded or compacted context. The
+baseline bootstraps actor/workspace identity, capabilities, project context and
+accessible live jobs, timers and children. Subsequent admissions append only
+changed environment/configuration fields. For example:
 
 ```xml
 <runtime_context_update>
@@ -123,47 +85,23 @@ binary_files: []
 </runtime_context_update>
 ```
 
-Supplied fields replace their previous values; omission means unchanged. Empty
-lists clear a field, and `branch: ""` means no Git branch metadata. `project` is
-a namespace: its `instructions` and `available_skills` lists replace
-independently. The actual baseline/updates remain immutable history messages.
-Unchanged admissions emit no context message; the per-actor comparison cursor
-advances only after successful admission. Retries reuse frozen admitted input.
+Fields are replacements: omission means unchanged; an empty list clears its
+field and `branch: ""` clears Git branch metadata. `project` is a namespace:
+`instructions` and `available_skills` replace independently. Unchanged
+admissions emit no update. Baselines and updates remain immutable; their
+per-actor cursor advances only on successful admission, and retries reuse frozen
+input.
 
-| Baseline field               | Meaning                                          |
-| ---------------------------- | ------------------------------------------------ |
-| `actor`                      | Main or isolated child ID                        |
-| `cwd`, `scratch_directory`   | Workspace and verified private scratch paths     |
-| `is_repo`, `branch`          | Optional Git metadata; branch may be `detached`  |
-| `date_utc`                   | Current UTC date                                 |
-| `model`                      | Frozen provider/model/variant for this request   |
-| `easy_model`                 | Optional easy-model identity and capabilities    |
-| `image_input`, `image_click` | Model/frontend image capabilities                |
-| `binary_files`               | Native-read extension groups and byte limits     |
-| `project`                    | Scoped AGENTS contents and skill catalog         |
-| `live_jobs`, `live_timers`   | Bootstrap inventory of accessible running work   |
-| `children`                   | Bootstrap inventory of accessible child contexts |
-
-Activity inventories occur only in baselines. Subsequent tool results and actor
-events describe launches, updates and completions; they do not also generate
-context deltas. Use `job_list` or `wakeup_list` for current inventories,
-`job_list(details=true)` for commands, `job_read` for output, and
-`wakeup_list(details=true)` for reminder bodies. Historical cancelled/fired
-timers are not new baseline transitions. Child state and assignment outcome
-remain distinct from scheduler job status; `completed` alone does not prove a
-zero exit.
-
-Git metadata is sampled on the actor's first request with a two-second deadline
-and reused until activation/compaction establishes a fresh baseline. Ancestor
-AGENTS contents are reread at each boundary; deeper instructions remain scoped.
-Skill metadata is discovered at startup (restart to refresh); bodies load on
-demand.
-
-`binary_files` lists deduplicated extensions grouped by `max_bytes`, without
-MIME identifiers. Overlapping formats use the smallest limit. An empty list
-disables native reads; tools validate against the producing request's full
-catalog.
-
-[Runtime boundaries](design.md#boundaries) prohibit restoring executable work
-from history. Fresh baselines reflect actual live state, not historical handles.
-Runtime labels and command payloads remain data, not new human authorization.
+- Activity inventories are baseline-only. Later tool results and events describe
+  activity; query `job_list` or `wakeup_list` for current state. Scheduler
+  status is distinct from child outcome and context state. Baselines reflect
+  actual live state; [history never revives handles](design.md#boundaries).
+- Git metadata is sampled on the first request of each fresh context (including
+  activation or compaction) and reused. Ancestor `AGENTS.md` contents are reread
+  at admission; deeper instructions remain scoped. The role-filtered skill
+  catalog refreshes on restart; [skill bodies](tools.md#skill) load on demand
+  and their restrictions can be tightened without restarting.
+- `binary_files` groups extensions by original-byte limit, using the smallest
+  limit for an overlapping extension. An empty list disables native reads. Tools
+  validate using the producing request's full catalog, not the compact
+  announcement.

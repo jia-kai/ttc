@@ -39,6 +39,7 @@ func TestFailedAndOversizedAdmissionRetainsNotificationsAndCursor(t *testing.T) 
 	before := append([]llm.Message(nil), pendingMainNotices(t, r)...)
 	cursor := r.mainContext
 	r.selection.Model.ID = "updated-model"
+	r.mainPrefix.Reset()
 	if _, err := historytest.DB(t, r.Store).Exec(`CREATE TRIGGER fail_admission BEFORE INSERT ON model_requests BEGIN SELECT RAISE(ABORT,'forced admission failure'); END`); err != nil {
 		t.Fatal(err)
 	}

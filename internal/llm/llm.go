@@ -250,6 +250,7 @@ const DefaultMaxAttempts = 9
 // roles to their API. NoTools prohibits executable calls, regardless of schemas.
 type Request struct {
 	ConversationID string        // Opaque, stable per conversation/actor; providers may use it for cache affinity.
+	Prefix         PreparedInput // Optional immutable prior input; encode only the suffix or reject the request.
 	Prepared       PreparedInput // Optional provider-owned immutable preparation from this request's estimate.
 	Selection      Selection
 	System         string

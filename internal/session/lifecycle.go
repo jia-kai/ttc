@@ -113,6 +113,7 @@ func (r *Runtime) installSession(target preparedSession) {
 	r.current = target.session.ID
 	r.persisted = true
 	r.selection = target.selection
+	r.mainPrefix.Reset()
 	r.mu.Unlock()
 	r.replaceAccounting(target.accounting)
 	r.orderMu.Lock()

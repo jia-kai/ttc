@@ -38,11 +38,53 @@ func requireChildLifecycle(t *testing.T, value any, status, state string) {
 	}
 }
 
+// assignmentTestPreparation lets tests observe the previous preparation that
+// reached the provider at estimate time, without depending on its native codec.
+type assignmentTestPreparation struct {
+	provider string
+	sequence llm.NativeSequence
+}
+
+func (p *assignmentTestPreparation) Provider() string                   { return p.provider }
+func (p *assignmentTestPreparation) NativeSequence() llm.NativeSequence { return p.sequence }
+
+func estimateAssignmentTestPrefix(ctx context.Context, req llm.Request) (llm.InputEstimate, error) {
+	estimate, err := llm.EstimateInput(ctx, req)
+	if err != nil {
+		return estimate, err
+	}
+	var prior llm.NativeSequence
+	if req.Prefix != nil {
+		prior = req.Prefix.NativeSequence()
+	}
+	sequence, err := llm.AppendNativeSequence(ctx, struct{}{}, "input", prior, nil)
+	if err != nil {
+		return llm.InputEstimate{Input: -1, Estimated: true}, err
+	}
+	estimate.Prepared = &assignmentTestPreparation{provider: req.Selection.Provider, sequence: sequence}
+	return estimate, nil
+}
+
+func checkAssignmentTestPrefix(t *testing.T, req llm.Request, want llm.PreparedInput) {
+	t.Helper()
+	prepared, ok := req.Prepared.(*assignmentTestPreparation)
+	var prior llm.NativeSequence
+	if want != nil {
+		prior = want.NativeSequence()
+	}
+	if !ok || !prepared.NativeSequence().Extends(prior) {
+		t.Errorf("%s estimate did not use its expected prior preparation (type %T)", req.ConversationID, req.Prepared)
+	}
+}
+
 func TestChildIdleFollowupRetainsContextAndDistinctAssignments(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
 	var conversations []string
-	r.Provider = &childProvider{stream: func(ctx context.Context, request llm.Request, emit func(llm.StreamEvent) error) error {
+	var prior llm.PreparedInput
+	r.Provider = &childProvider{estimate: estimateAssignmentTestPrefix, stream: func(ctx context.Context, request llm.Request, emit func(llm.StreamEvent) error) error {
+		checkAssignmentTestPrefix(t, request, prior)
+		prior = request.Prepared
 		conversations = append(conversations, request.ConversationID)
 		if len(conversations) == 2 {
 			found := false

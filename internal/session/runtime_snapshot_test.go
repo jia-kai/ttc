@@ -194,11 +194,11 @@ func TestChildAdmissionsOwnIndependentSnapshotCursors(t *testing.T) {
 		}
 		task := childTask{actor: actor, turn: turn, input: childModelInput(actor, r.selection, r.Tools, nil, false), tools: r.Tools}
 		messages := []llm.Message{{Type: llm.TypeUserInput, Content: "Inspect units"}}
-		first, cursor, err := r.admitChild(context.Background(), task, messages, contextCursor{})
+		first, cursor, err := r.admitChild(context.Background(), task, messages, contextCursor{}, llm.LivePrefix{})
 		if err != nil || first.ContextEntry == 0 {
 			t.Fatal(first, err)
 		}
-		second, next, err := r.admitChild(context.Background(), task, first.Messages, cursor)
+		second, next, err := r.admitChild(context.Background(), task, first.Messages, cursor, first.prefix)
 		if err != nil || second.ContextEntry != 0 || !reflect.DeepEqual(first.Messages, second.Messages) || !reflect.DeepEqual(cursor, next) {
 			t.Fatal("unchanged child context grew", second, err)
 		}
