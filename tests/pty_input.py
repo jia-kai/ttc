@@ -263,16 +263,14 @@ path.write_text('Edited in external editor.\\nsecond line  \\n\\n \\t')
         send(b'\x03\x18g')  # Clear the nonempty draft before opening history.
         expect('User inputs')
         send(b'\x1b[H\r')  # Restore the checkpoint before the first human input.
-        deadline = time.monotonic() + 5
-        while (project / 'result.py').exists() and time.monotonic() < deadline:
-            read_for(0.1)
+        # Files and the SQLite tip change before the TUI accepts input for the
+        # new generation. Wait for each replay, starting with the empty transcript
+        # so an earlier paint cannot satisfy the restored-tip expectation.
+        expect('lines 0–0/0')
         assert not (project / 'result.py').exists(), 'tree selection did not undo fixture edits'
         assert (project / 'release-main').exists(), 'shell side effect entered undo history'
-        read_for(0.2)
         send(f'/branch {final_tip}\r'.encode())
-        deadline = time.monotonic() + 5
-        while not (project / 'result.py').exists() and time.monotonic() < deadline:
-            read_for(0.1)
+        expect('Main fixture completed.')
         assert (project / 'result.py').read_text() == 'print("evidence")\n'
         with sqlite3.connect(data / 'history.sqlite') as db:
             assert db.execute('SELECT active_entry_id FROM sessions WHERE id=?', (session_id,)).fetchone()[0] == final_tip
