@@ -361,7 +361,7 @@ func (r *imageRenderer) layout(v line, width int) []displayRow {
 		if r.pendingClick != nil && r.pendingClick(v.image.ID) {
 			v.text = "**click pending** · " + v.text
 		}
-		out := rowsOf(layoutText(v, width))
+		out := layoutText(v, width)
 		reply, ok := r.ready[p.key]
 		if ok && reply.err != nil {
 			return append(out, displayRow{text: "Image unavailable: " + render.Clean(reply.err.Error()), assets: []placedImage{p}})
@@ -376,7 +376,7 @@ func (r *imageRenderer) layout(v line, width int) []displayRow {
 		return out
 	}
 	if !v.markdown || v.brief {
-		return rowsOf(layoutText(v, width))
+		return layoutText(v, width)
 	}
 	return r.layoutMarkdown(r.markdown.parse(v.text), v.text, width)
 }
@@ -482,7 +482,7 @@ func (r *imageRenderer) layoutMarkdown(document *render.Document, source string,
 		err = tokenError
 	}
 	if err != nil {
-		return rowsOf(append([]string{"Markdown rendering failed: " + err.Error()}, wrap(render.Clean(source), width)...))
+		return rowsOf(append([]string{"Markdown rendering failed: " + err.Error()}, wrap(source, width)...))
 	}
 	out := rowsOf(styledRows(strings.Trim(text, "\n")))
 	for i := range out {
@@ -502,7 +502,7 @@ func (r *imageRenderer) layoutMarkdown(document *render.Document, source string,
 				end += size
 			}
 			if (end-offset)/size != replacement.asset.columns {
-				return rowsOf(append([]string{"Markdown rendering failed: asset rectangle was split"}, wrap(render.Clean(source), width)...))
+				return rowsOf(append([]string{"Markdown rendering failed: asset rectangle was split"}, wrap(source, width)...))
 			}
 			column += ansi.StringWidth(out[i].text[lastEnd:offset])
 			replacement.asset.column = column

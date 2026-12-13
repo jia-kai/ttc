@@ -24,12 +24,13 @@ type transcript struct {
 	resolveAnchor     bool
 	visible           []line
 	total             int
-	layout            func(line, int) []displayRow
-	recent            []int
-	renders           int // Number of blocks laid out, useful for pressure tests.
-	calls             map[string]int
-	streams           map[int64]*strings.Builder // Owned by the live view, released at completion.
-	requests          map[int64]int              // Assistant blocks, indexed by producing request across replay/stream updates.
+	// Plain text layout supplies source bytes; measure maps decorated rows.
+	layout   func(line, int) []displayRow
+	recent   []int
+	renders  int // Number of blocks laid out, useful for pressure tests.
+	calls    map[string]int
+	streams  map[int64]*strings.Builder // Owned by the live view, released at completion.
+	requests map[int64]int              // Assistant blocks, indexed by producing request across replay/stream updates.
 }
 type textBlock struct {
 	owner  int
@@ -41,14 +42,18 @@ type textBlock struct {
 }
 
 func newTranscript() *transcript {
-	return &transcript{followTail: true, streams: map[int64]*strings.Builder{}, calls: map[string]int{}, requests: map[int64]int{}, width: 80, layout: func(v line, w int) []displayRow { return rowsOf(layoutText(v, w)) }}
+	return &transcript{followTail: true, streams: map[int64]*strings.Builder{}, calls: map[string]int{}, requests: map[int64]int{}, width: 80, layout: layoutText}
 }
-func layoutText(v line, width int) []string {
+func layoutText(v line, width int) []displayRow {
 	if !v.markdown {
 		if v.brief {
-			return []string{ansi.Truncate(render.ResponsePrefix(v.text), max(1, width), "…")}
+			return []displayRow{{text: ansi.Truncate(render.ResponsePrefix(v.text), max(1, width), "…")}}
 		}
-		return wrap(render.Clean(v.text), width)
+		var rows []displayRow
+		wrapPlain(v.text, width, func(text string, source int) {
+			rows = append(rows, displayRow{text: text, source: source})
+		})
+		return rows
 	}
 	var text string
 	var err error
@@ -68,9 +73,9 @@ func layoutText(v line, width int) []string {
 		text, err = render.Terminal(v.text, width)
 	}
 	if err != nil {
-		return append([]string{"Markdown rendering failed: " + err.Error()}, wrap(render.Clean(v.text), width)...)
+		return rowsOf(append([]string{"Markdown rendering failed: " + err.Error()}, wrap(v.text, width)...))
 	}
-	return styledRows(strings.Trim(text, "\n"))
+	return rowsOf(styledRows(strings.Trim(text, "\n")))
 }
 
 // append partitions exceptionally long messages so scrolling never typesets an
@@ -481,7 +486,9 @@ func (t *transcript) measure(i int) {
 	if len(b.rows) == 0 {
 		b.rows = []displayRow{{text: ""}}
 	}
-	mapSources(b.rows, b.text)
+	if v.markdown || v.image != nil {
+		mapSources(b.rows, b.text)
+	}
 	if v.speaker != "" {
 		for row := range b.rows {
 			b.rows[row].text = strings.Repeat(" ", indent) + b.rows[row].text
@@ -589,7 +596,12 @@ func (t *transcript) viewport(width, height int) []line {
 	}
 	t.measure(start)
 	if !t.followTail && t.resolveAnchor {
-		row = max(0, sort.Search(len(t.blocks[start].rows), func(i int) bool { return t.blocks[start].rows[i].source > t.anchorSource })-1)
+		rows := t.blocks[start].rows
+		last := max(0, sort.Search(len(rows), func(i int) bool { return rows[i].source > t.anchorSource })-1)
+		// Decorations, raster cells and expanded tabs can share one source
+		// byte. Stay near the previous row instead of jumping to the last.
+		first := sort.Search(last, func(i int) bool { return rows[i].source >= rows[last].source })
+		row = min(last, max(first, row))
 	}
 	t.resolveAnchor = false
 	row = min(max(0, row), t.blocks[start].height-1)
@@ -616,7 +628,7 @@ func (t *transcript) viewport(width, height int) []line {
 
 // mapSources matches visible text monotonically back to a bounded source chunk.
 // Markdown decorations and image cells have no source bytes; they retain the
-// nearest preceding source position. Plain wrapped paragraphs match exactly.
+// nearest preceding source position. Plain text carries offsets from wrapping.
 func mapSources(rows []displayRow, source string) {
 	cursor := 0
 	for i := range rows {
@@ -627,7 +639,7 @@ func mapSources(rows []displayRow, source string) {
 		}
 		if position < 0 {
 			for _, word := range strings.Fields(text) {
-				if len(word) > 1 && !strings.ContainsRune(word, '\U0010eeee') {
+				if !strings.ContainsRune(word, '\U0010eeee') {
 					if n := strings.Index(source[cursor:], word); n >= 0 {
 						position = n
 						text = word
@@ -638,7 +650,13 @@ func mapSources(rows []displayRow, source string) {
 		}
 		rows[i].source = cursor
 		if position >= 0 {
-			rows[i].source = cursor + position
+			// Include line-leading markup (e.g. a list marker) in the
+			// row it introduces when switching from plain text to Markdown.
+			if newline := strings.LastIndexByte(source[cursor:cursor+position], '\n'); newline >= 0 {
+				rows[i].source = cursor + newline + 1
+			} else if cursor > 0 {
+				rows[i].source = cursor + position
+			}
 			cursor += position + len(text)
 		}
 	}

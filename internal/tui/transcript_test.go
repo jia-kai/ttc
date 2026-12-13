@@ -46,7 +46,7 @@ func TestChunksPreserveMarkdownContainersAndLongIndentedCode(t *testing.T) {
 		calls := 0
 		v.layout = func(l line, w int) []displayRow {
 			s := render.Math(l.text, func(tex string, block bool) string { calls++; return "FORMULA" })
-			return rowsOf(layoutText(line{text: s, markdown: true}, w))
+			return layoutText(line{text: s, markdown: true}, w)
 		}
 		for i := range v.blocks {
 			v.measure(i)
@@ -139,7 +139,7 @@ func TestTranscriptChunksCarryCodeFence(t *testing.T) {
 		calls := 0
 		v.layout = func(l line, w int) []displayRow {
 			s := render.Math(l.text, func(tex string, block bool) string { calls++; return "FORMULA" })
-			return rowsOf(layoutText(line{text: s, markdown: true}, w))
+			return layoutText(line{text: s, markdown: true}, w)
 		}
 		var rendered strings.Builder
 		for i := range v.blocks {
@@ -189,7 +189,6 @@ func TestLongStreamingReplyPreservesHistoricalIndex(t *testing.T) {
 	for i := range 100000 {
 		v.append(line{text: fmt.Sprintf("message %d", i), brief: true})
 	}
-	v.layout = func(l line, w int) []displayRow { return rowsOf(wrap(l.text, w)) }
 	v.assistant(1, "assistant", strings.Repeat("streaming ", 2200), 0, false)
 	// Give tail growth space so a legitimate slice reallocation cannot hide
 	// whether the update discarded/rebuilt the historical index.

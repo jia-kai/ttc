@@ -13,15 +13,19 @@ import (
 
 // Clean strips terminal controls while preserving line breaks and tabs in blocks.
 func Clean(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\t' {
-			return r
-		}
-		if unicode.IsControl(r) || r == 0x7f || r == 0x202e || r == 0x202d || r == 0x202a || r == 0x202b || r == 0x202c || r == 0x2066 || r == 0x2067 || r == 0x2068 || r == 0x2069 {
-			return -1
-		}
+	return strings.Map(CleanRune, strings.ToValidUTF8(s, "�"))
+}
+
+// CleanRune returns the rune or -1 for controls stripped by Clean. Layout can
+// filter in place while retaining byte offsets into the original text.
+func CleanRune(r rune) rune {
+	if r == '\n' || r == '\t' {
 		return r
-	}, strings.ToValidUTF8(s, "�"))
+	}
+	if unicode.IsControl(r) || r == 0x7f || r == 0x202e || r == 0x202d || r == 0x202a || r == 0x202b || r == 0x202c || r == 0x2066 || r == 0x2067 || r == 0x2068 || r == 0x2069 {
+		return -1
+	}
+	return r
 }
 
 // EscapeInline escapes untrusted text without truncating document content.

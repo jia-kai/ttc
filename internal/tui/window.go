@@ -83,9 +83,9 @@ func (w *Window) HeaderLines(width, limit int) []string {
 			// Reserve useful scrolling space for startup parameters in short panes.
 			available = min(available, max(2, limit/2))
 		}
-		header := wrap(render.Clean(w.Header), width)
+		header := wrap(w.Header, width)
 		if len(header) > available && w.HeaderFocus != "" {
-			header = wrap(render.Clean(w.HeaderFocus), width)
+			header = wrap(w.HeaderFocus, width)
 		}
 		lines = append(lines, header[:min(len(header), available)]...)
 	}
@@ -158,7 +158,7 @@ func (w *Window) currentLines(width int) []string {
 			} else {
 				// styledRows restores its pen after each newline, including an
 				// empty pen's reset. Keep the no-color source fully control-free.
-				w.cachedLines = wrap(render.Clean(w.Text), width)
+				w.cachedLines = wrap(w.Text, width)
 			}
 		} else if w.Markdown && w.renderer != nil {
 			w.assets = w.renderer.layoutMarkdown(w.parsedDocument, w.Text, max(1, width))
@@ -169,14 +169,14 @@ func (w *Window) currentLines(width int) []string {
 		} else if w.Markdown {
 			text, err := w.parsedDocument.Render(max(1, width), render.LiteralAsset)
 			if err != nil {
-				w.cachedLines = wrap(render.Clean(w.Text), width)
+				w.cachedLines = wrap(w.Text, width)
 			} else {
 				w.cachedLines = styledRows(strings.Trim(text, "\n"))
 			}
 		} else if w.Styled {
 			w.cachedLines = wrapStyled(w.Text, width)
 		} else {
-			w.cachedLines = wrap(render.Clean(w.Text), width)
+			w.cachedLines = wrap(w.Text, width)
 		}
 	}
 	return w.cachedLines
@@ -268,24 +268,42 @@ func scrollIndicator(total, height, offset, width int) string {
 	return text
 }
 func wrap(text string, width int) []string {
-	if width < 1 {
-		width = 1
+	var out []string
+	wrapPlain(text, width, func(row string, _ int) { out = append(out, row) })
+	return out
+}
+
+// wrapPlain emits terminal-safe rows with their starting source byte. Blank
+// lines consume a newline; all cells of an expanded tab share its source byte.
+func wrapPlain(text string, width int, emit func(string, int)) {
+	width = max(1, width)
+	var b strings.Builder
+	start, cells := 0, 0
+	flush := func(next int) {
+		emit(b.String(), start)
+		b.Reset()
+		start, cells = next, 0
 	}
-	out := []string{}
-	for _, line := range strings.Split(strings.ReplaceAll(text, "\t", "    "), "\n") {
-		var b strings.Builder
-		cells := 0
-		for _, r := range line {
-			n := runewidth.RuneWidth(r)
+	for pos, r := range text {
+		if r == '\n' {
+			flush(pos + 1)
+			continue
+		}
+		if render.CleanRune(r) < 0 {
+			continue
+		}
+		count := 1
+		if r == '\t' {
+			r, count = ' ', 4
+		}
+		n := runewidth.RuneWidth(r)
+		for range count {
 			if cells+n > width && cells > 0 {
-				out = append(out, b.String())
-				b.Reset()
-				cells = 0
+				flush(pos)
 			}
 			b.WriteRune(r)
 			cells += n
 		}
-		out = append(out, b.String())
 	}
-	return out
+	flush(len(text))
 }

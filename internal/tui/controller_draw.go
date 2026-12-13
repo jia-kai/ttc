@@ -36,7 +36,8 @@ func (c *frontendController) setFullscreen(enabled bool) {
 							source -= len(c.view.blocks[c.view.anchor].text)
 							c.view.anchor++
 						}
-						c.view.anchorSource, c.view.resolveAnchor, c.view.followTail = source, true, c.copyView.followTail
+						c.view.anchorSource, c.view.anchorRow = source, c.copyView.anchorRow
+						c.view.resolveAnchor, c.view.followTail = true, c.copyView.followTail
 						break
 					}
 				}

@@ -5,7 +5,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"ttc/internal/render"
 	"ttc/internal/session"
 
 	"github.com/gdamore/tcell/v3"
@@ -289,7 +288,7 @@ func (d *questionDialog) layout(width int) windowBody {
 			body.focusRow = len(body.lines)
 		}
 		if i != d.inputRow {
-			body.lines = append(body.lines, wrap(render.Clean(row), width)...)
+			body.lines = append(body.lines, wrap(row, width)...)
 			continue
 		}
 		a := &d.answers[d.tab]
