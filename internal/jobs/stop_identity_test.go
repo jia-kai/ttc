@@ -120,7 +120,7 @@ func TestStopGrepIdentityUsesID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grepID := page["job_id"].(string)
+	grepID := page.JobID
 	v, err := m.Stop("main", grepID)
 	if err != nil {
 		t.Fatal(err)

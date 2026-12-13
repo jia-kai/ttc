@@ -43,12 +43,12 @@ func TestShellCleanViewsAndRawReads(t *testing.T) {
 				t.Fatal("missing notification")
 			}
 			clean, err := m.Read(context.Background(), "main", id, ReadOptions{Limit: 1024})
-			if err != nil || clean["output"] != "100%\n" {
+			if err != nil || clean.Output != "100%\n" {
 				t.Fatal(clean, err)
 			}
 			raw := false
 			original, err := m.Read(context.Background(), "main", id, ReadOptions{Limit: 1024, StripANSI: &raw})
-			if err != nil || !strings.Contains(original["output"].(string), "\x1b[31m") {
+			if err != nil || !strings.Contains(original.Output, "\x1b[31m") {
 				t.Fatal(original, err)
 			}
 			m.mu.Lock()
@@ -76,10 +76,10 @@ func TestCleanGrepRawOriginsAndInspection(t *testing.T) {
 		t.Fatal(err)
 	}
 	page, err := m.Read(context.Background(), "main", id, ReadOptions{Limit: 1024, Grep: "second"})
-	if err != nil || page["output"] != "second\n" {
+	if err != nil || page.Output != "second\n" {
 		t.Fatal(page, err)
 	}
-	origin := page["grep_origin"].(GrepOrigin)
+	origin := page.GrepOrigin
 	if origin.MatchCount != 1 || origin.EndByte != int64(len(raw)) {
 		t.Fatal(origin)
 	}

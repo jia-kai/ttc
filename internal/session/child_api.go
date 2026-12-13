@@ -112,20 +112,6 @@ func (r *Runtime) childResult(child *codingChild, assignment *childAssignment, v
 	return result
 }
 
-// projectRuntimeNotice applies one byte-based delivery policy without changing
-// the immutable source. Zero requests the complete source for explicit inspection.
-func (r *Runtime) projectRuntimeNotice(seq int64, byteLimit int) (llm.Message, error) {
-	delivery, err := r.Store.ReadNotificationDelivery(seq, byteLimit)
-	if err != nil {
-		return llm.Message{}, err
-	}
-	message, err := notificationDeliveryMessage(delivery)
-	if err != nil || byteLimit == 0 {
-		return message, err
-	}
-	return boundRuntimeNotice(message, delivery.TruncatedFields, byteLimit)
-}
-
 // notificationDeliveryMessage is the history-to-model boundary. History owns
 // source identity and canonical data; session owns the delivery API schema.
 func notificationDeliveryMessage(delivery history.NotificationDelivery) (llm.Message, error) {

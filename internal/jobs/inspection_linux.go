@@ -127,7 +127,7 @@ func (m *Manager) Inspect(ctx context.Context, owner, id string) (Inspection, er
 		case protocol && stream.Name == "stdout":
 			output.Error = prompts.JobLSPProtocolStdout
 		case stream.Name != "stdout" && stream.Name != "stderr":
-			output.Error = prompts.JobInvalidStream
+			output.Error = "Inspection stream must be stdout or stderr."
 		case stream.LimitBytes < 1 || stream.LimitBytes > inspectionMaxBytes:
 			output.Error = fmt.Sprintf("Inspection stream limit_bytes must be between 1 and %d.", inspectionMaxBytes)
 		}

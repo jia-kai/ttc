@@ -21,7 +21,7 @@ const MaxCleanReplayBytes = 65536
 var errCleanReplay = errors.New(prompts.CaptureCleanReplayLimit)
 
 type cleanIndex struct {
-	parser, baseParser *ansi.Parser
+	parser, baseParser *prefixLexer
 	checkpoints        []int64 // Ground-state restart offsets, spaced at least 4096 bytes.
 	prefix             []byte  // Source preceding the ring base, since its last ground state.
 	prefixLost         bool
@@ -35,12 +35,71 @@ type cleanCell struct {
 	generation uint64
 }
 
-func newCleanParser() *ansi.Parser {
+// prefixLexer restores ANSI state without rendering text. Buffer a possible
+// UTF-8 sequence across writes: the ANSI parser alone consumes the bytes after
+// a malformed lead (even ESC), while renderClean skips just the invalid byte.
+type prefixLexer struct {
+	p       *ansi.Parser
+	pending [utf8.UTFMax]byte
+	n       int
+}
+
+func newCleanParser() *prefixLexer {
 	p := &ansi.Parser{}
 	p.SetParamsSize(32)
 	// String payloads are ignored, so do not retain OSC/DCS data.
 	p.SetDataSize(1)
-	return p
+	return &prefixLexer{p: p}
+}
+
+func (l *prefixLexer) ground() bool { return l.n == 0 && l.p.State() == parser.GroundState }
+
+func (l *prefixLexer) advance(v byte) {
+	if l.n == 0 && (v < 0xa0 || !l.ground()) {
+		l.p.Advance(v)
+		return
+	}
+	l.pending[l.n] = v
+	l.n++
+	if !utf8.FullRune(l.pending[:l.n]) {
+		return
+	}
+	_, width := utf8.DecodeRune(l.pending[:l.n])
+	// Valid printable runes leave the parser in ground state. On malformed
+	// input consume only the leading byte; the rest may be terminal syntax.
+	l.consume(width)
+}
+
+func (l *prefixLexer) consume(width int) {
+	rest, n := l.pending, l.n
+	l.n = 0
+	l.parse(rest[width:n])
+}
+
+func (l *prefixLexer) parse(data []byte) {
+	for _, v := range data {
+		l.advance(v)
+	}
+}
+
+func (l *prefixLexer) beforePage(at func(int) byte, start, size int) *ansi.Parser {
+	// Eviction can cut through a valid rune. Preserve its lexical state but
+	// don't claim the displayed rune came solely from the retained bytes.
+	if l.n > 0 {
+		word := l.pending
+		n := min(utf8.UTFMax-l.n, size-start)
+		for i := range n {
+			word[l.n+i] = at(start + i)
+		}
+		if _, width := utf8.DecodeRune(word[:l.n+n]); width > 1 {
+			l.p.Parse(l.pending[:l.n])
+			return l.p
+		}
+	}
+	for l.n > 0 {
+		l.consume(1)
+	}
+	return l.p
 }
 
 func (b *Buffer) indexClean(input []byte) {
@@ -55,7 +114,7 @@ func (b *Buffer) indexClean(input []byte) {
 		last = c.checkpoints[len(c.checkpoints)-1]
 	}
 	for i, v := range input {
-		c.parser.Advance(v)
+		c.parser.advance(v)
 		pos := b.total + int64(i+1)
 		if v == '\n' {
 			lineCount++
@@ -63,7 +122,7 @@ func (b *Buffer) indexClean(input []byte) {
 		if pos%cleanCheckpointBytes == 0 && pos >= futureBase {
 			c.lines = append(c.lines, lineCheckpoint{offset: pos, count: lineCount})
 		}
-		if pos-last >= cleanCheckpointBytes && c.parser.State() == parser.GroundState {
+		if pos-last >= cleanCheckpointBytes && c.parser.ground() {
 			if pos >= futureBase {
 				c.checkpoints = append(c.checkpoints, pos)
 			}
@@ -77,8 +136,8 @@ func (b *Buffer) cleanDropByte(v byte) {
 	if c == nil {
 		return
 	}
-	c.baseParser.Advance(v)
-	if c.baseParser.State() == parser.GroundState {
+	c.baseParser.advance(v)
+	if c.baseParser.ground() {
 		c.prefix = c.prefix[:0]
 		c.prefixLost = false
 		return
@@ -136,14 +195,9 @@ func (b *Buffer) lineAt(start int) int64 {
 // concatenate into a terminal screenshot: overwrites affect only their page.
 // Work is bounded by the selected bytes plus MaxCleanReplayBytes, independent
 // of capture history length. The current line cannot exceed selected bytes.
-func (b *Buffer) cleanRange(start, end int) (string, error) {
-	text, _, err := b.cleanRangeMapped(start, end, 0)
-	return text, err
-}
-
-func (b *Buffer) cleanRangeMapped(start, end int, physicalLine int64) (string, []PresentedLine, error) {
+func (b *Buffer) cleanRange(start, end int, physicalLine int64) (presentation, error) {
 	if start == end {
-		return "", nil, nil
+		return presentation{}, nil
 	}
 	base := b.total - int64(b.size)
 	c := b.clean
@@ -155,27 +209,33 @@ func (b *Buffer) cleanRangeMapped(start, end int, physicalLine int64) (string, [
 			from = int(c.checkpoints[n-1] - base)
 		} else {
 			if c.prefixLost || len(c.prefix)+start > MaxCleanReplayBytes {
-				return "", nil, errCleanReplay
+				return presentation{}, errCleanReplay
 			}
-			p.Parse(c.prefix)
+			p.parse(c.prefix)
 		}
 	}
 	if start-from > MaxCleanReplayBytes {
-		return "", nil, errCleanReplay
+		return presentation{}, errCleanReplay
 	}
 	for i := from; i < start; i++ {
-		p.Advance(b.at(i))
+		p.advance(b.at(i))
 	}
-	text, lines := renderClean(p, b.at, b.size, base, start, end, physicalLine)
-	return text, lines, nil
+	return renderClean(p, b.at, b.size, base, start, end, physicalLine), nil
+}
+
+type presentation struct {
+	text  string
+	parts []Part
+	lines []PresentedLine
 }
 
 // renderClean presents a selected byte range without including the lexical
 // replay prefix. The byte accessor provides at most three bytes of lookahead.
-func renderClean(p *ansi.Parser, at func(int) byte, size int, base int64, start, end int, physicalLine int64) (string, []PresentedLine) {
+func renderClean(prefix *prefixLexer, at func(int) byte, size int, base int64, start, end int, physicalLine int64) presentation {
 	if start == end {
-		return "", nil
+		return presentation{}
 	}
+	p := prefix.beforePage(at, start, size)
 	var out strings.Builder
 	// Cells grow only to the page's high-water cursor position. Erasing a line
 	// changes its generation instead of rematerializing an increasing blank
@@ -188,6 +248,8 @@ func renderClean(p *ansi.Parser, at func(int) byte, size int, base int64, start,
 	var lines []PresentedLine
 	mapLines := physicalLine > 0
 	sourcePos, origin, originLine := base+int64(start), base+int64(start), physicalLine
+	var parts []Part
+	mapping := lineMapping{start: sourcePos, next: sourcePos}
 	rawLineStart := sourcePos
 	haveOrigin := false
 	markOrigin := func() {
@@ -197,22 +259,21 @@ func renderClean(p *ansi.Parser, at func(int) byte, size int, base int64, start,
 			haveOrigin = true
 		}
 	}
-	emit := func(newline bool) {
-		var rendered strings.Builder
+	emit := func(sourceEnd int64, newline bool) {
+		lineStart := out.Len()
 		for i := 0; i < extent; i++ {
 			if cells[i].generation == generation {
-				rendered.WriteRune(cells[i].r)
+				out.WriteRune(cells[i].r)
 			} else {
-				rendered.WriteByte(' ')
+				out.WriteByte(' ')
 			}
 		}
-		text := rendered.String()
 		if newline {
-			text += "\n"
+			out.WriteByte('\n')
 		}
-		out.WriteString(text)
-		if mapLines && text != "" {
-			lines = append(lines, PresentedLine{Text: text, Start: origin, Line: originLine})
+		parts = mapping.flush(parts, sourceEnd, lineStart, out.Len())
+		if mapLines && out.Len() > lineStart {
+			lines = append(lines, PresentedLine{Text: out.String()[lineStart:], Start: origin, Line: originLine})
 		}
 		extent = 0
 		generation++
@@ -230,20 +291,29 @@ func renderClean(p *ansi.Parser, at func(int) byte, size int, base int64, start,
 		column++
 		extent = max(extent, column)
 	}
+	// Advance reports UTF-8 prints on the final byte. Remember the actual
+	// token start and the decoded source rune, independent of display width.
+	tokenStart := sourcePos
+	var literal rune = -1
 	p.SetHandler(ansi.Handler{
-		Print: printRune,
+		Print: func(r rune) {
+			mapping.printed(tokenStart, sourcePos+1, utf8.RuneLen(r), r == literal)
+			printRune(r)
+		},
 		Execute: func(v byte) {
 			switch v {
 			case '\n':
 				markOrigin()
-				emit(true)
+				mapping.printed(sourcePos, sourcePos+1, 1, true)
+				emit(sourcePos+1, true)
 			case '\r':
+				mapping.overwritten = true
 				column = 0
 			case '\b':
+				mapping.overwritten = true
 				column = max(0, column-1)
-			case '\t':
-				printRune('\t')
 			default:
+				mapping.printed(sourcePos, sourcePos+1, utf8.RuneLen(rune(v)), v == '\t')
 				printRune(rune(v))
 			}
 		},
@@ -251,6 +321,7 @@ func renderClean(p *ansi.Parser, at func(int) byte, size int, base int64, start,
 			if cmd != ansi.Cmd('K') {
 				return
 			}
+			mapping.overwritten = true
 			mode, _, _ := params.Param(0, 0)
 			switch mode {
 			case 0:
@@ -277,7 +348,11 @@ func renderClean(p *ansi.Parser, at func(int) byte, size int, base int64, start,
 	for i := start; i < end; i++ {
 		sourcePos = base + int64(i)
 		v := at(i)
+		if p.State() != parser.Utf8State {
+			tokenStart, literal = sourcePos, -1
+		}
 		if p.State() == parser.GroundState {
+			literal = rune(v)
 			if v >= 0xa0 {
 				var encoded [utf8.UTFMax]byte
 				n := min(len(encoded), size-i)
@@ -286,12 +361,16 @@ func renderClean(p *ansi.Parser, at func(int) byte, size int, base int64, start,
 				}
 				r, size := utf8.DecodeRune(encoded[:n])
 				if r == utf8.RuneError && size == 1 {
+					width := 0
 					if !invalidRun {
 						printRune('?')
+						width = 1
 					}
+					mapping.printed(sourcePos, sourcePos+1, width, false)
 					invalidRun = true
 					continue
 				}
+				literal = r
 			}
 		}
 		invalidRun = false
@@ -301,8 +380,8 @@ func renderClean(p *ansi.Parser, at func(int) byte, size int, base int64, start,
 			rawLineStart = sourcePos + 1
 		}
 	}
-	emit(false)
-	return out.String(), lines
+	emit(base+int64(end), false)
+	return presentation{text: out.String(), parts: parts, lines: lines}
 }
 
 // ReadView selects the same source range as Read, optionally cleaning its model
@@ -311,12 +390,22 @@ func (b *Buffer) ReadView(cursor string, limit int, stripANSI bool) (Page, error
 	b.pool.mu.Lock()
 	defer b.pool.mu.Unlock()
 	page, err := b.read(cursor, limit)
-	if err != nil || !stripANSI {
+	if err != nil {
 		return page, err
 	}
-	start := int(page.Start - (b.total - int64(b.size)))
-	page.Output, page.Lines, err = b.cleanRangeMapped(start, start+len(page.Output), page.Line)
+	if !stripANSI {
+		page.mapRaw()
+		return page, nil
+	}
+	err = b.cleanPage(&page, page.Line)
 	return page, err
+}
+
+func (b *Buffer) cleanPage(page *Page, physicalLine int64) error {
+	start := int(page.Start - (b.total - int64(b.size)))
+	view, err := b.cleanRange(start, start+len(page.Output), physicalLine)
+	page.Output, page.Parts, page.Lines = view.text, view.parts, view.lines
+	return err
 }
 
 // StripEnabled gives nullable tool options a clean-by-default interpretation.

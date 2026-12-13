@@ -52,7 +52,7 @@ returned `job_id` with `job_read`, or save the capture to a file in the runtime
 {
   "job_id": "job_xyz",
   "stream": "stdout",
-  "cursor": "eof:-100:lines",
+  "tail_lines": 100,
   "limit_bytes": 16384
 }
 ```

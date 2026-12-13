@@ -64,7 +64,7 @@ func TestReadGrantsAreReadOnlyAndActorScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := m.Read(ctx, actor, id, ReadOptions{Limit: 100, Grep: "hello"})
-	if err != nil || result["output"] != "hello\n" {
+	if err != nil || result.Output != "hello\n" {
 		t.Fatal(result, err)
 	}
 	m.ClearReadGrants(actor)

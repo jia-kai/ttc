@@ -111,7 +111,7 @@ func (s *Store) InspectPage(ctx context.Context, id int64, offset, limit int) (I
 		if err := ctx.Err(); err != nil {
 			return page, err
 		}
-		text, err := message.ModelContent()
+		text, err := message.InspectionContent()
 		if err != nil {
 			return page, err
 		}

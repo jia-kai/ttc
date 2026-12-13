@@ -3,11 +3,24 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
+	"unicode/utf8"
 
 	"ttc/internal/capture"
 	"ttc/internal/jobs"
 	"ttc/internal/prompts"
 )
+
+// JobOutput is the in-process source mapping of a stream in a model projection.
+type JobOutput struct {
+	JobID, Stream, Text string
+	Parts               []capture.Part
+}
+
+func (p Projection) track(job, stream, text string, parts []capture.Part) {
+	if p.jobOutput != nil && len(parts) > 0 && text != "" && utf8.ValidString(text) {
+		*p.jobOutput = append(*p.jobOutput, JobOutput{job, stream, text, parts})
+	}
+}
 
 func projectShell(p Projection) string {
 	var text resultText
@@ -18,8 +31,14 @@ func projectShell(p Projection) string {
 
 func appendSnapshotOutput(text *resultText, p Projection) {
 	if snapshot, ok := p.Value.(jobs.Snapshot); ok {
-		appendCapturedStream(text, "stdout", snapshot.Stdout, snapshot.StdoutSelection)
-		appendCapturedStream(text, "stderr", snapshot.Stderr, snapshot.StderrSelection)
+		appendStream := func(stream, value string, selection *capture.Selection) {
+			appendCapturedStream(text, stream, value, selection)
+			if snapshot.Background && selection != nil {
+				p.track(snapshot.ID, stream, value, selection.Parts)
+			}
+		}
+		appendStream("stdout", snapshot.Stdout, snapshot.StdoutSelection)
+		appendStream("stderr", snapshot.Stderr, snapshot.StderrSelection)
 		return
 	}
 	for _, stream := range []string{"stdout", "stderr"} {
@@ -34,7 +53,7 @@ func appendCapturedStream(text *resultText, stream, value string, selection *cap
 	// The ordinary complete, unchanged capture needs no redundant counters.
 	// Keep source-byte accounting for gaps, retention loss, or cleaned output.
 	if selection != nil && (selection.OmittedBytes != 0 || selection.CleaningError != "" || selection.TotalBytes != int64(len(validProjectionUTF8(value)))) {
-		raw, _ := json.Marshal(selection) // This type contains only strings and integers.
+		raw, _ := json.Marshal(selection)
 		text.section(stream + "_selection: " + string(raw))
 	}
 	text.block(stream, value)
@@ -92,7 +111,25 @@ func (t *resultText) rowString(key, value string) {
 func projectJobRead(p Projection) string {
 	var text resultText
 	text.section(p.FieldsText("job_id", "kind", "status", "exit_code", "stream", "start_byte", "next_cursor", "truncated", "record_error", "grep_origin"))
+	if result, ok := p.Value.(*jobs.ReadResult); ok && result.Kind != "grep" {
+		track := func(stream string, page *jobs.ReadPage) {
+			if page != nil {
+				p.track(result.JobID, stream, page.Output, page.Parts)
+			}
+		}
+		track(result.Stream, result.ReadPage)
+		track("stdout", result.Stdout)
+		track("stderr", result.Stderr)
+	}
 	text.fieldBlock(p, "output")
+	for _, stream := range []string{"stdout", "stderr"} {
+		if fields, ok := projectionField[map[string]json.RawMessage](p, stream); ok {
+			page := Projection{Fields: fields}
+			text.section(stream + ":")
+			text.section(page.FieldsText("start_byte", "next_cursor", "truncated"))
+			text.fieldBlock(page, "output")
+		}
+	}
 	return text.String()
 }
 
@@ -113,7 +150,7 @@ func projectTmuxRun(p Projection) string {
 		text.section(prompts.BuiltinProjectionTmuxCheckRecords)
 	}
 	if watcherFields, ok := projectionField[map[string]json.RawMessage](p, "watcher"); ok {
-		w := Projection{Fields: watcherFields}
+		w := Projection{Fields: watcherFields, jobOutput: p.jobOutput}
 		if values, ok := p.Value.(map[string]any); ok {
 			w.Value = values["watcher"]
 		}

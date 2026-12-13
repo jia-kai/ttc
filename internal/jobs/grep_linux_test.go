@@ -134,8 +134,8 @@ func TestGrepWholeRawSnapshotAndPagination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gid := first["job_id"].(string)
-	origin := first["grep_origin"].(GrepOrigin)
+	gid := first.JobID
+	origin := first.GrepOrigin
 	if gid == id || origin.MatchCount != 3 || origin.EndByte != int64(len(raw)) || origin.StartByte != 0 || origin.Truncated {
 		t.Fatal(first)
 	}
@@ -143,12 +143,12 @@ func TestGrepWholeRawSnapshotAndPagination(t *testing.T) {
 	var all strings.Builder
 	page := first
 	for {
-		all.WriteString(page["output"].(string))
-		cursor := page["next_cursor"]
+		all.WriteString(page.Output)
+		cursor := page.NextCursor
 		if cursor == nil {
 			break
 		}
-		page, err = m.Read(context.Background(), "main", gid, ReadOptions{Cursor: cursor.(string), Limit: 4096, StripANSI: &strip})
+		page, err = m.Read(context.Background(), "main", gid, ReadOptions{Cursor: *cursor, Limit: 4096, StripANSI: &strip})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +160,7 @@ func TestGrepWholeRawSnapshotAndPagination(t *testing.T) {
 		t.Fatal("pagination created jobs")
 	}
 	nested, err := m.Read(context.Background(), "main", gid, ReadOptions{Grep: "colored", Limit: 1024})
-	if err != nil || nested["output"] != "colored\n" {
+	if err != nil || nested.Output != "colored\n" {
 		t.Fatal(nested, err)
 	}
 	inspected, err := m.Inspect(context.Background(), "main", gid)
@@ -174,11 +174,11 @@ func TestGrepRawMatchingIndependentOfPresentation(t *testing.T) {
 	defer m.Close()
 	id := grepFixture(t, m, "main", "\x1b[31mword\x1b[0m\n")
 	page, err := m.Read(context.Background(), "main", id, ReadOptions{Grep: "\x1b[31m", Literal: true, Limit: 1024})
-	if err != nil || page["output"] != "word\n" {
+	if err != nil || page.Output != "word\n" {
 		t.Fatal(page, err)
 	}
 	page, err = m.Read(context.Background(), "main", id, ReadOptions{Grep: "^word$", Limit: 1024})
-	if err != nil || page["output"] != "" || page["next_cursor"] != nil || page["grep_origin"].(GrepOrigin).MatchCount != 0 {
+	if err != nil || page.Output != "" || page.NextCursor != nil || page.GrepOrigin.MatchCount != 0 {
 		t.Fatal(page, err)
 	}
 }
@@ -204,11 +204,11 @@ func TestGrepPublishesCompletedStateOnceWithoutNotification(t *testing.T) {
 		s.Grep.Pattern = "callback mutation"
 	}
 	page, err := m.Read(context.Background(), "main", id, ReadOptions{Grep: "hit", Limit: 8})
-	if err != nil || len(states) != 1 || notified || page["grep_origin"].(GrepOrigin).Pattern != "hit" {
+	if err != nil || len(states) != 1 || notified || page.GrepOrigin.Pattern != "hit" || page.NextCursor == nil {
 		t.Fatal(page, states, notified, err)
 	}
-	gid := page["job_id"].(string)
-	if _, err = m.Read(context.Background(), "main", gid, ReadOptions{Cursor: page["next_cursor"].(string), Limit: 8}); err != nil {
+	gid := page.JobID
+	if _, err = m.Read(context.Background(), "main", gid, ReadOptions{Cursor: *page.NextCursor, Limit: 8}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = m.Stop("main", gid); err != nil || len(states) != 1 || notified {
@@ -237,16 +237,16 @@ func TestGrepRunningSnapshotImmutableAndSilent(t *testing.T) {
 	}
 	<-ready
 	first, err := m.Read(context.Background(), "main/child", id, ReadOptions{Grep: "hit", Limit: 1024})
-	if err != nil || first["output"] != "hit first\n" || first["next_cursor"] != nil {
+	if err != nil || first.Output != "hit first\n" || first.NextCursor != nil {
 		t.Fatal(first, err)
 	}
-	gid := first["job_id"].(string)
+	gid := first.JobID
 	close(next)
 	if _, err = m.Wait(context.Background(), "main", id, nil); err != nil {
 		t.Fatal(err)
 	}
 	page, err := m.Read(context.Background(), "main", gid, ReadOptions{Limit: 1024})
-	if err != nil || page["output"] != "hit first\n" {
+	if err != nil || page.Output != "hit first\n" {
 		t.Fatal(page, err)
 	}
 	select {
@@ -267,10 +267,10 @@ func TestGrepValidationRetentionAndCleanup(t *testing.T) {
 	m.pool = capture.NewPool(2048)
 	id := grepFixture(t, m, "main/child", strings.Repeat("discarded\n", 300)+"tail hit\n")
 	page, err := m.Read(context.Background(), "main/child", id, ReadOptions{Grep: "hit", Limit: 1024})
-	if err != nil || page["output"] != "tail hit\n" || page["truncated"] != true {
+	if err != nil || page.Output != "tail hit\n" || !page.Truncated {
 		t.Fatal(page, err)
 	}
-	origin := page["grep_origin"].(GrepOrigin)
+	origin := *page.GrepOrigin
 	if !origin.Truncated || origin.StartByte <= 0 {
 		t.Fatal(origin)
 	}
@@ -281,8 +281,8 @@ func TestGrepValidationRetentionAndCleanup(t *testing.T) {
 		b := m.pool.NewBuffer(1024)
 		_, _ = b.Write([]byte(strings.Repeat("z", 1024)))
 	}
-	lost, err := m.Read(context.Background(), "main", page["job_id"].(string), ReadOptions{Limit: 1024})
-	if err != nil || lost["truncated"] != true || lost["output"] != "" || lost["grep_origin"].(GrepOrigin) != origin {
+	lost, err := m.Read(context.Background(), "main", page.JobID, ReadOptions{Limit: 1024})
+	if err != nil || !lost.Truncated || lost.Output != "" || *lost.GrepOrigin != origin {
 		t.Fatal(lost, err)
 	}
 	for _, o := range []ReadOptions{{Grep: "hit", Cursor: "0", Limit: 10}, {Grep: "[", Limit: 10}, {Grep: "hit", Stream: "combined", Limit: 10}, {Grep: "hit", Limit: 0}} {
@@ -302,7 +302,7 @@ func TestGrepValidationRetentionAndCleanup(t *testing.T) {
 	if _, err = m.Read(context.Background(), "main/child", id, ReadOptions{Grep: "hit", Limit: 10}); err == nil {
 		t.Fatal("sealed owner created grep")
 	}
-	gid := page["job_id"].(string)
+	gid := page.JobID
 	m.Close()
 	if used, _ := m.pool.Stats(); used != 0 {
 		t.Fatal("capture leaked", used)

@@ -24,10 +24,10 @@ func TestSeparateStreamsTailEOFGrepAndTaskCancellation(t *testing.T) {
 		t.Fatal(v, err)
 	}
 	page, err := m.Read(context.Background(), "main", id, ReadOptions{Stream: "stderr", Limit: 1024, Grep: "ERR-(18|20)", IgnoreCase: true})
-	if err != nil || page["output"] != "err-18\nerr-20\n" || page["next_cursor"] != nil {
+	if err != nil || page.Output != "err-18\nerr-20\n" || page.NextCursor != nil {
 		t.Fatal(page, err)
 	}
-	if page["kind"] != "grep" || page["grep_origin"].(GrepOrigin).MatchCount != 2 {
+	if page.Kind != "grep" || page.GrepOrigin.MatchCount != 2 {
 		t.Fatal(page)
 	}
 	for _, options := range []ReadOptions{{Stream: "combined", Limit: 16}, {Grep: "[", Limit: 16}, {Cursor: "eof:1:bytes", Limit: 16}} {
@@ -55,7 +55,7 @@ func TestSeparateStreamsTailEOFGrepAndTaskCancellation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if page["output"] == "x\n" {
+		if page.Output == "x\n" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -63,7 +63,7 @@ func TestSeparateStreamsTailEOFGrepAndTaskCancellation(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if page["grep_origin"].(GrepOrigin).MatchCount != 1 {
+	if page.GrepOrigin.MatchCount != 1 {
 		t.Fatal(page)
 	}
 	v, err = m.Stop("main", childID)
@@ -120,7 +120,7 @@ func TestForegroundExitStatusBackgroundNotificationAndStaleHandles(t *testing.T)
 		t.Fatal("no background notification")
 	}
 	page, e := m.Read(context.Background(), "main", id, ReadOptions{Limit: 3})
-	if e != nil || page["output"] != "bac" || page["next_cursor"] == nil {
+	if e != nil || page.Output != "bac" || page.NextCursor == nil {
 		t.Fatal(page, e)
 	}
 	if _, e = m.View("other", id); e == nil {

@@ -76,7 +76,7 @@ func TestWatchCompletionReadAndNotification(t *testing.T) {
 		t.Fatal("missing notification")
 	}
 	page, err := m.Read(ctx, "main", id, ReadOptions{Limit: 100})
-	if err != nil || page["output"] != "complete output\n" {
+	if err != nil || page.Output != "complete output\n" {
 		t.Fatalf("page %+v %v", page, err)
 	}
 	if _, err = m.View("other", id); err == nil {
@@ -96,7 +96,7 @@ func TestWatchUsesIdentityFromReadBeforeObserverStarts(t *testing.T) {
 		}
 		// The launch callback can read the published job before observation begins.
 		page, err := m.Read(ctx, "main", s.ID, ReadOptions{Limit: 100})
-		if err != nil || page["output"] != "complete output\n" {
+		if err != nil || page.Output != "complete output\n" {
 			t.Errorf("initial page: %+v %v", page, err)
 			return
 		}

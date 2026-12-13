@@ -22,6 +22,43 @@ func TestModelPayloadFraming(t *testing.T) {
 	}
 }
 
+func TestModelPayloadOmissions(t *testing.T) {
+	const prefix, middle, suffix = "\xffα", "\n\x00\t", "<<</ttc-0\r\n"
+	first := "<<<ttc-123" + strings.Repeat("a", 100)
+	second := strings.Repeat("b", 100)
+	start := len(prefix + first + middle)
+	got, err := FormatModelPayload(ModelPayload{
+		Metadata: PayloadMetadata{Kind: "test"}, Text: prefix + first + middle + second + suffix,
+		Omissions: []PayloadOmission{
+			{Start: len(prefix), End: len(prefix + first), Bytes: [2]int64{14, 3841}},
+			{Start: start, End: start + len(second), Bytes: [2]int64{3844, 3944}},
+		},
+	})
+	want := "<<<ttc-2:\nkind: test\n>>>\n" + prefix +
+		"<<<ttc-2:\nkind: previously_delivered\nbytes: [14, 3841]\n/>>>" + middle +
+		"<<<ttc-2:\nkind: previously_delivered\nbytes: [3844, 3944]\n/>>>" + suffix + "\n<<</ttc-2>>>"
+	if err != nil || got != want {
+		t.Fatalf("got %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestModelPayloadOmissionMustSaveBytes(t *testing.T) {
+	const marker = "<<<ttc-0:\nkind: previously_delivered\nbytes: [0, 99]\n/>>>"
+	for _, n := range []int{len(marker) - 1, len(marker), len(marker) + 1} {
+		text := "<<<ttc" + strings.Repeat("a", n-len("<<<ttc"))
+		got, err := FormatModelPayload(ModelPayload{
+			Metadata: PayloadMetadata{Kind: "test"}, Text: text,
+			Omissions: []PayloadOmission{{End: n, Bytes: [2]int64{0, 99}}},
+		})
+		if n > len(marker) {
+			text = marker
+		}
+		if err != nil || got != "<<<ttc-0:\nkind: test\n>>>\n"+text+"\n<<</ttc-0>>>" {
+			t.Fatalf("size %d: %q, %v", n, got, err)
+		}
+	}
+}
+
 func TestModelPayloadIDs(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
 		{"", "ttc"}, {"ordinary ttc-0", "ttc"}, {"<<<ttc", "ttc-0"},
@@ -79,6 +116,43 @@ func TestNotificationPayloadProjection(t *testing.T) {
 	}
 	if strings.Contains(got, "stdout: |") {
 		t.Fatal(got)
+	}
+}
+
+func TestNotificationPayloadOmissions(t *testing.T) {
+	data, err := json.Marshal(map[string]any{
+		"type": "job_exit", "stdout": strings.Repeat("x", 100), "stderr": strings.Repeat("y", 100),
+		"stdout_omissions": []PayloadOmission{{End: 100, Bytes: [2]int64{0, 100}}},
+		"stderr_omissions": []PayloadOmission{{Start: 1, End: 99, Bytes: [2]int64{21, 119}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := (Message{Type: TypeRuntimeNotification, Content: string(data)}).ModelContent()
+	if err != nil || strings.Contains(got, "_omissions") ||
+		!strings.Contains(got, "stream: stdout\n>>>\n<<<ttc:\nkind: previously_delivered\nbytes: [0, 100]\n/>>>\n<<</ttc>>>") ||
+		!strings.Contains(got, "stream: stderr\n>>>\ny<<<ttc:\nkind: previously_delivered\nbytes: [21, 119]\n/>>>y\n<<</ttc>>>") {
+		t.Fatal(got, err)
+	}
+}
+
+func TestNotificationInvalidPayloadOmissions(t *testing.T) {
+	for _, spans := range []string{
+		`"bad"`, `[{}]`, `[{"end":1,"bytes":[0,1]}]`,
+		`[{"start":0,"end":1,"bytes":[0,1,2]}]`, `[{"start":0,"end":1,"bytes":[null,1]}]`,
+		`[{"start":-1,"end":1,"bytes":[0,1]}]`, `[{"start":0,"end":0,"bytes":[0,1]}]`,
+		`[{"start":0,"end":4,"bytes":[0,1]}]`, `[{"start":0,"end":1,"bytes":[-1,1]}]`,
+		`[{"start":0,"end":1,"bytes":[1,1]}]`,
+		`[{"start":0,"end":2,"bytes":[0,2]},{"start":1,"end":3,"bytes":[2,4]}]`,
+	} {
+		m := Message{Type: TypeRuntimeNotification, Content: `{"stdout":"abc","stdout_omissions":` + spans + `}`}
+		if _, err := m.ModelContent(); err == nil {
+			t.Errorf("accepted %s", spans)
+		}
+	}
+	m := Message{Type: TypeRuntimeNotification, Content: `{"stderr_omissions":[{"start":0,"end":2,"bytes":[0,2]}]}`}
+	if _, err := m.ModelContent(); err == nil {
+		t.Error("accepted omission without stream")
 	}
 }
 

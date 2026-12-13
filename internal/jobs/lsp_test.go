@@ -52,8 +52,10 @@ func TestLSPJobsOwnProtocolAndCancelQueries(t *testing.T) {
 	if _, err := m.QueryLSP(ctx, "main/other", id, q); err == nil {
 		t.Fatal("unrelated child accessed LSP")
 	}
-	if _, err := m.Read(ctx, "main", id, ReadOptions{Stream: "stdout", Limit: 1024}); err == nil {
-		t.Fatal("protocol stdout exposed")
+	for _, stream := range []string{"stdout", "both"} {
+		if _, err := m.Read(ctx, "main", id, ReadOptions{Stream: stream, Limit: 1024}); err == nil {
+			t.Fatal("protocol stdout exposed", stream)
+		}
 	}
 	_, err = m.Read(ctx, "main", id, ReadOptions{Stream: "stdout", Grep: ".*", Limit: 1024})
 	var grepFailure *lsp.Error
@@ -61,7 +63,7 @@ func TestLSPJobsOwnProtocolAndCancelQueries(t *testing.T) {
 		t.Fatal("grep protocol stdout error lost invalid_input", err)
 	}
 	page, err := m.Read(ctx, "main", id, ReadOptions{Limit: 4096})
-	if err != nil || page["stream"] != "stderr" || strings.Contains(page["output"].(string), "Content-Length:") {
+	if err != nil || page.Stream != "stderr" || strings.Contains(page.Output, "Content-Length:") {
 		t.Fatal(page, err)
 	}
 	v, err := m.Stop("main", id)
@@ -86,7 +88,7 @@ func TestLSPJobsOwnProtocolAndCancelQueries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(page["output"].(string), "slow request received") {
+		if strings.Contains(page.Output, "slow request received") {
 			break
 		}
 		if time.Now().After(deadline) {

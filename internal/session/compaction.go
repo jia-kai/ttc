@@ -372,7 +372,7 @@ func (r *Runtime) compactChild(ctx context.Context, task childTask, messages []l
 	if err != nil {
 		return nil, cursor, err
 	}
-	notices, _, err := r.childNoticeBatchLocked(task.assignment)
+	notices, _, err := r.childNoticeBatchLocked(task.assignment, true)
 	if err != nil {
 		return nil, cursor, err
 	}
@@ -399,6 +399,9 @@ func (r *Runtime) compactChild(ctx context.Context, task childTask, messages []l
 		if err = r.queueNotificationLocked(string(event)); err != nil {
 			return nil, cursor, err
 		}
+	}
+	if task.assignment != nil {
+		task.assignment.output = deliveredOutput{}
 	}
 	return result, next, nil
 }

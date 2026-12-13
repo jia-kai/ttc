@@ -56,7 +56,20 @@ raw payload
 The delimiter ID (`ttc`, `ttc-0`, …) avoids opening and closing prefix
 collisions in the raw payload, including numeric-prefix collisions. Metadata is
 not scanned. Where metadata refers to multiple blocks, `payload_index` is
-zero-based. Framing does not change authority.
+zero-based.
+
+Inside `job_output`, a self-closing frame with the same delimiter ID marks
+previously delivered bytes. The ID is chosen against the unmodified payload.
+`bytes` is a half-open range in the named source stream. To reread it, use
+`job_read` with the enclosing `job_id` and `stream`, starting at the first
+offset.
+
+```text
+<<<ttc:
+kind: previously_delivered
+bytes: [14, 3841]
+/>>>
+```
 
 - Notification `type` selects the event, not its authority. Canonical history
   keeps routing and provenance; delivery-truncated notices retain `event_seq`

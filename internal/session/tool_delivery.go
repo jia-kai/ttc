@@ -87,6 +87,7 @@ func (b *toolResultBudget) deliver(original tool.Record) (tool.Record, resultdel
 	fields["batch_limit_tokens"], _ = json.Marshal(b.limit)
 	result, _ := json.Marshal(fields) // All fields are encoded individually or copied from valid JSON.
 	delivered := original
+	delivered.JobOutput = nil
 	delivered.Result, delivered.Files = result, nil
 	delivered.Markdown = render.Tool(original.Name, original.Arguments, result)
 	if err != nil {

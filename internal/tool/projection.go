@@ -9,8 +9,9 @@ import (
 // structured fields for shared formatting and heterogeneous result variants.
 // Value is nil when an already encoded result is finalized later.
 type Projection struct {
-	Value  any
-	Fields map[string]json.RawMessage
+	Value     any
+	Fields    map[string]json.RawMessage
+	jobOutput *[]JobOutput // Populated only by successful job output projections.
 }
 
 // FieldsText prints selected fields in order, omitting absent and null fields.
@@ -67,7 +68,8 @@ func (r Record) ProjectedText() string {
 
 func (r *Registry) projectRecord(record *Record, value any, fields map[string]json.RawMessage) {
 	record.ModelText = nil
-	p := Projection{Value: value, Fields: fields}
+	record.JobOutput = nil
+	p := Projection{Value: value, Fields: fields, jobOutput: &record.JobOutput}
 	project := r.projectors[record.Name]
 	var text string
 	if string(fields["ok"]) == "false" {

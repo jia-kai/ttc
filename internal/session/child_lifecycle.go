@@ -46,6 +46,7 @@ type childAssignment struct {
 	initialReadGrants []string
 	queuedReadGrants  map[int64][]string
 	runtimeNotices    runtimeNoticeBacklog // Durable sources, shared ordering and admission with main.
+	output            deliveredOutput      // Only this assignment's model-visible job output.
 	queuedTokens      int                  // Conservative wire-token estimate, including event envelopes.
 	queueTokenLimit   int                  // Bounded by the model's reserved next-turn input headroom.
 	turn, job         string
@@ -171,6 +172,7 @@ func (r *Runtime) finishChild(child *codingChild, task childTask, err error) err
 	task.assignment.queuedReadGrants = nil
 	task.assignment.queuedTokens = 0
 	task.assignment.runtimeNotices = runtimeNoticeBacklog{}
+	task.assignment.output = deliveredOutput{}
 	r.orderMu.Unlock()
 	status := "completed"
 	if err != nil {
@@ -288,15 +290,19 @@ func childFailureMetadata(finish *history.ChildFinish, inherited bool, transcrip
 	}
 }
 
-// childNoticeBatchLocked projects queued guidance and the bounded runtime batch
-// identically for admission and handoff, without consuming either. Caller owns
-// orderMu; the count identifies runtime references to acknowledge on admission.
-func (r *Runtime) childNoticeBatchLocked(assignment *childAssignment) ([]llm.Message, int, error) {
+// childNoticeBatchLocked projects pending guidance and runtime notices without
+// consuming them. Handoff sizing cannot rely on pre-compaction reads. Caller
+// owns orderMu; the count is the runtime prefix to acknowledge on admission.
+func (r *Runtime) childNoticeBatchLocked(assignment *childAssignment, afterCompaction bool) ([]llm.Message, int, error) {
 	if assignment == nil {
 		return nil, 0, nil
 	}
 	notices := append([]llm.Message(nil), assignment.queued...)
-	runtimeNotices, count, err := assignment.runtimeNotices.batch(r.projectRuntimeNotice, assignment.queueTokenLimit)
+	project := r.projectRuntimeNotice
+	if !afterCompaction {
+		project = r.noticeProjector(&assignment.output)
+	}
+	runtimeNotices, count, err := assignment.runtimeNotices.batch(project, assignment.queueTokenLimit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -320,7 +326,7 @@ func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm
 		if e != nil {
 			return e
 		}
-		notices, runtimeCount, e := r.childNoticeBatchLocked(task.assignment)
+		notices, runtimeCount, e := r.childNoticeBatchLocked(task.assignment, false)
 		if e != nil {
 			return e
 		}

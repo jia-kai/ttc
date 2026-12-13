@@ -37,8 +37,12 @@ func toolValues(raw json.RawMessage, name string, inspected bool) string {
 		if id, _ := object["job_id"].(string); id != "" && name == "" {
 			// The runtime expands named captures once, within its inspector cap.
 			// Omit the model's shorter duplicate excerpts from the base detail.
-			delete(object, "stdout")
-			delete(object, "stderr")
+			// Nested job_read pages are the requested result, not previews.
+			for _, stream := range []string{"stdout", "stderr"} {
+				if _, preview := object[stream].(string); preview {
+					delete(object, stream)
+				}
+			}
 			if inspected {
 				// Suppress identity only at an explicitly enriched boundary.
 				delete(object, "label")

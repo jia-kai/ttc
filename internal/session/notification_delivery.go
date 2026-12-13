@@ -14,9 +14,30 @@ import (
 
 const maxRuntimeNoticeBytes = history.MaxChildAnswerBytes
 
-// noticePayloadFields is the explicit set of prose/stream fields supported by
-// runtime notifications. All other fields remain structured metadata.
-var noticePayloadFields = []string{"answer", "stdout", "stderr", "message", "error", "warning", "transcript_export_error"}
+// Compaction budgets its replacement context without relying on earlier reads.
+// A zero limit requests the immutable source for explicit inspection.
+func (r *Runtime) projectRuntimeNotice(seq int64, limit int) (llm.Message, error) {
+	return r.noticeProjector(nil)(seq, limit)
+}
+
+func (r *Runtime) noticeProjector(seen *deliveredOutput) func(int64, int) (llm.Message, error) {
+	return func(seq int64, limit int) (llm.Message, error) {
+		delivery, err := r.Store.ReadNotificationDelivery(seq, limit)
+		if err != nil {
+			return llm.Message{}, err
+		}
+		message, err := notificationDeliveryMessage(delivery)
+		if err != nil || limit == 0 {
+			return message, err
+		}
+		bounded, err := boundRuntimeNotice(message, delivery.TruncatedFields, limit)
+		if err != nil || seen == nil || len(seen.views) == 0 {
+			return bounded, err
+		}
+		// Deduplicate only after sizing, never backfilling with other output.
+		return seen.annotate(bounded)
+	}
+}
 
 func utf8Prefix(text string, limit int) string {
 	if len(text) <= limit {
@@ -63,7 +84,7 @@ func boundRuntimeNotice(message llm.Message, sourceClipped []string, limit int) 
 	fields["details"], _ = json.Marshal(prompts.RuntimeEventHistoryDetails)
 
 	payloads := make(map[string]string)
-	for _, key := range noticePayloadFields {
+	for _, key := range llm.NotificationPayloadFields() {
 		var text string
 		if raw, ok := fields[key]; ok && len(raw) != 0 && raw[0] == '"' && json.Unmarshal(raw, &text) == nil {
 			payloads[key] = text

@@ -1,6 +1,8 @@
 package capture
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +43,34 @@ func TestRingWrapEOFCursorsAndEviction(t *testing.T) {
 	}
 }
 
+func TestTailCursorAcrossLineCheckpoints(t *testing.T) {
+	// A newline exactly at a checkpoint, then several checkpoints with
+	// identical counts. Wrap the ring mid-line, dropping earlier checkpoints.
+	const step = cleanCheckpointBytes
+	raw := strings.Repeat("x\n", step/2) + strings.Repeat("a", step-1) + "\n" +
+		strings.Repeat("b", 3*step) + "\n\n\xff界\nlast"
+	capacity := len(raw) - step - 7
+	b := NewPool(2 * capacity).NewBuffer(capacity)
+	b.Write([]byte(raw[:capacity]))
+	b.Write([]byte(raw[capacity:]))
+	for _, suffix := range []string{"", "\n"} {
+		b.Write([]byte(suffix))
+		raw += suffix
+		base := len(raw) - capacity
+		for n := 0; n <= 7; n++ {
+			start := len(raw)
+			if n > 0 {
+				start = base + tailLineStart([]byte(raw[base:]), n)
+			}
+			line := strings.Count(raw[:start], "\n") + 1
+			page, err := b.Read("eof:-"+strconv.Itoa(n)+":lines", capacity)
+			if err != nil || page.Start != int64(start) || page.Line != int64(line) || !page.Truncated || page.Output != raw[start:] || page.NextCursor != strconv.Itoa(len(raw)) {
+				t.Fatalf("suffix=%q n=%d: start=%d line=%d, want start=%d line=%d; %v", suffix, n, page.Start, page.Line, start, line, err)
+			}
+		}
+	}
+}
+
 func TestTailAndPageBoundaries(t *testing.T) {
 	b := NewPool(8192).NewBuffer(4096)
 	b.Write([]byte("one\ntwo\nthree"))
@@ -64,6 +94,52 @@ func TestTailAndPageBoundaries(t *testing.T) {
 	page, _ := bad.Read("", 16)
 	if page.Output != "\x80\nx\n" || len(bad.Tail(10, 4)) > 4 {
 		t.Fatal(page)
+	}
+}
+
+func TestReadViewsShareSourceBytesAndPreserveCursors(t *testing.T) {
+	for _, tc := range []struct {
+		out, err         string
+		limit            int
+		wantOut, wantErr string
+	}{
+		{"abcdef", "123456", 5, "abc", "12"},
+		{"a", "123456", 5, "a", "1234"},
+		{"abcdef", "1", 5, "abcd", "1"},
+		{"", "123", 1, "", "1"},
+		{"abc", "123", 1, "a", ""},
+		{"界", "1234", 4, "", "1234"},
+		{"界", "1", 4, "界", "1"},
+	} {
+		pool := NewPool(128)
+		stdout, stderr := pool.NewBuffer(64), pool.NewBuffer(64)
+		stdout.Write([]byte(tc.out))
+		stderr.Write([]byte(tc.err))
+		pages, err := ReadViews(stdout, stderr, "", tc.limit, false)
+		if err != nil || pages[0].Output != tc.wantOut || pages[1].Output != tc.wantErr {
+			t.Fatalf("%+v: %+v, %v", tc, pages, err)
+		}
+		for i, stream := range []*Buffer{stdout, stderr} {
+			more, err := stream.Read(pages[i].NextCursor, 64)
+			if err != nil || pages[i].Output+more.Output != []string{tc.out, tc.err}[i] {
+				t.Fatalf("%+v: %+v, %+v, %v", tc, pages[i], more, err)
+			}
+		}
+	}
+	pool := NewPool(128)
+	stdout, stderr := pool.NewBuffer(4), pool.NewBuffer(64)
+	stdout.Write([]byte("dropped\nlast"))
+	stderr.Write([]byte("\x1b[31mred"))
+	pages, err := ReadViews(stdout, stderr, "eof:-1:lines", 12, true)
+	if err != nil || !pages[0].Truncated || pages[0].Start != 8 || pages[0].Output != "last" || pages[1].Truncated || pages[1].NextCursor != "8" || pages[1].Output != "red" {
+		t.Fatal(pages, err)
+	}
+	if !slices.Equal(pages[0].Parts, []Part{{TextPart, 8, 12, 0, 4}}) || !slices.Equal(pages[1].Parts, []Part{{ANSIPart, 0, 5, 0, 0}, {TextPart, 5, 8, 0, 3}}) || pages[0].Lines != nil || pages[1].Lines != nil {
+		t.Fatal(pages)
+	}
+	single, err := stderr.ReadView("", 8, true)
+	if err != nil || !slices.Equal(single.Parts, pages[1].Parts) || len(single.Lines) != 1 || single.Lines[0].Text != "red" {
+		t.Fatal(single, err)
 	}
 }
 

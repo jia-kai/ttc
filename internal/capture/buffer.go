@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -227,7 +228,8 @@ func (b *Buffer) TailView(lines, limit int, stripANSI bool) (string, error) {
 	}
 	start += tailLineStart(data, lines)
 	start = b.boundary(start, true)
-	return b.cleanRange(start, end)
+	view, err := b.cleanRange(start, end, 0)
+	return view.text, err
 }
 
 func tailLineStart(data []byte, lines int) int {
@@ -246,13 +248,14 @@ func tailLineStart(data []byte, lines int) int {
 	return 0
 }
 
-// Page is a retained byte range. Output preserves source bytes, including invalid
-// UTF-8; JSON presentation replaces invalid bytes. End is the observed EOF offset,
-// and Line is the one-based physical line at Start.
+// Page is a retained byte range. Raw Output preserves source bytes, including
+// invalid UTF-8; JSON presentation replaces invalid bytes. End is the observed
+// EOF offset, and Line is the one-based physical line at Start when available.
 type Page struct {
 	Output, NextCursor string
 	Start, End, Line   int64
 	Truncated          bool
+	Parts              []Part          `json:"-"` // Source-to-display mapping for Output.
 	Lines              []PresentedLine // Clean presentation lines with authoritative raw origins.
 }
 
@@ -267,10 +270,7 @@ type PresentedLine struct {
 // prefixes clamp to the retained range; an EOF-relative overshoot before the
 // original stream clamps to zero without implying loss. Cursor beyond EOF is an error.
 func (b *Buffer) Read(cursor string, limit int) (Page, error) {
-	p := b.pool
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return b.read(cursor, limit)
+	return b.ReadView(cursor, limit, false)
 }
 
 func (b *Buffer) read(cursor string, limit int) (Page, error) {
@@ -286,6 +286,7 @@ func (b *Buffer) read(cursor string, limit int) (Page, error) {
 	}
 	base := b.total - int64(b.size)
 	pos := base
+	var line int64
 	lost := b.truncated
 	switch c.unit {
 	case cursorAbsolute:
@@ -295,24 +296,7 @@ func (b *Buffer) read(cursor string, limit int) (Page, error) {
 	case cursorTailBytes:
 		pos = max(0, b.total-c.offset)
 	case cursorTailLines:
-		if c.offset == 0 {
-			pos = b.total
-			break
-		}
-		end := b.size
-		if end > 0 && b.at(end-1) == '\n' {
-			end--
-		}
-		left := c.offset
-		for i := end - 1; i >= 0; i-- {
-			if b.at(i) == '\n' {
-				left--
-				if left == 0 {
-					pos += int64(i + 1)
-					break
-				}
-			}
-		}
+		pos, line = b.tailCursor(c.offset)
 	}
 	if pos < base {
 		pos = base
@@ -331,8 +315,42 @@ func (b *Buffer) read(cursor string, limit int) (Page, error) {
 	for i := range data {
 		data[i] = b.at(start + i)
 	}
-	line := b.lineAt(start)
+	if line == 0 {
+		line = b.lineAt(start)
+	}
 	return Page{Output: string(data), NextCursor: fmt.Sprint(base + int64(end)), Start: base + int64(start), End: b.total, Line: line, Truncated: lost}, nil
+}
+
+// tailCursor returns the absolute offset and physical line for a line tail.
+func (b *Buffer) tailCursor(lines int64) (int64, int64) {
+	if lines == 0 || b.size == 0 {
+		return b.total, b.totalLines + 1
+	}
+	base := b.total - int64(b.size)
+	target := b.totalLines - lines // Number of LFs before the requested start.
+	if b.at(b.size-1) != '\n' {
+		target++
+	}
+	if target <= b.droppedLines {
+		return base, b.droppedLines + 1
+	}
+	// The first checkpoint including the target LF (or EOF) is at most
+	// one checkpoint interval past it, even for long lines with equal counts.
+	index := b.clean.lines
+	n := sort.Search(len(index), func(i int) bool { return index[i].count >= target })
+	end, count := b.total, b.totalLines
+	if n < len(index) {
+		end, count = index[n].offset, index[n].count
+	}
+	for ; end > base; end-- {
+		if b.at(int(end-base)-1) == '\n' {
+			if count == target {
+				return end, target + 1
+			}
+			count--
+		}
+	}
+	panic("capture line index invariant")
 }
 
 type cursorUnit uint8

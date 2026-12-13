@@ -112,6 +112,7 @@ type Runtime struct {
 	generation        uint64 // Advances on explicit transient resets, never compaction.
 	activeCancel      context.CancelCauseFunc
 	notifications     runtimeNoticeBacklog // Durable references shared with child admission queues.
+	mainOutput        deliveredOutput      // orderMu; main model's active context only.
 	steers            []contextbuild.Input // Original transient human inputs, admitted only at a model boundary.
 	activeTurn        string               // Main inference turn, distinct from steering undo checkpoints.
 	autoName          bool                 // Fixed at startup.
@@ -180,6 +181,7 @@ func (r *Runtime) resetLiveWork() {
 	r.awaitRequests = map[string]awaitRequest{}
 	r.orderError = nil
 	r.notifications = runtimeNoticeBacklog{}
+	r.mainOutput = deliveredOutput{}
 	r.steers = nil
 	r.coordinator.mainAccepting = false
 	r.orderMu.Unlock()
@@ -207,6 +209,9 @@ func (r *Runtime) resetLiveWork() {
 		// retains diagnostics without scheduling another model turn.
 		if e == nil && v.CancellationReason != "runtime_cleanup" && v.Kind != "subagent" && v.Kind != "btw" && r.ctx.Err() == nil {
 			e = r.queueActorNotificationLocked(v.Owner, jobExitContent(v))
+			if seen := r.actorOutputLocked(v.Owner); e == nil && seen != nil {
+				seen.rememberExit(v)
+			}
 		}
 		r.orderMu.Unlock()
 		if e != nil {

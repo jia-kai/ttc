@@ -69,6 +69,9 @@ func (r *Runtime) publishJob(v jobs.Snapshot) {
 		r.orderError = errors.Join(r.orderError, err)
 		return
 	}
+	// Selection holds transient preview text and its source map. Don't keep
+	// either alive for every completed job in the session inventory.
+	v.StdoutSelection, v.StderrSelection = nil, nil
 	r.publishedJobs[v.ID] = v
 }
 func (r *Runtime) committedJobs(actor string) []jobs.Snapshot {
@@ -102,7 +105,7 @@ func (r *Runtime) admitMain(ctx context.Context, turn string, selection llm.Sele
 		if e != nil {
 			return e
 		}
-		notices, count, e := r.notifications.batch(r.projectRuntimeNotice, 0)
+		notices, count, e := r.notifications.batch(r.noticeProjector(&r.mainOutput), 0)
 		if e != nil {
 			return e
 		}

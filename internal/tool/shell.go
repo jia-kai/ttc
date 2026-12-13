@@ -141,6 +141,7 @@ func AddShell(r *Registry, m *jobs.Manager, w *workspace.Manager, children Child
 	type read struct {
 		ID            string `json:"job_id"`
 		Cursor        string `json:"cursor,omitempty"`
+		TailLines     *int   `json:"tail_lines,omitempty"`
 		Stream        string `json:"stream,omitempty"`
 		Grep          string `json:"grep,omitempty"`
 		Literal       bool   `json:"literal,omitempty"`
@@ -148,18 +149,28 @@ func AddShell(r *Registry, m *jobs.Manager, w *workspace.Manager, children Child
 		Limit         *int   `json:"limit_bytes,omitempty"`
 		StripANSI     *bool  `json:"strip_ansi,omitempty"`
 	}
-	Register(r, "job_read", prompts.ToolDescription("job_read"), map[string]any{"job_id": Property("string"), "cursor": Property("string"), "stream": Property("string", "stdout", "stderr"), "grep": Property("string"), "literal": Property("boolean"), "case_sensitive": Property("boolean"), "limit_bytes": IntegerRange(1, 65536), "strip_ansi": Property("boolean")}, []string{"job_id"}, func(a read) error {
+	readOptions := func(a read) jobs.ReadOptions {
+		return jobs.ReadOptions{
+			Stream: a.Stream, Cursor: a.Cursor, TailLines: a.TailLines, Limit: intDefault(a.Limit, 16384),
+			Grep: a.Grep, Literal: a.Literal, IgnoreCase: a.CaseSensitive != nil && !*a.CaseSensitive, StripANSI: a.StripANSI,
+		}
+	}
+	Register(r, "job_read", prompts.ToolDescription("job_read"), map[string]any{
+		"job_id": Property("string"), "cursor": Property("string"), "tail_lines": map[string]any{"type": "integer", "minimum": 0},
+		"stream": Property("string", "stdout", "stderr", "both"), "grep": Property("string"), "literal": Property("boolean"),
+		"case_sensitive": Property("boolean"), "limit_bytes": IntegerRange(1, 65536), "strip_ansi": Property("boolean"),
+	}, []string{"job_id"}, func(a read) error {
 		if e := Required("job_id", a.ID); e != nil {
 			return e
 		}
-		return nil
+		return readOptions(a).Validate()
 	}, func(ctx context.Context, x Execution, a read) (any, error) {
-		v, e := m.Read(ctx, x.Actor, a.ID, jobs.ReadOptions{Stream: a.Stream, Cursor: a.Cursor, Limit: intDefault(a.Limit, 16384), Grep: a.Grep, Literal: a.Literal, IgnoreCase: a.CaseSensitive != nil && !*a.CaseSensitive, StripANSI: a.StripANSI})
+		v, e := m.Read(ctx, x.Actor, a.ID, readOptions(a))
 		if e != nil {
 			return nil, jobToolError(e)
 		}
 		return v, nil
-	}, func(a *read) []InputWarning { return NormalizeEnum("stream", &a.Stream, "stdout", "stderr") })
+	}, func(a *read) []InputWarning { return NormalizeEnum("stream", &a.Stream, "stdout", "stderr", "both") })
 	r.SetProjector("job_read", projectJobRead)
 	type stop struct {
 		ID    string `json:"job_id,omitempty"`

@@ -8,12 +8,8 @@ import (
 	"os"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"unicode/utf8"
-
-	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/ansi/parser"
 
 	"ttc/internal/prompts"
 	"ttc/internal/runlog"
@@ -27,7 +23,7 @@ type FileLog struct {
 	source  runlog.Source
 	indexMu sync.Mutex
 	indexed int64
-	lexer   *ansi.Parser
+	lexer   *prefixLexer
 	ground  []int64 // Ground-state offsets, spaced at least cleanCheckpointBytes apart.
 }
 
@@ -194,8 +190,15 @@ func (f *FileSnapshot) ReadView(ctx context.Context, cursor string, limit int, s
 	page := Page{Start: base + int64(start), NextCursor: strconv.FormatInt(base+int64(end), 10), End: f.size}
 	if !stripANSI || start == end {
 		page.Output = string(data[start:end])
+		page.mapRaw()
 		return page, nil
 	}
+	return f.cleanPage(ctx, page, data, start, end)
+}
+
+// cleanPage reuses the selected source bytes and any UTF-8 boundary overlap.
+func (f *FileSnapshot) cleanPage(ctx context.Context, page Page, data []byte, start, end int) (Page, error) {
+	base := page.Start - int64(start)
 	checkpoint, err := f.groundBefore(ctx, page.Start)
 	if err != nil {
 		return Page{}, err
@@ -206,11 +209,12 @@ func (f *FileSnapshot) ReadView(ctx context.Context, cursor string, limit int, s
 		if err != nil {
 			return Page{}, err
 		}
-		p.Parse(prefix)
+		p.parse(prefix)
 		checkpoint = base
 	}
-	p.Parse(data[checkpoint-base : start])
-	page.Output, _ = renderClean(p, at, len(data), base, start, end, 0)
+	p.parse(data[checkpoint-base : start])
+	view := renderClean(p, func(i int) byte { return data[i] }, len(data), base, start, end, 0)
+	page.Output, page.Parts = view.text, view.parts
 	return page, nil
 }
 
@@ -253,9 +257,9 @@ func (f *FileSnapshot) groundBefore(ctx context.Context, target int64) (int64, e
 			last = log.ground[n-1]
 		}
 		for _, b := range data {
-			log.lexer.Advance(b)
+			log.lexer.advance(b)
 			log.indexed++
-			if log.indexed-last >= cleanCheckpointBytes && log.lexer.State() == parser.GroundState {
+			if log.indexed-last >= cleanCheckpointBytes && log.lexer.ground() {
 				log.ground = append(log.ground, log.indexed)
 				last = log.indexed
 			}
@@ -300,7 +304,7 @@ func (f *FileSnapshot) TailView(ctx context.Context, lines, limit int, stripANSI
 	}
 	at := func(i int) byte { return data[i] }
 	start = byteBoundary(at, len(data), start, true)
-	return renderFileWindow(data, start, end, stripANSI), nil
+	return renderFileWindow(data, f.size-int64(len(data)), start, end, stripANSI).text, nil
 }
 
 func (f *FileSnapshot) tailWindow(ctx context.Context, limit, warmup int) ([]byte, error) {
@@ -311,14 +315,13 @@ func (f *FileSnapshot) tailWindow(ctx context.Context, limit, warmup int) ([]byt
 // renderFileWindow starts the ANSI parser in ground state at the window's
 // beginning and presents only the selected bytes. A tail window includes a
 // bounded prefix for lexical replay; a head window starts at stream byte zero.
-func renderFileWindow(data []byte, start, end int, stripANSI bool) string {
+func renderFileWindow(data []byte, base int64, start, end int, stripANSI bool) presentation {
 	if !stripANSI {
-		return string(data[start:end])
+		return presentation{text: string(data[start:end])}
 	}
 	p := newCleanParser()
-	p.Parse(data[:start])
-	text, _ := renderClean(p, func(i int) byte { return data[i] }, len(data), 0, start, end, 0)
-	return text
+	p.parse(data[:start])
+	return renderClean(p, func(i int) byte { return data[i] }, len(data), base, start, end, 0)
 }
 
 // SelectFileOutput selects bounded head and/or tail previews with one combined
@@ -350,7 +353,7 @@ func (f *FileSnapshot) selectOutput(ctx context.Context, mode string, limit int,
 	defer func() {
 		s.OmittedBytes = s.TotalBytes - int64(s.HeadBytes+s.TailBytes)
 		if !stripANSI {
-			s.Output = strings.ToValidUTF8(s.Output, "?")
+			s.finishRaw()
 		}
 	}()
 	head, tail := outputSegments(mode, f.size, limit)
@@ -362,7 +365,7 @@ func (f *FileSnapshot) selectOutput(ctx context.Context, mode string, limit int,
 			return s
 		}
 		s.HeadBytes = byteBoundary(func(i int) byte { return data[i] }, len(data), head, false)
-		s.Output = renderFileWindow(data, 0, s.HeadBytes, stripANSI)
+		s.appendWindow(renderFileWindow(data, 0, 0, s.HeadBytes, stripANSI))
 	}
 	if tail > 0 {
 		warmup := overlap
@@ -376,7 +379,7 @@ func (f *FileSnapshot) selectOutput(ctx context.Context, mode string, limit int,
 		}
 		start := byteBoundary(func(i int) byte { return data[i] }, len(data), len(data)-tail, true)
 		s.TailBytes = len(data) - start
-		s.Output += renderFileWindow(data, start, len(data), stripANSI)
+		s.appendWindow(renderFileWindow(data, f.size-int64(len(data)), start, len(data), stripANSI))
 	}
 	return s
 }

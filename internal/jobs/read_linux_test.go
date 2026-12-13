@@ -2,9 +2,11 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,6 +34,66 @@ func recordedReadFixture(t *testing.T, m *Manager, kind, status, stdout, stderr 
 	return id, dir
 }
 
+func TestRecordedReadBothTailAndContinuation(t *testing.T) {
+	ctx := context.Background()
+	m := New(ctx, nil)
+	defer m.Close()
+	id, _ := recordedReadFixture(t, m, "watch", "running", "old\na\n", "before\n\x1b[31mxyz\n")
+	for _, lines := range []int{0, 1, 5} {
+		for _, stream := range []string{"stdout", "stderr"} {
+			page, err := m.Read(ctx, "owner", id, ReadOptions{Stream: stream, TailLines: &lines, Limit: 32})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := m.Read(ctx, "owner", id, ReadOptions{Stream: stream, Cursor: "eof:-" + strconv.Itoa(lines) + ":lines", Limit: 32})
+			if err != nil || !reflect.DeepEqual(page, want) {
+				t.Fatal(page, want, err)
+			}
+		}
+	}
+	options := ReadOptions{Stream: "both", Limit: 9, TailLines: new(1)}
+	if _, err := m.Read(ctx, "other", id, options); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	m.AddReadGrants("other", []string{id})
+	page, err := m.Read(ctx, "other", id, options)
+	if err != nil || page.ReadPage != nil || page.Stdout == nil || page.Stderr == nil {
+		t.Fatal(page, err)
+	}
+	wantParts := []capture.Part{
+		{Kind: capture.ANSIPart, SourceStart: 7, SourceEnd: 12},
+		{Kind: capture.TextPart, SourceStart: 12, SourceEnd: 14, End: 2},
+	}
+	if !reflect.DeepEqual(page.Stderr.Parts, wantParts) {
+		t.Fatalf("stderr mapping: %+v", page.Stderr.Parts)
+	}
+	data, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"job_id": id, "kind": "watch", "status": "running", "stream": "both",
+		"stdout": map[string]any{"start_byte": 4.0, "output": "a\n", "next_cursor": "6", "truncated": false},
+		"stderr": map[string]any{"start_byte": 7.0, "output": "xy", "next_cursor": "14", "truncated": false},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected read JSON: %s", data)
+	}
+	more, err := m.Read(ctx, "other", id, ReadOptions{Stream: "stderr", Cursor: *page.Stderr.NextCursor, Limit: 9})
+	if err != nil || more.Output != "z\n" || more.NextCursor == nil || *more.NextCursor != "16" {
+		t.Fatal(more, err)
+	}
+	options.TailLines = new(0)
+	page, err = m.Read(ctx, "other", id, options)
+	if err != nil || page.Stdout.NextCursor == nil || *page.Stdout.NextCursor != "6" || page.Stderr.NextCursor == nil || *page.Stderr.NextCursor != "16" {
+		t.Fatal(page, err)
+	}
+}
+
 func TestRecordedReadUsesFileAndReadGrants(t *testing.T) {
 	for _, kind := range []string{"watch", "shell"} {
 		t.Run(kind, func(t *testing.T) {
@@ -45,12 +107,12 @@ func TestRecordedReadUsesFileAndReadGrants(t *testing.T) {
 			}
 			m.AddReadGrants("other", []string{id})
 			page, err := m.Read(ctx, "other", id, ReadOptions{Cursor: "eof:-2:lines", Limit: len(raw)})
-			if err != nil || page["output"] != "red\nlast\n" || page["start_byte"] != int64(6) || page["next_cursor"] != strconv.Itoa(len(raw)) || page["truncated"] != false {
+			if err != nil || page.Output != "red\nlast\n" || page.StartByte != 6 || page.NextCursor == nil || *page.NextCursor != strconv.Itoa(len(raw)) || page.Truncated {
 				t.Fatal(page, err)
 			}
 			strip := false
 			page, err = m.Read(ctx, "owner", id, ReadOptions{Limit: 11, StripANSI: &strip})
-			if err != nil || page["output"] != raw[:11] || page["next_cursor"] != "11" || page["truncated"] != false {
+			if err != nil || page.Output != raw[:11] || page.NextCursor == nil || *page.NextCursor != "11" || page.Truncated {
 				t.Fatal(page, err)
 			}
 			m.mu.Lock()
@@ -58,11 +120,11 @@ func TestRecordedReadUsesFileAndReadGrants(t *testing.T) {
 			m.jobs[id].view.RecordError = "disk failed"
 			m.mu.Unlock()
 			page, err = m.Read(ctx, "owner", id, ReadOptions{Stream: "stderr", Cursor: "eof:-4:bytes", Limit: 64})
-			if err != nil || page["output"] != "ngs\n" || page["next_cursor"] != nil || page["truncated"] != false || page["record_error"] != "disk failed" {
+			if err != nil || page.Output != "ngs\n" || page.NextCursor != nil || page.Truncated || page.RecordError != "disk failed" {
 				t.Fatal(page, err)
 			}
 			page, err = m.Read(ctx, "owner", id, ReadOptions{Grep: "first", Limit: 64})
-			if err != nil || page["output"] != "first\n" || page["grep_origin"].(GrepOrigin).RecordError != "disk failed" || page["truncated"] != false {
+			if err != nil || page.Output != "first\n" || page.GrepOrigin.RecordError != "disk failed" || page.Truncated {
 				t.Fatal(page, err)
 			}
 			if err := os.Remove(filepath.Join(dir, "stderr")); err != nil {
@@ -89,8 +151,8 @@ func TestRecordedGrepWholeRawFileAndVirtualPagination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grepID := page["job_id"].(string)
-	origin := page["grep_origin"].(GrepOrigin)
+	grepID := page.JobID
+	origin := page.GrepOrigin
 	if origin.MatchCount != 4 || origin.StartByte != 0 || origin.EndByte != int64(len(data)) || origin.Truncated || grepID == id {
 		t.Fatal(origin)
 	}
@@ -99,12 +161,12 @@ func TestRecordedGrepWholeRawFileAndVirtualPagination(t *testing.T) {
 	}
 	var result strings.Builder
 	for {
-		result.WriteString(page["output"].(string))
-		cursor := page["next_cursor"]
+		result.WriteString(page.Output)
+		cursor := page.NextCursor
 		if cursor == nil {
 			break
 		}
-		page, err = m.Read(ctx, "owner", grepID, ReadOptions{Cursor: cursor.(string), Limit: options.Limit, StripANSI: &doNotStrip})
+		page, err = m.Read(ctx, "owner", grepID, ReadOptions{Cursor: *cursor, Limit: options.Limit, StripANSI: &doNotStrip})
 		if err != nil {
 			t.Fatal(err)
 		}

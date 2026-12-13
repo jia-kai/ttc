@@ -349,7 +349,7 @@ func (m *Manager) start(owner, command, workdir, recordDir string, timeout time.
 		}
 		j.view = final
 		j.finishedAt = finishedAt
-		view := preview(j)
+		view := completionPreview(j)
 		notify := j.view.Background
 		m.mu.Unlock()
 		if m.OnState != nil {
@@ -558,10 +558,20 @@ func (m *Manager) Stop(owner, id string) (Snapshot, error) {
 // Grep searches the entire retained raw stream and requires an empty cursor.
 type ReadOptions struct {
 	Stream, Cursor      string
+	TailLines           *int   // Nil uses Cursor; zero starts at EOF for each selected stream.
 	Limit               int    // Source-byte page budget; default is supplied by the tool.
 	Grep                string // Go RE2 expression, empty disables filtering.
 	Literal, IgnoreCase bool
 	StripANSI           *bool // Nil uses cleaned output; false selects raw capture.
+}
+
+// completionPreview transfers the recorded stream maps to the completion
+// callback. Subsequent inspections need only the bounded text and counters,
+// not page-to-source maps for every finished job in the session.
+func completionPreview(j *job) Snapshot {
+	v := preview(j)
+	j.recordPreview.stdout.Parts, j.recordPreview.stderr.Parts = nil, nil
+	return v
 }
 
 func preview(j *job) Snapshot {
@@ -698,7 +708,7 @@ func (m *Manager) StartTask(owner string, options TaskOptions, run func(context.
 		}
 		j.finishedAt = time.Now().UTC()
 		j.view.FinishedAt = j.finishedAt.Format(time.RFC3339Nano)
-		view := preview(j)
+		view := completionPreview(j)
 		m.mu.Unlock()
 		if m.OnState != nil {
 			m.OnState(view)

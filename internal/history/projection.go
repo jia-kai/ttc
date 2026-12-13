@@ -266,7 +266,7 @@ func projectInspection(data entryPresentation) (Inspection, error) {
 func projectInspectionText(data entryPresentation) (string, error) {
 	entry := data.Entry
 	if data.Message != nil && inspectModelText(data.Message.Type, data.Message.InputSource) {
-		return data.Message.ModelContent()
+		return data.Message.InspectionContent()
 	}
 	if entry.Kind == "tool_call" || entry.Kind == "tool_result" {
 		if data.Markdown != nil {

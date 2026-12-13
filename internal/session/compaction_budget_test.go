@@ -132,7 +132,7 @@ func TestIsolatedCompactionHandoffBudgetsPendingGuidanceAndRuntimeNotices(t *tes
 			if err := assignment.runtimeNotices.enqueue(source, ""); err != nil {
 				t.Fatal(err)
 			}
-			notices, _, err := a.r.childNoticeBatchLocked(assignment)
+			notices, _, err := a.r.childNoticeBatchLocked(assignment, true)
 			if err != nil || len(notices) != 2 {
 				t.Fatal(notices, err)
 			}
@@ -429,7 +429,7 @@ func (a *summaryBudgetActor) snapshot(t *testing.T) llm.Request {
 	} else {
 		actor, system, lineage, cursor = a.task.actor, a.task.input.System, a.task.actor, a.cursor
 		messages = append([]llm.Message(nil), a.messages...)
-		notices, _, err := a.r.childNoticeBatchLocked(a.task.assignment)
+		notices, _, err := a.r.childNoticeBatchLocked(a.task.assignment, false)
 		if err != nil {
 			t.Fatal(err)
 		}

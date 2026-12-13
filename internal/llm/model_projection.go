@@ -2,7 +2,10 @@ package llm
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
+
+	"ttc/internal/prompts"
 )
 
 // modelPayloadReference is local to one projected message; indices are zero based
@@ -17,33 +20,70 @@ func rawString(fields map[string]json.RawMessage, key string) string {
 	return text
 }
 
-func projectNotification(fields map[string]json.RawMessage) (string, error) {
-	var payloads []ModelPayload
-	for _, field := range []string{"answer", "stdout", "stderr", "message", "error", "warning", "transcript_export_error"} {
-		raw, ok := fields[field]
-		if !ok {
-			continue
+func notificationOmissions(raw json.RawMessage) ([]PayloadOmission, error) {
+	// A fixed-size array would silently discard surplus JSON elements. Distinguish
+	// missing or null offsets from valid zeroes before checking ranges at framing.
+	var spans []struct {
+		Start *int     `json:"start"`
+		End   int      `json:"end"`
+		Bytes []*int64 `json:"bytes"`
+	}
+	if err := json.Unmarshal(raw, &spans); err != nil {
+		return nil, err
+	}
+	omissions := make([]PayloadOmission, len(spans))
+	for i, span := range spans {
+		if span.Start == nil || len(span.Bytes) != 2 || span.Bytes[0] == nil || span.Bytes[1] == nil {
+			return nil, fmt.Errorf(prompts.LLMInvalidModelMarker, fmt.Sprintf("omissions[%d]", i))
 		}
+		omissions[i] = PayloadOmission{Start: *span.Start, End: span.End, Bytes: [2]int64{*span.Bytes[0], *span.Bytes[1]}}
+	}
+	return omissions, nil
+}
+
+// NotificationPayloadFields lists the fields split into verbatim blocks and
+// subject to the shared delivery budget. The returned array is a copy.
+func NotificationPayloadFields() [7]string {
+	return [...]string{"answer", "stdout", "stderr", "message", "error", "warning", "transcript_export_error"}
+}
+
+func projectNotification(fields map[string]json.RawMessage, deduplicate bool) (string, error) {
+	var payloads []ModelPayload
+	for _, field := range NotificationPayloadFields() {
+		stream := field == "stdout" || field == "stderr"
+		var omissions []PayloadOmission
+		if key := field + "_omissions"; stream && fields[key] != nil {
+			var err error
+			omissions, err = notificationOmissions(fields[key])
+			if err != nil {
+				return "", fmt.Errorf("%s: %w", key, err)
+			}
+			delete(fields, key)
+			if !deduplicate {
+				omissions = nil
+			}
+		}
+		raw := fields[field]
 		var text string
 		// Non-string fields, including structured errors and null, remain metadata.
-		if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &text) != nil {
-			continue
-		}
 		// Empty streams carry no output; keep their explicit empty scalars in
 		// event metadata rather than spend framing on empty job_output blocks.
-		if text == "" && (field == "stdout" || field == "stderr") {
+		if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &text) != nil || stream && text == "" {
+			if len(omissions) != 0 {
+				return "", fmt.Errorf(prompts.LLMInvalidModelMarker, field+"_omissions")
+			}
 			continue
 		}
 		metadata := PayloadMetadata{Kind: "runtime_notification", Type: rawString(fields, "type"), Field: field,
 			ActorID: rawString(fields, "actor_id"), ChildID: rawString(fields, "child_id"), JobID: rawString(fields, "job_id")}
-		if field == "stdout" || field == "stderr" {
+		if stream {
 			metadata.Kind = "job_output"
 			metadata.Stream = field
 		}
 		_ = json.Unmarshal(fields[field+"_delivery_truncated"], &metadata.DeliveryTruncated)
 		_ = json.Unmarshal(fields[field+"_truncated"], &metadata.Truncated)
 		fields[field], _ = json.Marshal(modelPayloadReference{len(payloads)})
-		payloads = append(payloads, ModelPayload{Metadata: metadata, Text: text})
+		payloads = append(payloads, ModelPayload{Metadata: metadata, Text: text, Omissions: omissions})
 	}
 	return modelDataPayloads("runtime_notification", fields, payloads)
 }

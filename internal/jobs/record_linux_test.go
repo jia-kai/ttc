@@ -13,6 +13,17 @@ import (
 	"ttc/internal/runlog"
 )
 
+func TestRecordedCompletionReleasesSourceMaps(t *testing.T) {
+	j := &job{view: Snapshot{RecordDir: "record"}}
+	s := capture.Selection{Output: "x", Parts: []capture.Part{{Kind: capture.TextPart, SourceEnd: 1, End: 1}}}
+	j.recordPreview = recordedPreview{stdout: s, stderr: s}
+	exit := completionPreview(j)
+	cached := preview(j)
+	if len(exit.StdoutSelection.Parts) != 1 || len(exit.StderrSelection.Parts) != 1 || cached.StdoutSelection.Parts != nil || cached.StderrSelection.Parts != nil || cached.Stdout != "x" || cached.Stderr != "x" {
+		t.Fatal(exit, cached)
+	}
+}
+
 func TestRecordedShellReadsBeyondCaptureAndRetainsExitStatus(t *testing.T) {
 	m := New(context.Background(), nil)
 	defer m.Close()
@@ -40,7 +51,7 @@ func TestRecordedShellReadsBeyondCaptureAndRetainsExitStatus(t *testing.T) {
 	} {
 		raw := false
 		page, err := m.Read(ctx, "main", id, ReadOptions{Stream: tc.stream, Cursor: tc.cursor, Limit: 6, StripANSI: &raw})
-		if err != nil || page["output"] != tc.want || page["truncated"] != false {
+		if err != nil || page.Output != tc.want || page.Truncated {
 			t.Fatalf("read %s at %q = %+v, %v", tc.stream, tc.cursor, page, err)
 		}
 	}

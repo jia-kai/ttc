@@ -58,7 +58,7 @@ func TestWatchInspectorExpandsCapturedTails(t *testing.T) {
 		t.Fatalf("watch inspection did not expand captured tails: %s", detail)
 	}
 	page, err := r.jobs().Read(ctx, "main", id, jobs.ReadOptions{Stream: "stdout", Limit: 32 << 10})
-	if err != nil || !strings.Contains(page["output"].(string), "stdout-prefix") {
+	if err != nil || !strings.Contains(page.Output, "stdout-prefix") {
 		t.Fatalf("inspection discarded retained prefix: %+v %v", page, err)
 	}
 }

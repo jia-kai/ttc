@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -37,12 +39,37 @@ func TestFilePagesMatchRingWithoutEviction(t *testing.T) {
 				for _, strip := range []bool{false, true} {
 					want, wantErr := ring.ReadView(cursor, limit, strip)
 					got, gotErr := file.ReadView(context.Background(), cursor, limit, strip)
-					if (wantErr == nil) != (gotErr == nil) || wantErr != nil && wantErr.Error() != gotErr.Error() || got.Output != want.Output || got.NextCursor != want.NextCursor || got.Start != want.Start || got.End != want.End || got.Truncated {
+					if (wantErr == nil) != (gotErr == nil) || wantErr != nil && wantErr.Error() != gotErr.Error() || got.Output != want.Output || got.NextCursor != want.NextCursor || got.Start != want.Start || got.End != want.End || got.Truncated || !slices.Equal(got.Parts, want.Parts) {
 						t.Fatalf("cursor=%q limit=%d strip=%t: got [%d,%s) (%d bytes) %v; want [%d,%s) (%d bytes) %v", cursor, limit, strip, got.Start, got.NextCursor, len(got.Output), gotErr, want.Start, want.NextCursor, len(want.Output), wantErr)
 					}
 				}
 			}
 		}
+	}
+}
+
+func TestReadFileViewsCleanSelectedBytesWithReplay(t *testing.T) {
+	stdout, err := OpenFile(fileFixture(t, "\x1b]0;hidden\nmore\x07word"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdout.Close()
+	stderr, err := OpenFile(fileFixture(t, "first\n\xff12345678"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stderr.Close()
+	pages, err := ReadFileViews(t.Context(), stdout, stderr, "eof:-1:lines", 14, true)
+	if err != nil || pages[0].Output != "wo" || pages[1].Output != "?123456" || pages[0].NextCursor != "18" || pages[1].NextCursor != "13" ||
+		!slices.Equal(pages[0].Parts, []Part{{ANSIPart, 11, 16, 0, 0}, {TextPart, 16, 18, 0, 2}}) ||
+		!slices.Equal(pages[1].Parts, []Part{{OpaquePart, 6, 7, 0, 1}, {TextPart, 7, 13, 1, 7}}) {
+		t.Fatal(pages, err)
+	}
+	pages, err = ReadFileViews(t.Context(), stdout, stderr, "eof:-1:lines", 14, false)
+	if err != nil || pages[0].Output != "more\x07wo" || pages[1].Output != "\xff123456" ||
+		!slices.Equal(pages[0].Parts, []Part{{TextPart, 11, 18, 0, 7}}) ||
+		!slices.Equal(pages[1].Parts, []Part{{OpaquePart, 6, 13, 0, 7}}) {
+		t.Fatal(pages, err)
 	}
 }
 
@@ -145,14 +172,14 @@ func TestFileOutputSelectionMatchesFullRing(t *testing.T) {
 				opts := OutputOptions{Mode: mode, Bytes: budget, StripANSI: &strip}
 				gotA, gotB := SelectFileOutput(ctx, stdout, stderr, opts)
 				wantA, wantB := SelectOutput(a, b, opts)
-				if gotA != wantA || gotB != wantB {
+				if !reflect.DeepEqual(gotA, wantA) || !reflect.DeepEqual(gotB, wantB) {
 					t.Fatalf("mode=%s budget=%d strip=%t: got %+v %+v, want %+v %+v", mode, budget, strip, gotA, gotB, wantA, wantB)
 				}
 			}
 		}
 	}
 	gotA, gotB := SelectFileOutput(ctx, stdout, nil, OutputOptions{Mode: "head", Bytes: 8})
-	if gotA.Output != "世" || gotA.HeadBytes != 8 || gotA.TotalBytes != int64(len(out)) || gotA.OmittedBytes != int64(len(out)-8) || gotB != (Selection{}) {
+	if gotA.Output != "世" || gotA.HeadBytes != 8 || gotA.TotalBytes != int64(len(out)) || gotA.OmittedBytes != int64(len(out)-8) || !reflect.DeepEqual(gotB, Selection{}) {
 		t.Fatal(gotA, gotB)
 	}
 	if err := stdout.Close(); err != nil {

@@ -38,7 +38,7 @@ func TestShellSelectedOutputMatchesCompletionNotification(t *testing.T) {
 				t.Fatal(result)
 			}
 			page, err := m.Read(context.Background(), "main", id, ReadOptions{Limit: 64})
-			if err != nil || page["output"] != "0123456789" {
+			if err != nil || page.Output != "0123456789" {
 				t.Fatal(page, err)
 			}
 		})

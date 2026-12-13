@@ -37,13 +37,7 @@ type GrepOrigin struct {
 // grep scans outside the manager lock. The owned registration joins the scan
 // before runtime cleanup can release its capture pool. Only successful scans
 // publish a completed job; no process, goroutine or notification is created.
-func (m *Manager) grep(ctx context.Context, owner, id string, options ReadOptions) (map[string]any, error) {
-	if options.Cursor != "" {
-		return nil, errors.New(prompts.JobGrepCursor)
-	}
-	if options.Limit < 1 {
-		return nil, errors.New(prompts.CapturePositiveReadLimit)
-	}
+func (m *Manager) grep(ctx context.Context, owner, id string, options ReadOptions) (*ReadResult, error) {
 	pattern := options.Grep
 	if options.Literal {
 		pattern = regexp.QuoteMeta(pattern)

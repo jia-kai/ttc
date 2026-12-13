@@ -99,7 +99,7 @@ func TestRuntimeCommandExitStatusMatchesJobSurfaces(t *testing.T) {
 					t.Fatal("job_list disagrees with completion", listed)
 				}
 				page, err := r.jobs().Read(ctx, "main", id, jobs.ReadOptions{Limit: 100})
-				if err != nil || page["status"] != job.Status || page["exit_code"] != code {
+				if err != nil || page.Status != job.Status || page.ExitCode == nil || *page.ExitCode != code {
 					t.Fatal("job_read disagrees with completion", page, err)
 				}
 				var notification struct {

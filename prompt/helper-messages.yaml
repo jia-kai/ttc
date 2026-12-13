@@ -42,7 +42,10 @@ JobCannotStopOwnTask: a child cannot stop its own task
 JobLSPProtocolStdout:
   LSP stdout belongs to the protocol client; set stream=stderr for server
   diagnostics
-JobInvalidStream: stream must be stdout or stderr
+JobInvalidStream: stream must be stdout, stderr or both
+JobInvalidTailLines: tail_lines must be nonnegative
+JobTailLinesConflict: omit cursor and grep with tail_lines
+JobBothConflict: omit cursor and grep with stream=both
 RuntimeEnded: runtime ended
 JobLSPPipeFailure: "create LSP pipes: %w"
 JobSupervisionFailure: "Shell supervision failed: %v\n"

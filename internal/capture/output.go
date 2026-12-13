@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"ttc/internal/prompts"
 )
@@ -62,6 +63,7 @@ type Selection struct {
 	LostPrefixBytes int64  `json:"lost_prefix_bytes"`
 	HeadBytes       int    `json:"head_bytes"`
 	TailBytes       int    `json:"tail_bytes"`
+	Parts           []Part `json:"-"`                        // Source-to-display mapping for Output.
 	CleaningError   string `json:"cleaning_error,omitempty"` // Explicit bounded-context failure; raw capture remains readable.
 }
 
@@ -81,12 +83,8 @@ func SelectOutput(stdout, stderr *Buffer, options OutputOptions) (Selection, Sel
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	a, b := outputBudgets(int64(stdout.size), int64(stderr.size), options.Bytes)
-	x, y := stdout.selectOutput(options.Mode, a), stderr.selectOutput(options.Mode, b)
-	if StripEnabled(options.StripANSI) {
-		stdout.cleanSelection(&x)
-		stderr.cleanSelection(&y)
-	}
-	return x, y
+	strip := StripEnabled(options.StripANSI)
+	return stdout.selectOutput(options.Mode, a, strip), stderr.selectOutput(options.Mode, b, strip)
 }
 
 func outputBudgets(stdoutSize, stderrSize int64, budget int) (int, int) {
@@ -110,27 +108,71 @@ func outputSegments(mode string, size int64, budget int) (head, tail int) {
 	}
 }
 
-func (b *Buffer) cleanSelection(s *Selection) {
-	head, err := b.cleanRange(0, s.HeadBytes)
-	if err != nil {
-		s.Output = ""
-		s.CleaningError = err.Error()
+func (s *Selection) appendWindow(view presentation) {
+	if len(s.Parts) == 0 && s.Output == "" {
+		s.Parts, s.Output = view.parts, view.text
 		return
 	}
-	tail, err := b.cleanRange(b.size-s.TailBytes, b.size)
-	if err != nil {
-		s.Output = head
-		s.CleaningError = err.Error()
-		return
+	for i := range view.parts {
+		view.parts[i].Start += len(s.Output)
+		view.parts[i].End += len(s.Output)
 	}
-	s.Output = head + tail
+	s.Parts = append(s.Parts, view.parts...)
+	s.Output += view.text
 }
 
-func (b *Buffer) selectOutput(mode string, budget int) Selection {
+// Raw previews repair invalid UTF-8 after joining the windows. Track the
+// display boundary during repair: an invalid run or even a newly complete
+// rune may straddle the source gap. Neither damaged window is linear.
+func (s *Selection) finishRaw() {
+	headKind, tailKind := rawKind(s.Output[:s.HeadBytes]), rawKind(s.Output[s.HeadBytes:])
+	split := s.HeadBytes
+	if headKind == OpaquePart || tailKind == OpaquePart {
+		var out strings.Builder
+		invalid := false
+		for i := 0; i < len(s.Output); {
+			r, width := utf8.DecodeRuneInString(s.Output[i:])
+			if r == utf8.RuneError && width == 1 {
+				if !invalid {
+					out.WriteByte('?')
+				}
+				invalid = true
+			} else {
+				out.WriteString(s.Output[i : i+width])
+				invalid = false
+			}
+			if i < s.HeadBytes {
+				split = out.Len()
+			}
+			i += width
+		}
+		s.Output = out.String()
+	}
+	if s.HeadBytes > 0 {
+		s.Parts = append(s.Parts, Part{headKind, s.LostPrefixBytes, s.LostPrefixBytes + int64(s.HeadBytes), 0, split})
+	}
+	if s.TailBytes > 0 {
+		s.Parts = append(s.Parts, Part{tailKind, s.TotalBytes - int64(s.TailBytes), s.TotalBytes, split, len(s.Output)})
+	}
+}
+
+func (b *Buffer) selectOutput(mode string, budget int, stripANSI bool) Selection {
 	s := Selection{TotalBytes: b.total, LostPrefixBytes: b.total - int64(b.size)}
 	head, tail := outputSegments(mode, int64(b.size), budget)
 	s.HeadBytes = b.boundary(head, false)
 	s.TailBytes = b.size - b.boundary(b.size-tail, true)
+	s.OmittedBytes = b.total - int64(s.HeadBytes+s.TailBytes)
+	if stripANSI {
+		for _, window := range [][2]int{{0, s.HeadBytes}, {b.size - s.TailBytes, b.size}} {
+			view, err := b.cleanRange(window[0], window[1], 0)
+			if err != nil {
+				s.CleaningError = err.Error()
+				break
+			}
+			s.appendWindow(view)
+		}
+		return s
+	}
 	data := make([]byte, s.HeadBytes+s.TailBytes)
 	for i := 0; i < s.HeadBytes; i++ {
 		data[i] = b.at(i)
@@ -138,7 +180,7 @@ func (b *Buffer) selectOutput(mode string, budget int) Selection {
 	for i := 0; i < s.TailBytes; i++ {
 		data[s.HeadBytes+i] = b.at(b.size - s.TailBytes + i)
 	}
-	s.Output = strings.ToValidUTF8(string(data), "?")
-	s.OmittedBytes = b.total - int64(len(data))
+	s.Output = string(data)
+	s.finishRaw()
 	return s
 }

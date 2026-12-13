@@ -51,6 +51,7 @@ type Record struct {
 	Markdown  render.Markdown  `json:"markdown"`
 	Files     []llm.BinaryFile `json:"files,omitempty"` // Native binary files, separate from textual Result.
 	ModelText *string          `json:"-"`               // Live projection; history stores delivery separately.
+	JobOutput []JobOutput      `json:"-"`               // Stream maps in ModelText, before delivery limits.
 }
 
 // Encode serializes the historical record at version one.

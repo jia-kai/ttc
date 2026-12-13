@@ -9,10 +9,25 @@ import (
 )
 
 // ModelPayload is one raw model-facing text value and its optional metadata.
-// Text is copied byte-for-byte, including invalid UTF-8 and trailing newlines.
+// Outside Omissions, Text is copied byte-for-byte, including invalid UTF-8 and
+// trailing newlines. Omissions must be sorted by Start and non-overlapping.
 type ModelPayload struct {
-	Metadata PayloadMetadata
-	Text     string
+	Metadata  PayloadMetadata
+	Text      string
+	Omissions []PayloadOmission
+}
+
+// PayloadOmission identifies previously delivered output. [Start, End) indexes
+// bytes in the displayed Text; Bytes is the half-open source stream byte range,
+// which may have a different length.
+type PayloadOmission struct {
+	Start int      `json:"start"`
+	End   int      `json:"end"`
+	Bytes [2]int64 `json:"bytes"`
+}
+
+func (o PayloadOmission) marker(id string) string {
+	return fmt.Sprintf("<<<%s:\nkind: previously_delivered\nbytes: [%d, %d]\n/>>>", id, o.Bytes[0], o.Bytes[1])
 }
 
 // PayloadMetadata describes a payload without placing its text in YAML.
@@ -38,9 +53,10 @@ type PayloadMetadata struct {
 }
 
 // FormatModelPayload frames a single raw text payload with typed YAML metadata.
-// The smallest available ID is selected in one linear scan of Text. An opening
-// or closing marker prefix blocks every canonical numeric prefix it contains;
-// metadata needs no scan because YAML supplies its own scalar context.
+// Self-closing markers replace omissions only when strictly shorter. All frames
+// share the smallest available ID from one linear scan of the original Text.
+// An opening or closing marker prefix blocks every canonical numeric prefix it
+// contains; metadata needs no scan because YAML supplies its own scalar context.
 func FormatModelPayload(payload ModelPayload) (string, error) {
 	id := modelPayloadID(payload.Text)
 	var out strings.Builder
@@ -54,7 +70,21 @@ func FormatModelPayload(payload ModelPayload) (string, error) {
 		return "", fmt.Errorf(prompts.LLMModelYAML, err)
 	}
 	out.WriteString(">>>\n")
-	out.WriteString(payload.Text)
+	pos := 0
+	for i, omission := range payload.Omissions {
+		if omission.Start < pos || omission.End <= omission.Start || omission.End > len(payload.Text) ||
+			omission.Bytes[0] < 0 || omission.Bytes[1] <= omission.Bytes[0] {
+			return "", fmt.Errorf(prompts.LLMInvalidModelMarker, fmt.Sprintf("omissions[%d]", i))
+		}
+		out.WriteString(payload.Text[pos:omission.Start])
+		if marker := omission.marker(id); len(marker) < omission.End-omission.Start {
+			out.WriteString(marker)
+		} else {
+			out.WriteString(payload.Text[omission.Start:omission.End])
+		}
+		pos = omission.End
+	}
+	out.WriteString(payload.Text[pos:])
 	out.WriteString("\n<<</" + id + ">>>")
 	return out.String(), nil
 }

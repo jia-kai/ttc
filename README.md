@@ -227,6 +227,8 @@ Use `/help` for the full keyboard and command guide.
   deadline; foreground calls still running after 10 seconds become background
   jobs without restarting or extending that deadline. Compaction preserves live
   jobs, subagents and timers; switching sessions or exiting cancels them.
+  [Job reads](docs/tools.md#job_read) can tail both streams at once. Completion
+  previews can reference output the agent already saw instead of repeating it.
 - **Compaction:** use `/compact [focus]` while idle for the same handoff as
   automatic compaction. Main and coding-child compaction are cancelable, with a
   10-minute deadline; `/btw` does not compact. Failed or interrupted main turns

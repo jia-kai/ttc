@@ -14,6 +14,16 @@ import (
 // schema without changing stored content, roles, attachments or provenance.
 // Ordinary authored text is never inspected to infer a message classification.
 func (m Message) ModelContent() (string, error) {
+	return m.projectContent(true)
+}
+
+// InspectionContent presents the same framed messages as ModelContent but
+// keeps repeated job output visible for a human inspecting a single entry.
+func (m Message) InspectionContent() (string, error) {
+	return m.projectContent(false)
+}
+
+func (m Message) projectContent(deduplicate bool) (string, error) {
 	if err := m.Validate(); err != nil {
 		return "", err
 	}
@@ -78,7 +88,7 @@ func (m Message) ModelContent() (string, error) {
 		if !outputOmitted {
 			delete(fields, "event_seq")
 		}
-		return projectNotification(fields)
+		return projectNotification(fields, deduplicate)
 	case TypeCompactionContext:
 		return modelText("compaction_context", m.Content), nil
 	case TypeRuntimeInstruction:

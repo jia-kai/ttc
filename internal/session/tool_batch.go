@@ -153,6 +153,15 @@ func (r *Runtime) runToolBatch(ctx context.Context, turn, actor string, registry
 			cancel()
 			return
 		}
+		if len(delivered.JobOutput) != 0 {
+			r.orderMu.Lock()
+			if seen := r.actorOutputLocked(actor); seen != nil {
+				for _, view := range delivered.JobOutput {
+					seen.remember(view)
+				}
+			}
+			r.orderMu.Unlock()
+		}
 		text := delivered.Markdown.Summary
 		r.emit(Event{Kind: "tool", Actor: actor, Text: text, EntryID: entry, CallID: ids[result.index]})
 	}

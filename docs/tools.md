@@ -679,20 +679,30 @@ Input: `{path, format?, scope?}`.
 ### `job_read`
 
 - Input:
-  `{job_id:string, stream?:"stdout"|"stderr", cursor?:string, limit_bytes?:integer, grep?:string, literal?:boolean, case_sensitive?:boolean, strip_ansi?:boolean}`.
-  Stream defaults to stdout. For a recorded shell or tmux job, reads use the
-  saved raw stream starting at byte zero; a missing or invalid record is an
-  error. Bounded completion previews clean ANSI using nearby bytes; a cleaned
-  page may scan preceding bytes to find the correct ANSI state. Without records,
-  an empty cursor begins at the oldest retained byte. A decimal cursor is an
-  absolute byte offset from stream creation. `eof:-N:bytes` starts N bytes
-  before the observed EOF; `eof:-N:lines` starts at the newest N physical lines.
-  `eof:0:bytes` and `eof:0:lines` begin at EOF. A final newline does not add a
-  spurious tail line. EOF is resolved from one locked snapshot; discarded
-  prefixes clamp to the oldest retained byte with `truncated=true`. Offsets
-  beyond EOF are invalid. `limit_bytes` is a source-byte budget, default 16384,
-  range 1–65536. Valid UTF-8 boundaries are respected; a budget too small for a
-  character fails.
+  `{job_id:string, stream?:"stdout"|"stderr"|"both", cursor?:string, tail_lines?:integer, limit_bytes?:integer, grep?:string, literal?:boolean, case_sensitive?:boolean, strip_ansi?:boolean}`.
+  Stream defaults to stdout, except LSP jobs allow only stderr and default to
+  it. For a recorded shell or tmux job, reads use the saved raw stream starting
+  at byte zero; a missing or invalid record is an error. Bounded completion
+  previews clean ANSI using nearby bytes; a cleaned page may scan preceding
+  bytes to find the correct ANSI state. Without records, an empty cursor begins
+  at the oldest retained byte. A decimal cursor is an absolute byte offset from
+  stream creation. `eof:-N:bytes` starts N bytes before the observed EOF;
+  `eof:-N:lines` starts at the newest N physical lines. `eof:0:bytes` and
+  `eof:0:lines` begin at EOF. A final newline does not add a spurious tail line.
+  EOF is resolved from one locked snapshot; discarded prefixes clamp to the
+  oldest retained byte with `truncated=true`. Offsets beyond EOF are invalid.
+  `limit_bytes` is a source-byte budget, default 16384, range 1–65536. Valid
+  UTF-8 boundaries are respected. A read fails if no complete character fits
+  from any nonempty selected stream.
+- `tail_lines:N` is shorthand for `cursor:"eof:-N:lines"` (nonnegative; zero
+  starts at EOF). It selects a starting point, not an exception to the byte
+  limit. Omit `cursor` and `grep` with `tail_lines` or `stream:"both"`.
+- `stream:"both"` returns separate `stdout` and `stderr` pages, not a merged
+  timeline. For example, `{"job_id":"job_123","stream":"both","tail_lines":20}`
+  starts at the last 20 physical lines of each stream. Pages share `limit_bytes`
+  equally, redistributing spare bytes where possible. Continue each page with
+  its own stream name and `next_cursor`, including an empty page when only the
+  other stream could advance.
 - Nonempty `grep` searches **the entire available raw stream snapshot**, using
   the saved file when recorded and retained capture otherwise. It uses Go RE2
   syntax on physical lines without their terminating newline. `literal=true`
@@ -716,7 +726,9 @@ Input: `{path, format?, scope?}`.
   cursors always count raw bytes in the selected job's stream.
 - Result:
   `{job_id:string, kind:string, status:string, stream:string, output:string, start_byte:integer, next_cursor:string|null, truncated:boolean, exit_code?:integer, grep_origin?:object}`.
-  `grep_origin`, also exposed in job metadata and inspection, records
+  For `both`, `output`, `start_byte`, `next_cursor` and `truncated` appear
+  inside each stream object instead. `grep_origin`, also exposed in job metadata
+  and inspection, records
   `{source_job_id,stream,pattern,literal,case_sensitive,start_byte,end_byte,truncated,match_count}`.
   Its byte bounds describe the searched source snapshot, end-exclusive; its
   truncation flag reports source retention loss. `record_error`, when present,
@@ -1000,6 +1012,16 @@ watch jobs notify exactly once, including shells promoted by Ctrl+B or
 foreground wait expiry, even if completion races promotion. Teardown suppresses
 model wakeups, not diagnostic recording. Use `job_id` for follow-ups; labels are
 cosmetic.
+
+After preview selection and delivery limits, `job_exit` can replace repeated
+output with [inline markers](system_prompt.md) giving the original stream byte
+range. No extra output fills the space. Each agent tracks recent `job_read`
+pages and background or promoted `shell` previews in its own context, not
+withheld results, grep matches or UI reads. The renderer maps visible text and
+hidden ANSI sequences to source byte ranges. Small, evicted or uncertain matches
+(such as overwritten lines) can repeat. Compaction clears tracking for that
+agent; session or branch changes clear it for all agents. This does not change
+the completion status, capture, source event, `job_read` or truncation flags.
 
 Main and child runtime-event backlogs retain compact durable source references
 and drain in bounded admission batches (32 events / 2048 estimated tokens;

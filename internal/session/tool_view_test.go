@@ -172,7 +172,7 @@ func TestInspectionTailDoesNotReduceCapture(t *testing.T) {
 		}
 		for _, stream := range []string{"stdout", "stderr"} {
 			page, err := r.jobs().Read(context.Background(), "main", id, jobs.ReadOptions{Stream: stream, Limit: 32 << 10})
-			if err != nil || !strings.Contains(page["output"].(string), stream+"-prefix") || len(page["output"].(string)) < 12<<10 {
+			if err != nil || !strings.Contains(page.Output, stream+"-prefix") || len(page.Output) < 12<<10 {
 				t.Fatal("inspect reduced retained capture", stream, err)
 			}
 		}
