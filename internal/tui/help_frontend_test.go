@@ -88,9 +88,9 @@ func waitHelpClosed(t *testing.T, u *questionTestUI, needles ...string) string {
 	}
 }
 
-func TestBusyHelpPreservesTurnQueueSteersAndAttachments(t *testing.T) {
+func TestBusyHelpPreservesTurnSteeringAndAttachments(t *testing.T) {
 	p := &helpTestProvider{
-		Script:   llm.Script{Responses: []llm.ScriptResponse{{Text: "Initial response."}, {Text: "Steer response."}, {Text: "Queue response."}}},
+		Script:   llm.Script{Responses: []llm.ScriptResponse{{Text: "Initial response."}, {Text: "Steer response."}}},
 		requests: make(chan llm.Request, 8), release: make(chan struct{}),
 	}
 	u := newQuestionTestUI(t, p)
@@ -100,9 +100,6 @@ func TestBusyHelpPreservesTurnQueueSteersAndAttachments(t *testing.T) {
 	u.typeText("steer instruction")
 	u.key(tcell.KeyEnter)
 	u.wait(t, "Steer · steer instruction")
-	u.typeText("queued instruction")
-	u.screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModAlt)
-	u.wait(t, "Queued · queued instruction")
 	path := filepath.Join(u.runtime.Workspace.Root, "help-attachment.txt")
 	if err := os.WriteFile(path, []byte("preserved snapshot"), 0600); err != nil {
 		t.Fatal(err)
@@ -127,14 +124,13 @@ func TestBusyHelpPreservesTurnQueueSteersAndAttachments(t *testing.T) {
 	default:
 	}
 	u.key(tcell.KeyEscape)
-	waitHelpClosed(t, u, "Working", "STATUS_BEFORE_HELP", "Queued · queued instruction", "Steer · steer instruction", "1 attachments")
+	waitHelpClosed(t, u, "Working", "STATUS_BEFORE_HELP", "Steer · steer instruction", "1 attachments")
 	close(p.release)
-	u.wait(t, "Queue response.")
+	u.wait(t, "Steer response.")
 	u.wait(t, "Turn complete")
 	helpTestRequest(t, p, "steer instruction")
-	helpTestRequest(t, p, "queued instruction")
 	var requests, turns int
-	if err := historytest.DB(t, u.runtime.Store).QueryRow("SELECT count(*), count(DISTINCT turn_id) FROM model_requests WHERE purpose='coding'").Scan(&requests, &turns); err != nil || requests != 3 || turns != 2 {
+	if err := historytest.DB(t, u.runtime.Store).QueryRow("SELECT count(*), count(DISTINCT turn_id) FROM model_requests WHERE purpose='coding'").Scan(&requests, &turns); err != nil || requests != 2 || turns != 1 {
 		t.Fatal("help changed inference or turn admission", requests, turns, err)
 	}
 	messages, err := u.runtime.Store.Messages(u.runtime.Current())

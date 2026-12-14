@@ -36,8 +36,7 @@ type Frontend struct {
 }
 
 // Run keeps input available while a model or foreground tool runs.
-// In the TUI, Enter steers active main work and Alt+Enter queues FIFO.
-// Plain-mode messages queue while busy.
+// Both terminal and plain input target the last displayed main operation.
 func (f *Frontend) Run(ctx context.Context) (runErr error) {
 	c := &frontendController{frontend: f}
 	defer func() { runErr = c.close(runErr) }()

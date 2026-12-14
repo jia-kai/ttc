@@ -54,36 +54,32 @@ type frontendController struct {
 	operationID         uint64
 	observedOperationID uint64
 	observedGeneration  uint64
-	observedCommandBusy bool
-	plainGateRequest    uint64 // Plain command sequencing, not runtime admission ownership.
+	plainGateRequest    uint64 // Sequence stdin lines until command completion or prompt admission.
 	busy                bool
 	commandBusy         bool
 	// Read-only coordinator projection; never used to admit or schedule input.
 	notificationPaused bool
-	queue              []contextbuild.Input
-	queueGeneration    uint64
+	generation         uint64
 	started            time.Time
 	activity           turnActivity
 	ended              bool // Read-only coordinator drained fence; the frontend never schedules EOF.
 
-	draft           composer
-	recall          promptHistory
-	attachments     []contextbuild.Attachment
-	attachmentEpoch uint64 // Advances when the draft attachment collection is replaced, not appended.
-	pendingRestores map[uint64]restoreBaseline
-	completer       *pathCompleter
-	completion      *completionMenu
-	lastQuery       completionQuery
-	hadQuery        bool
-	esc             bool
-	viewChord       bool
-	paste           pasteBatch
-	batchingEvents  bool // Paste edits flush once per bounded receive batch.
+	draft          composer
+	recall         promptHistory
+	attachments    []contextbuild.Attachment
+	recallingSteer bool // Only one recall may claim an empty composer at a time.
+	completer      *pathCompleter
+	completion     *completionMenu
+	esc            bool
+	viewChord      bool
+	paste          pasteBatch
+	batchingEvents bool // Paste edits flush once per bounded receive batch.
 
 	editorDone        chan operationResult
 	editing           bool
 	editorSuspended   bool
 	applyEditorResult func(operationResult) // Captures the edited draft/question and tab.
+	editorRestore     string                // Returned input must survive replacement of the edited draft.
 	attachmentDone    chan attachmentResult
 	attaching         bool
 	cancelAttachment  context.CancelFunc
@@ -98,10 +94,10 @@ type frontendController struct {
 }
 
 type frontendSubmission struct {
-	text            string
-	ready, steering bool
-	generation      uint64
-	operationID     uint64
+	text        string
+	ready       bool
+	generation  uint64
+	operationID uint64
 }
 
 type attachmentResult struct {
@@ -153,8 +149,8 @@ func (c *frontendController) setup(ctx context.Context) error {
 		return err
 	}
 	c.onClose(c.stopForeground)
-	c.queueGeneration = c.frontend.Runtime.Generation()
-	c.observedGeneration = c.queueGeneration
+	c.generation = c.frontend.Runtime.Generation()
+	c.observedGeneration = c.generation
 	c.view = newTranscript()
 	c.sidebar = newSidebar()
 	c.copyFocused = -1

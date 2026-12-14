@@ -6,11 +6,11 @@ import (
 )
 
 // dispatchControl transfers potentially blocking effects to one bounded worker.
-// A pending history command fences later effects and starts only after earlier
+// A starting foreground operation fences later effects and starts only after earlier
 // effects have settled, so an old BTW/login admission cannot cross a reset.
 func (c *SessionCoordinator) dispatchControl(r Request) {
-	if c.pendingCommand != nil || c.changingSession || c.command && r.Kind == RequestBTW || c.active != nil && r.Kind == RequestLogin {
-		c.result(OperationResult{RequestID: r.requestID, Kind: r.Kind, Generation: r.Generation, Err: errors.New("wait for the current history command")})
+	if c.starting != nil || c.changingSession || c.command && r.Kind == RequestBTW || c.active != nil && r.Kind == RequestLogin {
+		c.result(OperationResult{RequestID: r.requestID, Kind: r.Kind, Generation: r.Generation, Err: errors.New("wait for the current operation")})
 		return
 	}
 	select {
@@ -48,13 +48,6 @@ func (c *SessionCoordinator) executeControl(r Request) OperationResult {
 		return result
 	}
 	switch r.Kind {
-	case RequestCancelSteer:
-		input, err := c.runtime.CancelSteer()
-		result.Err = err
-		if err == nil {
-			result.Restored = &input
-			result.Text = "Cancelled pending input · restored to composer"
-		}
 	case RequestModel:
 		if r.Selection == nil {
 			result.Err = errors.New("main model selection is missing")

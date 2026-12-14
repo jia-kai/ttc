@@ -127,6 +127,12 @@ func TestForceCompactCompletionAndCommandMenuShareDescription(t *testing.T) {
 	}
 }
 
+func TestCompletionCatalogOmitsCancelQueue(t *testing.T) {
+	if len(commandCompletions(completionQuery{prefix: "cancel-queue"}).items) != 0 || strings.Contains(newCommandMenu().Window.Text, "/cancel-queue") {
+		t.Fatal("removed queue command still offered")
+	}
+}
+
 func TestCompletionModifiedNavigationAndNewline(t *testing.T) {
 	for _, text := range []string{"/he", "draft @fi"} {
 		t.Run(text, func(t *testing.T) {
@@ -139,12 +145,11 @@ func TestCompletionModifiedNavigationAndNewline(t *testing.T) {
 			c := frontendController{draft: draft, completion: menu}
 			c.draft.completion = menu
 			for _, key := range []tcell.Key{tcell.KeyDown, tcell.KeyDown, tcell.KeyUp, tcell.KeyUp} {
-				wantHandled := q.marker == '@'
 				wantSelected := 0
-				if wantHandled && key == tcell.KeyDown {
+				if key == tcell.KeyDown {
 					wantSelected = 1
 				}
-				if got := c.handleCompletionKey(tcell.NewEventKey(key, "", 0)); got != wantHandled || menu.selected != wantSelected || c.draft.text != text {
+				if got := c.handleCompletionKey(tcell.NewEventKey(key, "", 0)); !got || menu.selected != wantSelected || c.draft.text != text {
 					t.Fatal("unexpected plain arrow handling", key, got, menu.selected, c.draft.text)
 				}
 			}
@@ -169,13 +174,14 @@ func TestCompletionModifiedNavigationAndNewline(t *testing.T) {
 	}
 }
 
-func TestCompletionDoesNotInterceptHistoryOrShiftEnter(t *testing.T) {
+func TestCompletionDismissalRestoresHistory(t *testing.T) {
 	u := newQuestionTestUI(t, &llm.Script{Responses: []llm.ScriptResponse{{Text: "Remembered."}}})
 	u.typeText("remember")
 	u.key(tcell.KeyEnter)
 	u.wait(t, "Turn complete")
 	u.typeText("/he")
 	u.wait(t, "Keyboard and command guide")
+	u.key(tcell.KeyEscape)
 	u.key(tcell.KeyUp)
 	u.wait(t, "> remember")
 	u.key(tcell.KeyDown)
@@ -184,6 +190,57 @@ func TestCompletionDoesNotInterceptHistoryOrShiftEnter(t *testing.T) {
 	u.typeText("tail")
 	waitComposerRows(t, u, "> /he", "  tail")
 	assertComposerSubmission(t, u, "remember")
+}
+
+func TestSlashCompletionConsecutiveKeys(t *testing.T) {
+	u := newQuestionTestUI(t, &llm.Script{})
+	u.typeText("/h")
+	u.key(tcell.KeyDown) // /history -> /help
+	u.key(tcell.KeyEnter)
+	u.wait(t, "> /help")
+	u.key(tcell.KeyEnter)
+	u.wait(t, "TTC help")
+}
+
+func TestCompletionDismissalExpiresAfterEditing(t *testing.T) {
+	for _, text := range []string{"/he", "look @fi"} {
+		t.Run(text, func(t *testing.T) {
+			c := newPickerFocusController(t, nil)
+			prepare := func() {
+				t.Helper()
+				if _, err := c.prepare(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.draft.set(text)
+			prepare()
+			// Dismiss even a pending path search before its first result.
+			c.handleKey(tcell.NewEventKey(tcell.KeyEscape, "", 0))
+			prepare()
+			if c.esc || c.draft.completion != nil || c.draft.text != text {
+				t.Fatal("Esc did not dismiss only the completion")
+			}
+			c.handleKey(pasteRune(" "))
+			prepare()
+			c.handleKey(tcell.NewEventKey(tcell.KeyBackspace, "", 0))
+			prepare()
+			if c.draft.completion == nil || c.draft.text != text {
+				t.Fatal("stale dismissal suppressed a new query")
+			}
+		})
+	}
+}
+
+func TestCompletionEnterRequiresExactToken(t *testing.T) {
+	c := newPickerFocusController(t, nil)
+	c.draft.set("/helpful")
+	c.draft.cursor = len("/help")
+	if _, err := c.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if next := c.handleKey(tcell.NewEventKey(tcell.KeyEnter, "", 0)); next.ready || c.draft.text != "/help" {
+		t.Fatal("exact prefix with a stale suffix must be replaced, not executed", next, c.draft.text)
+	}
 }
 
 func TestPathCompletionPlainArrowsAndSeparatedQuery(t *testing.T) {

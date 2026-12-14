@@ -38,15 +38,16 @@ func TestForceReconnectIsLocalBusyOrIdleAndPreservesPendingWork(t *testing.T) {
 				waitControllerState(t, c, func(state session.CoordinatorState) bool {
 					return state.Busy && state.CommandBusy == (active == "command")
 				})
-				if _, err := c.coordinator.Submit(session.Request{Kind: session.RequestInput, Generation: c.observedGeneration, OperationID: c.observedOperationID, Input: contextbuild.Input{Text: "queued input", Attachments: []contextbuild.Attachment{{Path: "queued.txt", Text: "snapshot", Kind: "file"}}}}); err != nil {
-					t.Fatal(err)
+				if active == "model" {
+					helpTestRequest(t, p, "active task")
+					if err := c.frontend.Runtime.Steer(contextbuild.Input{Text: "pending steer"}); err != nil {
+						t.Fatal(err)
+					}
 				}
-				waitControllerResult(t, c, session.RequestInput)
-				waitControllerState(t, c, func(state session.CoordinatorState) bool { return len(state.Queue) == 1 })
 			}
 			c.draft.set("preserved draft")
 			c.attachments = []contextbuild.Attachment{{Path: "retained.txt"}}
-			queue := append([]contextbuild.Input(nil), c.queue...)
+			_, steers := c.frontend.Runtime.SteeringPreview(1)
 			attachments := append([]contextbuild.Attachment(nil), c.attachments...)
 			busy, commandBusy, operation := c.busy, c.commandBusy, c.operationID
 			c.submitCommand("/force-reconnect")
@@ -55,7 +56,8 @@ func TestForceReconnectIsLocalBusyOrIdleAndPreservesPendingWork(t *testing.T) {
 			if result.Err != nil || calls != 1 || c.busy != busy || c.commandBusy != commandBusy || c.operationID != operation || c.notificationPaused {
 				t.Fatalf("reconnect changed operation ownership: result=%+v calls=%d busy=%v commandBusy=%v paused=%v", result, calls, c.busy, c.commandBusy, c.notificationPaused)
 			}
-			if c.draft.text != "preserved draft" || !reflect.DeepEqual(c.queue, queue) || !reflect.DeepEqual(c.attachments, attachments) {
+			_, after := c.frontend.Runtime.SteeringPreview(1)
+			if c.draft.text != "preserved draft" || !reflect.DeepEqual(after, steers) || !reflect.DeepEqual(c.attachments, attachments) {
 				t.Fatal("reconnect discarded pending work")
 			}
 			if !strings.Contains(output.String(), "Provider connections reset") || !strings.Contains(output.String(), "not been verified") {

@@ -9,11 +9,11 @@ behavior, [compaction](compaction.md) for context cuts, and
 
 ## Boundaries
 
-| Durable evidence                       | Live runtime only                            |
-| -------------------------------------- | -------------------------------------------- |
-| Conversation branches and artifacts    | Streams, retry waits and input prefixes      |
-| Tool records, usage and runtime events | Jobs, child contexts, timers and mailboxes   |
-| File snapshots and undo cursors        | Queued input, questions and image selections |
+| Durable evidence                       | Live runtime only                             |
+| -------------------------------------- | --------------------------------------------- |
+| Conversation branches and artifacts    | Streams, retry waits and input prefixes       |
+| Tool records, usage and runtime events | Jobs, child contexts, timers and mailboxes    |
+| File snapshots and undo cursors        | Pending input, questions and image selections |
 
 - History describes execution; it never restarts it. No agent daemon, process
   adoption or durable scheduler. Ordinary interruption ends the turn, not
@@ -79,10 +79,11 @@ runtime services or UI code.
   conversation accounting.
 - The coordinator serializes live controls and input admission. Session switches
   fence new effects and wait for already admitted control effects, including
-  `/btw` admission. Stale steering in the same generation becomes a FIFO prompt
-  with a notice; obsolete-session/history input is returned with its attachment
-  snapshots. Read-only job inspection can see a retiring manager; mutations are
-  ordered through the coordinator.
+  `/btw` admission. Input targets the displayed operation. If it has finished
+  and the session is idle, send a normal prompt. Never redirect input to a
+  replacement operation or session: return it with its attachment snapshots.
+  Read-only job inspection can see a retiring manager; mutations are ordered
+  through the coordinator.
 - Runtime updates and settled results share an ordered, bounded event stream.
   Reserve space before routing commits and backpressure outside shared locks.
   Shut down publication before joining producers. Continuation replay pins
@@ -138,7 +139,7 @@ between host syscalls.
   source position with that firing's cumulative count. Acknowledgment consumes
   only selected references after commit; later arrivals can't change admitted
   content. Delivery means inclusion at admission, not notification creation or a
-  successful model response. Idle wakes precede queued human input.
+  successful model response.
 - Child terminal state and completion notice commit together before reuse. A
   foreground result carries the notice identity for acknowledgment; a background
   completion queues one notice, not a second job-exit wake. `/btw` events are

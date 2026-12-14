@@ -30,7 +30,6 @@ func compactTestController() *frontendController {
 		ctx:      context.Background(), history: compactControllerHistory{},
 		view: newTranscript(), sidebar: newSidebar(),
 		draft: newComposer("preserved draft"), notificationPaused: true,
-		queue:       []contextbuild.Input{{Text: "queued input", Source: "queue"}},
 		attachments: []contextbuild.Attachment{{Path: "draft.txt"}},
 	}
 }
@@ -90,7 +89,7 @@ func TestCompactionCommandSchedulingMarksMarkdownWithoutResumingEarly(t *testing
 	}
 }
 
-func TestCompactionCommandResultsPreservePendingInputAndResumeOnlyOnSuccess(t *testing.T) {
+func TestCompactionCommandResultsPreserveDraftAndResumeOnlyOnSuccess(t *testing.T) {
 	for _, command := range []string{"/compact", "/force-compact"} {
 		for _, failure := range []error{nil, errors.New("provider rejected request"), context.Canceled, context.DeadlineExceeded} {
 			name := command + "/success"
@@ -102,10 +101,9 @@ func TestCompactionCommandResultsPreservePendingInputAndResumeOnlyOnSuccess(t *t
 				c.busy, c.commandBusy = true, true
 				// Failure must pause even when the user started from an unpaused state.
 				c.notificationPaused = failure == nil
-				queue := append([]contextbuild.Input(nil), c.queue...)
 				attachments := append([]contextbuild.Attachment(nil), c.attachments...)
 				if err := c.handleUpdate(session.Update{
-					State:  &session.CoordinatorState{NotificationPaused: failure != nil, Queue: queue},
+					State:  &session.CoordinatorState{NotificationPaused: failure != nil},
 					Result: &session.OperationResult{Foreground: true, Kind: session.RequestCommand, Command: command, Text: "# Context summary", Markdown: true, Err: failure},
 				}); err != nil {
 					t.Fatal(err)
@@ -113,8 +111,8 @@ func TestCompactionCommandResultsPreservePendingInputAndResumeOnlyOnSuccess(t *t
 				if c.busy || c.commandBusy || c.notificationPaused != (failure != nil) {
 					t.Fatal("compaction result did not clear busy state or apply recovery policy")
 				}
-				if !reflect.DeepEqual(c.queue, queue) || !reflect.DeepEqual(c.attachments, attachments) || c.draft.text != "preserved draft" {
-					t.Fatal("compaction result consumed queued input, attachments or draft")
+				if !reflect.DeepEqual(c.attachments, attachments) || c.draft.text != "preserved draft" {
+					t.Fatal("compaction result consumed attachments or draft")
 				}
 				if failure == nil {
 					if c.modal.window == nil || !c.modal.window.Markdown || c.modal.window.Text != "# Context summary" || c.modal.window.Title != "Command result" {

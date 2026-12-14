@@ -17,10 +17,9 @@ import (
 func (c *frontendController) recallInput(text string) {
 	c.draft.set(text)
 	// A recalled slash command or @ path must not capture the next history key.
-	if q, active := completionAt(c.draft, c.frontend.Runtime.Workspace.Root, c.frontend.Runtime.Generation()); active {
-		c.completion.dismissed, c.completion.hasDismissed = q, true
-	}
-	c.hadQuery = false
+	q, active := completionAt(c.draft, c.frontend.Runtime.Workspace.Root, c.frontend.Runtime.Generation())
+	c.completion.reset(q, active, c.completer)
+	c.draft.completion = nil
 }
 
 func (c *frontendController) attach(path string) {
@@ -240,8 +239,9 @@ func (c *frontendController) submit(next frontendSubmission) bool {
 		return true
 	}
 	if text == "/eof" {
-		c.control(session.Request{Kind: session.RequestEOF})
-		return false
+		// The scanner sends EOF only once. On rejection report the error and
+		// exit rather than waiting for a drain that can never arrive.
+		return !c.control(session.Request{Kind: session.RequestEOF})
 	}
 	if strings.HasPrefix(text, "/") {
 		c.submitCommand(text)
@@ -252,8 +252,8 @@ func (c *frontendController) submit(next frontendSubmission) bool {
 }
 
 func (c *frontendController) submitCommand(text string) {
-	if text == "/cancel-queue" || text == "/cancel-steer" {
-		c.cancelPendingInput(text)
+	if text == "/cancel-steer" {
+		c.cancelSteer()
 		return
 	}
 	if text == "/editor" {
@@ -337,14 +337,17 @@ func (c *frontendController) submitCommand(text string) {
 
 func (c *frontendController) submitPrompt(next frontendSubmission) {
 	pending := contextbuild.Input{Text: next.text, Attachments: c.attachments}
-	request := session.Request{Kind: session.RequestInput, Generation: next.generation, OperationID: next.operationID, Input: pending, Steer: next.steering}
-	if _, err := c.coordinator.Submit(request); err != nil {
-		c.recallInput(next.text)
+	request := session.Request{Kind: session.RequestInput, Generation: next.generation, OperationID: next.operationID, Input: pending}
+	id, err := c.coordinator.Submit(request)
+	if err != nil {
+		c.restoreInput(contextbuild.Input{Text: next.text})
 		c.add("Input was not accepted: "+err.Error(), 0)
 		return
 	}
 	c.attachments = nil
-	c.attachmentEpoch++
+	if c.frontend.Plain {
+		c.plainGateRequest = id
+	}
 }
 
 // request captures the last rendered execution, not an unseen runtime snapshot.
@@ -352,23 +355,13 @@ func (c *frontendController) submitPrompt(next frontendSubmission) {
 func (c *frontendController) request(request session.Request) error {
 	request.Generation = c.observedGeneration
 	request.OperationID = c.observedOperationID
-	cancellation := request.Kind == session.RequestCancelQueue || request.Kind == session.RequestCancelSteer
-	if cancellation && len(c.pendingRestores) >= 64 {
-		return session.ErrCoordinatorFull
-	}
 	id, err := c.coordinator.Submit(request)
 	if err == nil && request.Kind == session.RequestReopenQuestion {
 		c.questionReopenRequest = id
 	}
-	if err == nil && cancellation {
-		if c.pendingRestores == nil {
-			c.pendingRestores = make(map[uint64]restoreBaseline)
-		}
-		c.pendingRestores[id] = restoreBaseline{draftRevision: c.draft.revision, attachmentEpoch: c.attachmentEpoch, attachmentCount: len(c.attachments)}
-	}
 	if err == nil && c.frontend.Plain {
 		switch request.Kind {
-		case session.RequestLogin, session.RequestModel, session.RequestEasyModel, session.RequestCommand, session.RequestReconnect:
+		case session.RequestLogin, session.RequestModel, session.RequestEasyModel, session.RequestCommand, session.RequestReconnect, session.RequestCancelSteer:
 			c.plainGateRequest = id
 		}
 	}
@@ -383,12 +376,45 @@ func (c *frontendController) control(request session.Request) bool {
 	return true
 }
 
-func (c *frontendController) cancelPendingInput(text string) {
-	kind := session.RequestCancelQueue
-	if text == "/cancel-steer" {
-		kind = session.RequestCancelSteer
+func (c *frontendController) hasDraft() bool {
+	return c.draft.text != "" || len(c.attachments) != 0 || c.attaching
+}
+
+func (c *frontendController) cancelSteer() {
+	if c.recallingSteer {
+		return
 	}
-	c.control(session.Request{Kind: kind})
+	if c.hasDraft() {
+		c.add("Clear the draft and attachments before recalling a steer", 0)
+		return
+	}
+	c.recallingSteer = c.control(session.Request{Kind: session.RequestCancelSteer})
+}
+
+func joinDraft(draft, returned string) string {
+	if draft == "" || returned == "" {
+		return draft + returned
+	}
+	return draft + "\n\n" + returned
+}
+
+// restoreInput preserves edits made while a submission or recall was in flight.
+func (c *frontendController) restoreInput(input contextbuild.Input) {
+	if c.frontend.Plain {
+		// Stdin has no editable composer. Never bind returned snapshots to a
+		// different line read from the stream.
+		c.add("Returned input: "+input.Text, 0)
+		for _, a := range input.Attachments {
+			c.add("Reattach before resending: "+a.Path, 0)
+		}
+		return
+	}
+	if c.editing {
+		c.editorRestore = joinDraft(c.editorRestore, input.Text)
+	} else if input.Text != "" {
+		c.recallInput(joinDraft(c.draft.text, input.Text))
+	}
+	c.attachments = append(c.attachments, input.Attachments...)
 }
 
 func (c *frontendController) showHelp() {

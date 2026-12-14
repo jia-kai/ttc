@@ -163,7 +163,7 @@ func TestInlineQuestionGenerationResetPreservesUnrelatedModal(t *testing.T) {
 	c.showQuestion(&form)
 	inspector := &Window{Title: "Inspector"}
 	c.modal.window = inspector
-	c.queueGeneration = c.frontend.Runtime.Generation() + 1
+	c.generation = c.frontend.Runtime.Generation() + 1
 	c.deferredQuestionID, c.questionReopenRequest = form.ID, 10
 	if _, err := c.prepare(); err != nil {
 		t.Fatal(err)

@@ -13,36 +13,55 @@ const maxMainSteeringInputs = 128
 const maxMainSteeringBytes = 1 << 20
 const maxMainSteeringTokens = 16384
 
+// Only a normal terminal decision permits a new prompt before private settlement.
+// Distinguish it from a closed gate during preparation or interruption while
+// holding the same lock as the steering attempt.
+type mainAdmissionState uint8
+
+const (
+	mainClosed mainAdmissionState = iota
+	mainPreparing
+	mainAccepting
+	mainCompleted
+)
+
 func (r *Runtime) openMainAdmission(ctx context.Context) {
 	r.orderMu.Lock()
-	r.coordinator.mainAccepting = ctx.Err() == nil
+	r.coordinator.mainAdmission = mainClosed
+	if ctx.Err() == nil {
+		r.coordinator.mainAdmission = mainAccepting
+	}
 	r.orderMu.Unlock()
 }
 func (r *Runtime) sealMainAdmission() {
 	r.orderMu.Lock()
-	r.coordinator.mainAccepting = false
+	if r.coordinator.mainAdmission != mainCompleted {
+		r.coordinator.mainAdmission = mainClosed
+	}
 	r.orderMu.Unlock()
 }
 
 // finishMainIfIdle arbitrates the final decision with steering admission. New
 // notices after sealing remain pending for another turn; late human steering
-// receives the typed inactive result and is reclassified by the coordinator.
+// receives the completed result and is reclassified by the coordinator.
 func (r *Runtime) finishMainIfIdle() bool {
 	r.orderMu.Lock()
 	defer r.orderMu.Unlock()
 	if r.notifications.len() != 0 || len(r.steers) != 0 {
 		return false
 	}
-	r.coordinator.mainAccepting = false
+	if r.coordinator.mainAdmission == mainAccepting {
+		r.coordinator.mainAdmission = mainCompleted
+	}
 	return true
 }
 
 // checkMainSteeringCapacityLocked bounds retained human payloads, not historical
 // context. Full request fit/compaction remains the admission engine's decision.
 // The estimate scans at most 128 retained units, keeping accounting simple and
-// correct across cancellation, batch admission and direct immutable test inputs.
-func (r *Runtime) checkMainSteeringCapacityLocked(inputs []contextbuild.Input) error {
-	if len(r.steers)+len(inputs) > maxMainSteeringInputs {
+// correct across cancellation and admission.
+func (r *Runtime) checkMainSteeringCapacityLocked(next contextbuild.Input) error {
+	if len(r.steers) >= maxMainSteeringInputs {
 		return errors.New("pending steering input count is full; input was not accepted")
 	}
 	bytes, tokens := 0, 0
@@ -69,10 +88,8 @@ func (r *Runtime) checkMainSteeringCapacityLocked(inputs []contextbuild.Input) e
 			return err
 		}
 	}
-	for _, input := range inputs {
-		if err := measure(input); err != nil {
-			return err
-		}
+	if err := measure(next); err != nil {
+		return err
 	}
 	budget := r.CurrentSelection().Model.Budget
 	limit := min(maxMainSteeringTokens, max(1, budget.NextTurnInputReserve, budget.ContextLimit/4), max(1, budget.ContextLimit-budget.OutputAllowance-budget.EstimationMargin))

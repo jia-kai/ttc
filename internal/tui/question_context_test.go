@@ -131,7 +131,7 @@ func TestQuestionWheelSkipsSteeringStatusRows(t *testing.T) {
 		c.view.append(line{text: fmt.Sprintf("ROW_%03d", i)})
 	}
 	g := c.layoutQuestionInput()
-	if g.queuedRows != 1 {
+	if g.steerRows != 1 {
 		t.Fatalf("steering preview missing from hit-test geometry: %+v", g)
 	}
 	c.view.viewport(g.bodyWidth, g.transcriptHeight)

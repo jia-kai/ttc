@@ -93,7 +93,7 @@
 
 - Require one durable, monotonic semantic event order across actors, with causal
   attribution and human-checkpoint undo ownership. Transient streams/progress
-  are not historical events; queued input enters history only on admission.
+  are not historical events; human input enters history only on admission.
 - Admission must freeze and acknowledge exactly the committed input delivered;
   failures consume nothing, later arrivals remain pending and copies never
   redeliver. File commits and human checkpoints must share a gate. The full
@@ -105,10 +105,10 @@
 - Parent/child requests may overlap without cycle limits. Require
   [tool batch ordering](tools.md#common-contracts); dependencies need later
   responses.
-- **Enter:** idle starts a normal turn; busy steers active main work after
-  response/tools settle, retaining the TTC turn. **Alt+Enter:** idle sends a
-  normal turn; busy queues FIFO, visibly unsent and excluded from input until
-  promotion. No native streaming/child steering.
+- **Enter / Alt+Enter:** idle starts a normal turn; busy steers active main work
+  after response/tools settle, retaining the TTC turn. No native streaming/child
+  steering. Recall the newest unadmitted steer with its attachment snapshots
+  only into an empty composer.
 - **Esc, Esc:** interrupt request/foreground tools, leaving independent jobs
   alive. **Ctrl+B:** promote foreground shells without canceling; a race with
   completion returns one final result. `/background` selects live shells; none
@@ -124,8 +124,8 @@
   Require explicit submission, preserved drafts and dismissal/redirection rather
   than implied answers. [question](tools.md#question) defines the dialog and
   results.
-- **Wakeup:** deliver ahead of queued prompts; repeating firings coalesce
-  without losing later arrivals. Require
+- **Wakeup:** wake idle main work; repeating firings coalesce without losing
+  later arrivals. Require
   [admission/coalescing ordering](design.md#event-ordering-and-main-timeline)
   and [wakeup contracts](tools.md#wakeups). Exit/switch never restores
   scheduling; explicit
@@ -168,9 +168,9 @@
   word. Invalid/failure leaves default name and an inspectable notice.
 - Persist claim/trigger before inference so restart cannot resend; mark crash/
   timeout failed. Inputs/replies are inspectable but outside model history, do
-  not delay queued turns, and may finish while main continues. Later failures do
-  not revoke a title. Commit only while name remains default; manual rename
-  wins.
+  not delay subsequent turns, and may finish while main continues. Later
+  failures do not revoke a title. Commit only while name remains default; manual
+  rename wins.
 - Show title in header/list. Do not name children or continuations. Compaction
   waits for bounded pending naming then freezes root name.
 
@@ -207,25 +207,24 @@
 ## `@` attachments
 
 - `@` opens text/directory/image paths; selected tokens are visible, literal `@`
-  remains text. Resolve/snapshot on submit so queued/steered input keeps that
-  version.
+  remains text. Resolve/snapshot on submit so pending input keeps that version.
 - Text supplies path/up to 32 KiB; directories up to 500 sorted recursive paths,
   listing but not following symlinks. Mark limits; tools can page. Images supply
   path/bytes as multimodal input. Reject missing/unreadable/unsupported assets
   or provider-incompatible images; never silently drop them.
-- Persist snapshots when admitted. Queues/attachments remain transient until
-  then and never survive session changes/restart.
+- Persist snapshots when admitted. Pending steers and attachments remain
+  transient until then and never survive session changes/restart.
 
 ## Minimal TUI and keys
 
 - Anchor composer and one working indicator above it: `Working`,
   `Waiting for answer` or `Retrying · <seconds>s`, updating whole wall seconds.
-  Queued/steered prompts sit beneath, one clipped line each. Human input has
-  distinct background; system text distinct color. Input cursor blinks.
+  Pending steers sit beneath, one clipped line each. Human input has distinct
+  background; system text distinct color. Input cursor blinks.
 - Turn end appends `Turn complete · 2s · avg 42.3 tok/s` with readable elapsed
   time. Display complete/interrupted/failed, retaining canonical successful
   `completed`. Average reported output over model-request wall time only,
-  excluding tools/queue/ waits; show one decimal or N/A. Persist outside model
+  excluding tools and waits; show one decimal or N/A. Persist outside model
   context.
 - Inspect model-bound inputs/outputs through one Request row per provider
   attempt. Ordinary authored conversation rows have no payload-inspection
@@ -254,8 +253,8 @@
 - Ctrl+U/D scroll half viewport. Ctrl+D never exits; at bottom it resumes
   follow. Scrolling anchors message/source offset through streams/resize.
   Reaching bottom alone does not follow. Enter/Alt+Enter/prompt-submitting
-  commands follow again. Ctrl+C exits/cancels from any view; inspectors handle
-  their own Ctrl+U/D.
+  commands follow again. Ctrl+C clears the draft and attachments, or exits and
+  cancels work if both are empty. Inspectors handle their own Ctrl+U/D.
 - Require a frozen fullscreen copy view while runtime continues, with preserved
   reading anchor and live-view restoration.
   [Terminal rendering ownership](design.md#terminal-rendering-ownership) defines
@@ -267,7 +266,8 @@
   acknowledgment popup.
 - Ctrl+X E runs `$VISUAL`/`$EDITOR` on draft, returning without sending. Slash
   completion and Ctrl+P expose actions; palette inserts a command, Enter
-  submits, cancellation preserves draft. `@` path completion must stay
+  submits, cancellation preserves draft. Slash and `@` suggestions share Up/Down
+  selection, Tab/Enter acceptance and Esc dismissal. Path completion must stay
   responsive.
 - Esc exits focused editing/modal first; image Esc cancels only that pending
   click. In composer: close sidebar, leave fullscreen, then restore follow-tail.
@@ -279,34 +279,35 @@
   placements with readable TeX fallbacks. See
   [tools](tools.md#image_show)/[MathJax](mathjax.md).
 
-| Action                   | Key / command                 |
-| ------------------------ | ----------------------------- |
-| Send idle / steer busy   | Enter                         |
-| Send idle / queue busy   | Alt+Enter                     |
-| Newline                  | Shift+Enter                   |
-| Scroll input down / up   | Ctrl+J / Ctrl+K               |
-| External editor          | Ctrl+X E or `/editor`         |
-| Command palette          | Ctrl+P                        |
-| Scroll conversation      | Ctrl+U / Ctrl+D               |
-| Interrupt turn           | Esc, Esc                      |
-| Background all shells    | Ctrl+B                        |
-| Background shell manager | `/background`                 |
-| Jobs                     | Ctrl+X J or `/jobs`           |
-| Pending questions        | Ctrl+X ? or `/questions`      |
-| Timers                   | Ctrl+X T or `/timers`         |
-| Prompt recall/search     | Up / Down / Ctrl+R            |
-| Focus message row        | Alt+Up / Alt+Down             |
-| New session              | Ctrl+X N or `/new`            |
-| Clear to new session     | `/clear`                      |
-| Session history tree     | Ctrl+X G or `/history`        |
-| Fullscreen history       | Ctrl+X F                      |
-| Sidebar overlay          | Ctrl+X S                      |
-| Undo / redo              | `/undo` / `/redo`             |
-| Session list/load        | Ctrl+X L or `/sessions`       |
-| Model picker             | Ctrl+X M or `/model`          |
-| Provider login           | `/login`                      |
-| Compact context          | `/compact`                    |
-| Exit                     | Ctrl+C or Ctrl+X Q or `/quit` |
+| Action                   | Key / command              |
+| ------------------------ | -------------------------- |
+| Send idle / steer busy   | Enter or Alt+Enter         |
+| Recall pending steer     | Ctrl+Up or `/cancel-steer` |
+| Newline                  | Shift+Enter                |
+| Scroll input down / up   | Ctrl+J / Ctrl+K            |
+| External editor          | Ctrl+X E or `/editor`      |
+| Command palette          | Ctrl+P                     |
+| Scroll conversation      | Ctrl+U / Ctrl+D            |
+| Interrupt turn           | Esc, Esc                   |
+| Background all shells    | Ctrl+B                     |
+| Background shell manager | `/background`              |
+| Jobs                     | Ctrl+X J or `/jobs`        |
+| Pending questions        | Ctrl+X ? or `/questions`   |
+| Timers                   | Ctrl+X T or `/timers`      |
+| Prompt recall/search     | Up / Down / Ctrl+R         |
+| Focus message row        | Alt+Up / Alt+Down          |
+| New session              | Ctrl+X N or `/new`         |
+| Clear to new session     | `/clear`                   |
+| Session history tree     | Ctrl+X G or `/history`     |
+| Fullscreen history       | Ctrl+X F                   |
+| Sidebar overlay          | Ctrl+X S                   |
+| Undo / redo              | `/undo` / `/redo`          |
+| Session list/load        | Ctrl+X L or `/sessions`    |
+| Model picker             | Ctrl+X M or `/model`       |
+| Provider login           | `/login`                   |
+| Compact context          | `/compact`                 |
+| Clear draft or exit      | Ctrl+C                     |
+| Exit                     | Ctrl+X Q or `/quit`        |
 
 - With tmux's default Ctrl+B prefix, press twice to pass it to TTC, or use
   `/background`/the palette.

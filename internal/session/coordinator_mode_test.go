@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	contextbuild "ttc/internal/context"
 	"ttc/internal/llm"
 )
 
@@ -48,10 +47,6 @@ func TestCoordinatorOwnsLifecycleAfterStart(t *testing.T) {
 		{"command", func() error { _, err := r.Command("/new"); return err }},
 		{"load", func() error { return r.Load(sessionID) }},
 		{"run", func() error { _, err := r.Run(input); return err }},
-		{"prepared input", func() error {
-			_, err := r.RunInput(r.PrepareInput(contextbuild.Input{Text: "Standalone ticket"}))
-			return err
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := tc.call(); err == nil || !strings.Contains(err.Error(), "use Submit") {

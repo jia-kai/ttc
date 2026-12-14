@@ -56,9 +56,8 @@ var ErrNoCompactableHistory = errors.New(prompts.ContextNoCompactableCycle)
 // oversized consumed cycles enter the summary rather than exceeding maxTokens.
 // Tool results not yet followed by an assistant response stay with their entire
 // call cycle, even above the tail target; callers check the complete request's
-// capacity. The last
-// two normal/queued inputs combined and last two steers are retained separately,
-// outside the tail budget; task/btw inputs count with normal/queued inputs.
+// capacity. Retain the last two prompts and last two steers separately outside
+// the tail budget. Tasks, asides and historical queued inputs count as prompts.
 // Runtime notices are not human inputs. Unresolved calls fail, and callers check
 // capacity/headroom for the complete replacement input.
 func Retain(messages []llm.Message, minTokens, maxTokens int) (Retention, error) {

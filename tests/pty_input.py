@@ -18,6 +18,7 @@ import traceback
 
 
 from pty_ready import INPUT_READY
+from pty_screen import Screen
 from scratch import private_scratch
 
 def main():
@@ -54,8 +55,7 @@ def main():
             {'id': 'promoted-shell', 'name': 'shell', 'arguments': {
                 'command': 'touch promotion.ready; while [ ! -e promotion.release ]; do sleep 0.02; done; printf promoted-done'}},
         ]},
-        {'prefix': 'user: steer promoted', 'text': 'Steering and promotion verified.'},
-        {'prefix': 'user: queued after promotion', 'text': 'Queued turn verified.'},
+        {'prefix': 'user: second steer revised', 'text': 'Steering and promotion verified.'},
     ]))
     editor = root / 'fake editor.py'
     editor.write_text('''import json, os, sys
@@ -77,7 +77,8 @@ path.write_text('Edited in external editor.\\nsecond line  \\n\\n \\t')
                           EDITOR='this-editor-must-not-run')
         os.environ.pop('TMUX', None)
         os.execv(binary, [binary, '--offline-script', str(script), '--data-dir', str(data), '--workdir', str(project)])
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 38, 124, 0, 0))
+    screen = Screen(38, 124)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', screen.rows, screen.columns, 0, 0))
     output, cursor = bytearray(), 0
     finished = False
 
@@ -95,6 +96,7 @@ path.write_text('Edited in external editor.\\nsecond line  \\n\\n \\t')
                 if not chunk:
                     break
                 output.extend(chunk)
+                screen.feed(chunk)
         save()
 
     def expect(text, timeout=8):
@@ -108,6 +110,15 @@ path.write_text('Edited in external editor.\\nsecond line  \\n\\n \\t')
                 return
             read_for(0.1)
         raise AssertionError('Missing PTY output: ' + text)
+
+    def expect_screen(*texts):
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            frame = screen.text
+            if all(text in frame for text in texts):
+                return
+            read_for(0.05)
+        raise AssertionError(f'Expected {texts} on screen:\n{screen.text}')
 
     def send(text):
         os.write(fd, text)
@@ -125,6 +136,13 @@ path.write_text('Edited in external editor.\\nsecond line  \\n\\n \\t')
         read_for(0.2)
         with sqlite3.connect(data / 'history.sqlite') as db:
             assert db.execute('SELECT count(*) FROM sessions').fetchone()[0] == 0
+        # Tab exposes the selected slash suggestion in the composer. Plain
+        # arrows should navigate the menu rather than recall /new.
+        send(b'/\x1b[B\t')
+        expect_screen('> /btw')
+        send(b'\x03/\x1b[B\x1b[A\t')
+        expect_screen('> /cancel-steer')
+        send(b'\x03')
         send('draft α'.encode() + b'\x18e')
         expect('Edited in external editor.')
         observed = json.loads((root / 'editor-observed.json').read_text())
@@ -279,21 +297,37 @@ path.write_text('Edited in external editor.\\nsecond line  \\n\\n \\t')
         while not (project / 'promotion.ready').exists() and time.monotonic() < deadline:
             read_for(0.1)
         assert (project / 'promotion.ready').exists(), 'foreground promotion fixture did not start'
-        send(b'steer promoted\r')  # Enter keeps this instruction in the current coding turn.
-        expect('Steer')
-        send(b'queued after promotion\x1b\r')  # Legacy Alt+Enter queues a separate turn.
-        expect('Queued')
+        send(b'first steer\r')
+        expect_screen('Steer · first steer')
+        attachment.write_text('steering snapshot')
+        send(b'/attach fixture file.txt\r')
+        expect_screen('1 attachments')
+        attachment.write_text('replaced on disk')
+        send(b'second steer\x1b\r')  # Alt+Enter
+        expect_screen('Steer · first steer', 'Steer · second steer')
+        # Ctrl+Up must preserve a nonempty draft, then recall the newest
+        # steer and its original snapshot once the composer is clear.
+        send(b'draft\x1b[1;5A!')
+        expect_screen('> draft!', 'Steer · second steer')
+        send(b'\x03\x1b[1;5A')
+        expect_screen('Steer · first steer', '> second steer', '1 attachments')
+        send(b' revised\x1b\r')
+        expect_screen('Steer · second steer revised')
+        send(b'/cancel-steer\r')
+        expect_screen('Steer · first steer', '> second steer revised', '1 attachments')
+        send(b'\x1b\r')
+        expect_screen('Steer · second steer revised')
         send(b'\x02')  # Ctrl+B releases the foreground tool without canceling its process.
         expect('Steering and promotion verified.')
-        expect('Queued turn verified.')
         expect('Turn complete')
         with sqlite3.connect(data / 'history.sqlite') as db:
             promoted = json.loads(db.execute("SELECT result_json FROM tool_calls WHERE provider_call_id='promoted-shell'").fetchone()[0])
             assert promoted['status'] == 'running', promoted
-            turns = db.execute("SELECT count(DISTINCT turn_id) FROM model_requests WHERE purpose='coding' AND turn_id IN (SELECT turn_id FROM entries WHERE json_extract(content_json,'$.content')='promote shell')").fetchone()[0]
-            assert turns == 1, turns
-            inputs = db.execute("SELECT json_extract(content_json,'$.content'), json_extract(content_json,'$.input_source') FROM entries WHERE role='user' AND json_extract(content_json,'$.content') IN ('steer promoted','queued after promotion') ORDER BY id").fetchall()
-            assert inputs == [('steer promoted', 'steer'), ('queued after promotion', 'queue')], inputs
+            requests = db.execute("SELECT count(*) FROM model_requests WHERE purpose='coding' AND turn_id IN (SELECT turn_id FROM entries WHERE json_extract(content_json,'$.content')='promote shell')").fetchone()[0]
+            assert requests == 2, requests  # Initial tool call and one continuation for both steers.
+            inputs = db.execute("SELECT json_extract(content_json,'$.content') FROM entries WHERE role='user' AND json_extract(content_json,'$.input_source')='steer' ORDER BY id").fetchall()
+            assert len(inputs) == 2 and inputs[0] == ('first steer',), inputs
+            assert inputs[1][0].startswith('second steer revised\n') and inputs[1][0].endswith('steering snapshot'), inputs
         assert not (project / 'promotion.release').exists()
         (project / 'promotion.release').write_text('release')
         read_for(0.2)
@@ -307,7 +341,7 @@ path.write_text('Edited in external editor.\\nsecond line  \\n\\n \\t')
         _, status = os.waitpid(pid, 0)
         finished = True
         assert os.waitstatus_to_exitcode(status) == 0, status
-        print('PASS: PTY editor/completion/export, input scrolling, Shift+Enter/multiline paste, history tree inspect/restore, steering/shell promotion, read-only btw popup, diff inspector and strict shell; artifacts:', root)
+        print('PASS: PTY editor/completion/export, input scrolling, Shift+Enter/multiline paste, history tree inspect/restore, steer recall with attachments, shell promotion, read-only btw popup, diff inspector and strict shell; artifacts:', root)
     except BaseException:
         save()
         (root / 'failure.txt').write_text(traceback.format_exc())

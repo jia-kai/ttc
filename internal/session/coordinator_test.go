@@ -171,7 +171,8 @@ func TestCoordinatorInterruptBeforeWorkerSetupAndStaleInterrupt(t *testing.T) {
 			r.runMu.Unlock()
 		}
 	}()
-	coordinatorSubmit(t, c, Request{Kind: RequestInput, Input: contextbuild.Input{Text: "A must not admit"}})
+	original := contextbuild.Input{Text: "A must not admit", Attachments: []contextbuild.Attachment{{Kind: "text", Path: "snapshot", Text: "immutable"}}}
+	request := coordinatorSubmit(t, c, Request{Kind: RequestInput, Input: original})
 	a := coordinatorStarted(t, c)
 	r.mu.Lock()
 	notInstalled := r.activeCancel == nil
@@ -187,7 +188,15 @@ func TestCoordinatorInterruptBeforeWorkerSetupAndStaleInterrupt(t *testing.T) {
 	if !errors.Is(result.Err, context.Canceled) || result.Completion != nil {
 		t.Fatal("early interrupt was lost", result)
 	}
-	assertInputHistoryCounts(t, r, 0)
+	if result.RequestID != request || result.Restored == nil || !reflect.DeepEqual(*result.Restored, original) {
+		t.Fatal("failed preparation lost input", result)
+	}
+	for _, table := range []string{"sessions", "turns", "entries", "model_requests"} {
+		var count int
+		if err := historytest.DB(t, r.Store).QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
+			t.Fatal("unadmitted turn left history", table, count, err)
+		}
+	}
 	coordinatorSubmit(t, c, Request{Kind: RequestInput, Input: contextbuild.Input{Text: "B must survive stale cancellation"}})
 	b := coordinatorStarted(t, c)
 	select {
@@ -271,6 +280,15 @@ func TestCoordinatorStaleSteerDoesNotResumeReplacementAwait(t *testing.T) {
 				return ctx.Err()
 			}
 		case 2:
+			found := false
+			for _, m := range req.Messages {
+				if m.Content == "B" && m.InputSource == "normal" {
+					found = true
+				}
+			}
+			if !found {
+				t.Error("input for the finished operation was not sent as a normal prompt")
+			}
 			call := llm.ToolCall{ID: "await-B", Name: "await", Arguments: []byte(`{}`)}
 			if err := emit(llm.StreamEvent{Kind: "call", Call: &call}); err != nil {
 				return err
@@ -280,19 +298,6 @@ func TestCoordinatorStaleSteerDoesNotResumeReplacementAwait(t *testing.T) {
 				if strings.Contains(m.Content, stale.Text) {
 					t.Error("stale steering entered replacement's awaiting request")
 				}
-			}
-		case 4:
-			found := false
-			for _, m := range req.Messages {
-				if strings.Contains(m.Content, stale.Text) && strings.Contains(m.Content, "immutable attachment") {
-					found = true
-					if m.InputSource == "steer" {
-						t.Error("stale input retained steering semantics")
-					}
-				}
-			}
-			if !found {
-				t.Error("new FIFO turn lost input or immutable snapshot")
 			}
 		default:
 			t.Errorf("unexpected request %d", n)
@@ -305,9 +310,10 @@ func TestCoordinatorStaleSteerDoesNotResumeReplacementAwait(t *testing.T) {
 	c := startCoordinator(t, r, ControlEffects{})
 	coordinatorSubmit(t, c, Request{Kind: RequestInput, Input: contextbuild.Input{Text: "A"}})
 	a := coordinatorStarted(t, c)
-	queued := coordinatorSubmit(t, c, Request{Kind: RequestInput, OperationID: a, Input: contextbuild.Input{Text: "B"}})
-	coordinatorResult(t, c, queued)
 	close(releaseA)
+	coordinatorFinished(t, c, a)
+	// The user observed A, but it ended before the input reached admission.
+	coordinatorSubmit(t, c, Request{Kind: RequestInput, OperationID: a, Input: contextbuild.Input{Text: "B"}})
 	b := uint64(0)
 	coordinatorUpdate(t, c, func(u Update) bool {
 		if u.State != nil && u.State.Busy && u.State.OperationID != a {
@@ -318,33 +324,81 @@ func TestCoordinatorStaleSteerDoesNotResumeReplacementAwait(t *testing.T) {
 	if b == 0 {
 		t.Fatal("replacement identity was not published before awaiting")
 	}
-	request := coordinatorSubmit(t, c, Request{Kind: RequestInput, OperationID: a, Steer: true, Input: stale})
-	result := coordinatorResult(t, c, request)
-	if result.Err != nil || !strings.Contains(result.Text, "queued as a new input") {
-		t.Fatal("stale steering was not reclassified", result)
+	for _, observed := range []uint64{a, 0} {
+		request := coordinatorSubmit(t, c, Request{Kind: RequestInput, OperationID: observed, Input: stale})
+		result := coordinatorResult(t, c, request)
+		if result.Err == nil || result.Restored == nil || !reflect.DeepEqual(*result.Restored, stale) {
+			t.Fatal("stale input was not returned intact", result)
+		}
 	}
-	coordinatorUpdate(t, c, func(u Update) bool { return u.State != nil && len(u.State.Queue) == 1 })
 	if count, _ := r.SteeringPreview(0); count != 0 {
 		t.Fatal("stale input steered replacement", count)
 	}
 	if requests.Load() != 2 {
 		t.Fatal("stale input woke replacement", requests.Load())
 	}
-	resume := coordinatorSubmit(t, c, Request{Kind: RequestInput, OperationID: b, Steer: true, Input: contextbuild.Input{Text: "resume B"}})
+	resume := coordinatorSubmit(t, c, Request{Kind: RequestInput, OperationID: b, Input: contextbuild.Input{Text: "resume B"}})
 	coordinatorResult(t, c, resume)
-	seen := 0
-	coordinatorUpdate(t, c, func(u Update) bool {
-		if u.Result != nil && u.Result.Foreground {
-			seen++
-		}
-		return seen == 2
-	})
-	if requests.Load() != 4 {
-		t.Fatal("future FIFO input did not run after replacement", requests.Load())
+	if result := coordinatorFinished(t, c, b); result.Err != nil || requests.Load() != 3 {
+		t.Fatal("replacement did not resume exactly once", result, requests.Load())
 	}
 }
 
-func TestCoordinatorCrossGenerationQueuedInputReturnsSnapshots(t *testing.T) {
+func TestCoordinatorSteeringRecallTargetsObservedTurn(t *testing.T) {
+	r, _ := runtimeFixture(t, nil)
+	release := make(chan struct{})
+	ready := make(chan struct{})
+	r.Provider = &childProvider{stream: func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
+		if len(req.Messages) > 0 && req.Messages[len(req.Messages)-1].Content == "replacement" {
+			close(ready)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if err := emit(llm.StreamEvent{Kind: "text", Text: "done"}); err != nil {
+			return err
+		}
+		return emit(llm.StreamEvent{Kind: "completed"})
+	}}
+	c := startCoordinator(t, r, ControlEffects{})
+	coordinatorSubmit(t, c, Request{Kind: RequestInput, Input: contextbuild.Input{Text: "first"}})
+	first := coordinatorStarted(t, c)
+	coordinatorFinished(t, c, first)
+	request := coordinatorSubmit(t, c, Request{Kind: RequestInput, Input: contextbuild.Input{Text: "replacement"}})
+	second := coordinatorStarted(t, c)
+	ack := coordinatorResult(t, c, request)
+	if ack.Foreground || ack.Err != nil || ack.OperationID != second {
+		t.Fatal("missing admission acknowledgment after busy state", ack)
+	}
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("replacement request did not reach provider")
+	}
+	original := contextbuild.Input{Text: "guidance", Attachments: []contextbuild.Attachment{{Kind: "text", Path: "removed", Text: "immutable"}}}
+	steer := coordinatorSubmit(t, c, Request{Kind: RequestInput, OperationID: second, Input: original})
+	if result := coordinatorResult(t, c, steer); result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	for _, observed := range []uint64{first, 0} {
+		id := coordinatorSubmit(t, c, Request{Kind: RequestCancelSteer, OperationID: observed})
+		if result := coordinatorResult(t, c, id); result.Err == nil || result.Restored != nil {
+			t.Fatal("stale recall touched replacement steering", result)
+		}
+	}
+	id := coordinatorSubmit(t, c, Request{Kind: RequestCancelSteer, OperationID: second})
+	if result := coordinatorResult(t, c, id); result.Err != nil || result.Restored == nil || !reflect.DeepEqual(*result.Restored, original) {
+		t.Fatal("recall did not return original steer", result)
+	}
+	close(release)
+	if result := coordinatorFinished(t, c, second); result.Err != nil {
+		t.Fatal(result.Err)
+	}
+}
+
+func TestCoordinatorBlockingCommandAndCrossGenerationReturnSnapshots(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	c := startCoordinator(t, r, ControlEffects{})
 	original := contextbuild.Input{Text: "return original", Attachments: []contextbuild.Attachment{{Path: "gone.txt", Kind: "text", Text: "frozen"}}}
@@ -356,29 +410,21 @@ func TestCoordinatorCrossGenerationQueuedInputReturnsSnapshots(t *testing.T) {
 		}
 	}()
 	command := coordinatorSubmit(t, c, Request{Kind: RequestCommand, Command: "/new"})
-	coordinatorStarted(t, c)
-	input := coordinatorSubmit(t, c, Request{Kind: RequestInput, Input: original})
-	coordinatorResult(t, c, input)
+	operation := coordinatorStarted(t, c)
+	for _, observed := range []uint64{0, operation} {
+		input := coordinatorSubmit(t, c, Request{Kind: RequestInput, OperationID: observed, Input: original})
+		returned := coordinatorResult(t, c, input)
+		if returned.Err == nil || returned.Restored == nil || !reflect.DeepEqual(*returned.Restored, original) {
+			t.Fatal("command silently dropped input snapshots", returned)
+		}
+	}
 	old := r.Generation()
 	r.runMu.Unlock()
 	locked = false
-	var returned *OperationResult
-	commandFinished := false
-	coordinatorUpdate(t, c, func(u Update) bool {
-		if u.Result != nil {
-			commandFinished = commandFinished || u.Result.RequestID == command
-			if u.Result.Restored != nil {
-				returned = u.Result
-			}
-		}
-		return commandFinished && returned != nil
-	})
-	expected := original
-	expected.Source = "queue"
-	if !reflect.DeepEqual(*returned.Restored, expected) || returned.Err == nil || r.Generation() == old {
-		t.Fatal("reset silently dropped accepted input snapshots", returned, r.Generation())
+	if result := coordinatorResult(t, c, command); result.Err != nil || r.Generation() == old {
+		t.Fatal("reset failed", result, r.Generation())
 	}
-	staleID := coordinatorSubmit(t, c, Request{Kind: RequestInput, Generation: old, Input: original, Steer: true})
+	staleID := coordinatorSubmit(t, c, Request{Kind: RequestInput, Generation: old, Input: original})
 	staleResult := coordinatorResult(t, c, staleID)
 	if staleResult.Restored == nil || !reflect.DeepEqual(*staleResult.Restored, original) {
 		t.Fatal("cross-generation submission lost snapshots", staleResult)
@@ -437,7 +483,7 @@ func TestCoordinatorCloseWithoutConsumerJoinsAllExecutionKinds(t *testing.T) {
 	if live := c.Executions(); len(live) != 0 {
 		t.Fatal("shutdown left execution entries", live)
 	}
-	if state := c.Snapshot(); state.Busy || len(state.Queue) != 0 {
+	if state := c.Snapshot(); state.Busy {
 		t.Fatal("shutdown left active owner state", state)
 	}
 	if _, err := c.Submit(Request{Kind: RequestInput}); err == nil {
@@ -458,13 +504,10 @@ func TestCoordinatorPreparingSteerRestoresInsteadOfClaimingCompletion(t *testing
 	coordinatorSubmit(t, c, Request{Kind: RequestInput, Input: contextbuild.Input{Text: "preparing main"}})
 	operation := coordinatorStarted(t, c)
 	original := contextbuild.Input{Text: "preparing steer", Attachments: []contextbuild.Attachment{{Path: "snapshot.txt", Kind: "text", Text: "immutable"}}}
-	id := coordinatorSubmit(t, c, Request{Kind: RequestInput, OperationID: operation, Steer: true, Input: original})
+	id := coordinatorSubmit(t, c, Request{Kind: RequestInput, OperationID: operation, Input: original})
 	result := coordinatorResult(t, c, id)
 	if result.Err == nil || !strings.Contains(result.Err.Error(), "preparing") || result.Restored == nil || !reflect.DeepEqual(*result.Restored, original) {
 		t.Fatal("preparing input was mislabeled completed or lost", result)
-	}
-	if state := c.Snapshot(); len(state.Queue) != 0 {
-		t.Fatal("preparing steer silently became ordinary input", state)
 	}
 	r.runMu.Unlock()
 	locked = false
@@ -497,7 +540,7 @@ func TestCoordinatorInvalidAndFatalSteeringReturnSnapshots(t *testing.T) {
 			r.fatalCompaction = "test failure"
 			r.mu.Unlock()
 		}
-		id := coordinatorSubmit(t, c, Request{Kind: RequestInput, OperationID: operation, Steer: true, Input: original})
+		id := coordinatorSubmit(t, c, Request{Kind: RequestInput, OperationID: operation, Input: original})
 		result := coordinatorResult(t, c, id)
 		if result.Err == nil || result.Restored == nil || !reflect.DeepEqual(*result.Restored, original) || strings.Contains(result.Text, "queued") {
 			t.Fatal("invalid/fatal steering was silently rerouted", result)
@@ -551,7 +594,9 @@ func TestCoordinatorEOFDrainsTerminalAndControlResultsBeforeExit(t *testing.T) {
 		t.Fatal("EOF overtook ordered terminal/control publications", terminal, eofResult, idle)
 	}
 	input := contextbuild.Input{Text: "too late", Attachments: []contextbuild.Attachment{{Path: "gone", Kind: "text", Text: "snapshot"}}}
-	if _, err := c.Submit(Request{Kind: RequestInput, Generation: r.Generation(), Input: input}); err == nil {
-		t.Fatal("EOF accepted new input without a consumer")
+	for _, kind := range []RequestKind{RequestInput, RequestCommand, RequestCancelSteer, RequestInterrupt} {
+		if _, err := c.Submit(Request{Kind: kind, Generation: r.Generation(), Input: input}); err == nil {
+			t.Fatal("EOF accepted request without a consumer", kind)
+		}
 	}
 }

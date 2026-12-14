@@ -143,8 +143,8 @@ func (c *composer) viewport(width, height int) composerViewport {
 // Its rows are disjoint even in tiny panes; normal mode reserves a transcript row
 // whenever there is room after the status, input and footer.
 type inputGeometry struct {
-	input                                composerViewport
-	inputY, transcriptHeight, queuedRows int
+	input                               composerViewport
+	inputY, transcriptHeight, steerRows int
 }
 
 func layoutInput(c *composer, width, height int, fullscreen bool, pending int) inputGeometry {
@@ -162,11 +162,11 @@ func layoutInput(c *composer, width, height int, fullscreen bool, pending int) i
 	}
 	input := c.viewport(max(0, width-2), limit)
 	y := max(0, height-1-len(input.rows))
-	queued := 0
+	steerRows := 0
 	if !fullscreen {
-		queued = min(pending, max(0, y-statusRows-transcriptRows))
+		steerRows = min(pending, max(0, y-statusRows-transcriptRows))
 	}
-	return inputGeometry{input: input, inputY: y, transcriptHeight: max(0, y-statusRows-queued), queuedRows: queued}
+	return inputGeometry{input: input, inputY: y, transcriptHeight: max(0, y-statusRows-steerRows), steerRows: steerRows}
 }
 
 func (c *frontendController) scrollInput(delta int) {
@@ -178,13 +178,13 @@ func (c *frontendController) scrollInput(delta int) {
 }
 
 // questionInputGeometry keeps the question header fixed above its scrollable
-// body. The footer occupies the last terminal row; queued previews and status
+// body. The footer occupies the last terminal row; steer previews and status
 // sit between the transcript and the question, never reducing the transcript
 // below half the pane (apart from unavoidable tiny-terminal constraints).
 type questionInputGeometry struct {
-	bodyWidth, bodyHeight        int
-	headerY, bodyY               int
-	transcriptHeight, queuedRows int
+	bodyWidth, bodyHeight       int
+	headerY, bodyY              int
+	transcriptHeight, steerRows int
 }
 
 func layoutQuestionInput(width, height int, fullscreen bool, pending int) questionInputGeometry {
@@ -200,15 +200,15 @@ func layoutQuestionInput(width, height int, fullscreen bool, pending int) questi
 		headerRows = 1
 	}
 	available := max(0, height-1-statusRows-questionRows)
-	queued := 0
+	steerRows := 0
 	if !fullscreen {
-		queued = min(max(0, pending), max(0, available-(height+1)/2))
+		steerRows = min(max(0, pending), max(0, available-(height+1)/2))
 	}
 	headerY := max(0, height-1-questionRows)
 	return questionInputGeometry{
 		bodyWidth: max(0, width-1), bodyHeight: questionRows - headerRows,
 		headerY: headerY, bodyY: headerY + headerRows,
-		transcriptHeight: max(0, available-queued), queuedRows: queued,
+		transcriptHeight: max(0, available-steerRows), steerRows: steerRows,
 	}
 }
 
@@ -217,5 +217,5 @@ func (c *frontendController) layoutQuestionInput() questionInputGeometry {
 	w, h := c.screen.Size()
 	w = c.sidebar.bounds(w, h, c.fullscreen)
 	steers, _ := c.frontend.Runtime.SteeringPreview(0)
-	return layoutQuestionInput(w, h, c.fullscreen, len(c.queue)+steers)
+	return layoutQuestionInput(w, h, c.fullscreen, steers)
 }

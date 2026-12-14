@@ -39,33 +39,17 @@ func TestSteeringPreviewIsBoundedAndOwnsTexts(t *testing.T) {
 	}
 }
 
-func TestAbsentQuestionRedirectDoesNotExpandAttachments(t *testing.T) {
-	r, _ := runtimeFixture(t, nil)
-	input := contextbuild.Input{Attachments: make([]contextbuild.Attachment, 100)}
-	for i := range input.Attachments {
-		input.Attachments[i] = contextbuild.Attachment{Kind: "text", Path: "snapshot.txt", Text: "immutable snapshot"}
-	}
-	if allocations := testing.AllocsPerRun(20, func() {
-		accepted, err := r.RedirectDismissedQuestion(input)
-		if accepted || err != nil {
-			t.Fatal(accepted, err)
-		}
-	}); allocations != 0 {
-		t.Fatal("ineligible redirect expanded input", allocations)
-	}
-}
-
-func TestSteeringInputValidation(t *testing.T) {
+func TestHumanInputValidation(t *testing.T) {
 	for _, input := range []contextbuild.Input{
 		{}, {Text: string([]byte{0xff})},
 		{Attachments: []contextbuild.Attachment{{Path: string([]byte{0xff})}}},
 		{Attachments: []contextbuild.Attachment{{Kind: "text", Text: string([]byte{0xff})}}},
 	} {
-		if err := validateSteeringInput(input); err == nil {
+		if err := validateHumanInput(input); err == nil {
 			t.Fatal("invalid authored input accepted", input)
 		}
 	}
-	if err := validateSteeringInput(contextbuild.Input{Attachments: []contextbuild.Attachment{{Kind: "text", Path: "snapshot", Text: "saved"}}}); err != nil {
+	if err := validateHumanInput(contextbuild.Input{Attachments: []contextbuild.Attachment{{Kind: "text", Path: "snapshot", Text: "saved"}}}); err != nil {
 		t.Fatal("attachment-only input rejected", err)
 	}
 }

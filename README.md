@@ -195,23 +195,29 @@ boundaries, see [rail layering](docs/design.md#rail-layering).
 
 Use `/help` for the full keyboard and command guide.
 
-- **Enter** sends while idle or steers main after the current response and
-  foreground tool batch. **Alt+Enter** sends while idle or queues FIFO while
-  busy. Neither steers children. After dismissing a question, the next message
-  redirects the current main turn.
+- **Enter** or **Alt+Enter** sends while idle or steers the active main turn
+  after the current response and foreground tool batch. Neither steers children.
+  After dismissing a question, the next message redirects the current main turn.
+  To start a separate turn, wait until the agent is idle.
+- **Ctrl+Up** or **`/cancel-steer`** restores the newest pending steer and its
+  attachment snapshots to an empty composer. Once the steer has been included in
+  a model request, it can no longer be recalled. In plain mode, `/cancel-steer`
+  prints the returned text and paths to reattach instead of editing stdin.
 - **Shift+Enter** inserts a newline. If the terminal cannot distinguish it from
   Enter, paste multiline text or open the draft in an editor with **Ctrl+X E**.
   **Ctrl+J/K** scrolls the composer without moving its cursor.
-- **Up/Down** recalls prompts across sessions and restarts; **Ctrl+R** searches
-  them. `@` opens path suggestions: Up/Down select, Tab or Enter accepts, and
-  Esc dismisses. Both searches match each letter-only word as a case-insensitive
-  substring in any order; punctuation and digits, including repetitions, must
-  also match in order. Whitespace-only queries match all; a typed directory
-  prefix sets the `@` search root. Ctrl+R searches the most recent 1000 prompts
-  (at most 8 MiB), newest first; Enter recalls the selection and Esc preserves
-  the draft.
-- **Ctrl+C** clears a nonempty draft; with an empty draft, it exits and cancels
-  live work.
+- **`/`** at the start of input suggests commands; **`@`** suggests paths.
+  Up/Down selects, Tab or Enter accepts, and Esc dismisses either menu. Enter
+  runs an already complete command.
+- **Up/Down** outside suggestions recalls prompts across sessions and restarts;
+  **Ctrl+R** searches them. Path and prompt searches match each letter-only word
+  as a case-insensitive substring in any order; punctuation and digits,
+  including repetitions, must also match in order. Whitespace-only queries match
+  all; a typed directory prefix sets the `@` search root. Ctrl+R searches the
+  most recent 1000 prompts (at most 8 MiB), newest first; Enter recalls the
+  selection and Esc preserves the draft.
+- **Ctrl+C** clears the draft, including attachments. With an empty draft, it
+  exits and cancels live work.
 - **`/model` or Ctrl+X M** selects the main model, reasoning variant and
   optional easy model for bounded tasks. Easy-model tasks use main if none is
   configured; `agent*` marks easy-requested agents. See
@@ -224,7 +230,7 @@ Use `/help` for the full keyboard and command guide.
   stays read-only and only new work is undoable. Loading restores neither files
   nor live work and does not repair a crash. Only
   [compaction-boundary loads](docs/compaction.md#reload-recovery) recover saved,
-  undelivered notifications, not queued prompts or unadmitted steers.
+  undelivered notifications, not unadmitted human input.
 - **Jobs:** ordinary [shell calls](docs/tools.md#shell) default to a one-hour
   deadline; foreground calls still running after 10 seconds become background
   jobs without restarting or extending that deadline. Compaction preserves live

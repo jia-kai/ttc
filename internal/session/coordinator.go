@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,9 +15,8 @@ import (
 
 const coordinatorMailboxSize = 64
 const coordinatorUpdateSize = 256
-const coordinatorQueueSize = 128
 
-// ErrCoordinatorFull means a bounded mailbox or input queue refused ownership.
+// ErrCoordinatorFull means a bounded mailbox refused ownership.
 var ErrCoordinatorFull = errors.New("session control mailbox is full; input was not accepted")
 
 // RequestKind identifies an asynchronous human mutation or control operation.
@@ -27,7 +25,6 @@ type RequestKind string
 const (
 	RequestInput           RequestKind = "input"
 	RequestCommand         RequestKind = "command"
-	RequestCancelQueue     RequestKind = "cancel_queue"
 	RequestCancelSteer     RequestKind = "cancel_steer"
 	RequestInterrupt       RequestKind = "interrupt"
 	RequestEOF             RequestKind = "eof"
@@ -45,13 +42,13 @@ const (
 
 // Request transfers immutable input/control arguments only when Submit succeeds.
 // OperationID is the execution the human observed, not the current execution at
-// processing time. Steer never targets a replacement execution.
+// processing time. Input steers that main turn, or starts a new prompt if idle.
+// Neither input nor steering cancellation targets a replacement execution.
 type Request struct {
 	Kind        RequestKind
 	Generation  uint64
 	OperationID uint64
 	Input       contextbuild.Input
-	Steer       bool
 	Command     string
 	Selection   *llm.Selection
 	ID          string
@@ -69,6 +66,8 @@ type ControlEffects struct {
 
 // OperationResult is published after all synchronous updates from its operation.
 // Restored returns original text and attachment snapshots when input was not used.
+// A new prompt's RequestID accompanies its admission acknowledgment (after the
+// busy state, before inference) or its foreground failure if admission failed.
 type OperationResult struct {
 	RequestID   uint64
 	OperationID uint64
@@ -84,15 +83,13 @@ type OperationResult struct {
 	Models      []llm.ModelSpec
 }
 
-// CoordinatorState is a read-only presentation snapshot. Queue contains only
-// previews, never attachment payloads; drafts and modals belong to the frontend.
+// CoordinatorState is a read-only presentation snapshot.
 type CoordinatorState struct {
 	Generation         uint64
 	OperationID        uint64
 	Busy               bool
 	CommandBusy        bool
 	NotificationPaused bool
-	Queue              []contextbuild.Input
 	EOF                bool
 }
 
@@ -110,12 +107,7 @@ type coordinatorSettlement struct {
 	result    OperationResult
 }
 
-type pendingHumanInput struct {
-	input      contextbuild.Input
-	futureOnly bool // Stale steering is a FIFO turn, never guidance to a replacement awaiting execution.
-}
-
-// SessionCoordinator owns human admission, FIFO scheduling and foreground
+// SessionCoordinator owns human admission, notification scheduling and foreground
 // lifecycle. Its mailbox and publication stream are bounded. Producers reserve
 // publication capacity outside shared locks; critical commits use reserved slots.
 // Shutdown disables delivery before joining producers, even if the UI has stopped.
@@ -135,7 +127,6 @@ type SessionCoordinator struct {
 	interrupts      chan Request
 	interruptsDone  chan struct{}
 	effectCount     int
-	pendingCommand  *Request
 	controlEffects  ControlEffects
 	effectCtx       context.Context
 	cancelEffects   context.CancelFunc
@@ -154,17 +145,16 @@ type SessionCoordinator struct {
 	executions      executionRegistry
 	childMu         sync.Mutex              // Owns child context admission and assignment lifecycle transitions.
 	children        map[string]*codingChild // Retained contexts, distinct from transient execution identities.
-	mainAccepting   bool                    // orderMu; terminal decision and human steering share this admission gate.
+	mainAdmission   mainAdmissionState      // orderMu; terminal decision and human steering share this admission gate.
+	drained         bool                    // modeMu; closes Submit atomically with the last pending-request check.
 	// The fields below have one owner: loop.
 	generation      uint64
-	queue           []pendingHumanInput
 	active          *Execution
-	pending         *InputAdmission
+	starting        *Request // Single foreground handoff waiting for effects or a sealed worker's settlement.
 	command         bool
 	changingSession bool
 	paused          bool
 	eof             bool
-	drained         bool
 	workerDone      chan struct{}
 }
 
@@ -245,9 +235,7 @@ func (c *SessionCoordinator) Updates() <-chan Update { return c.updates }
 
 // Snapshot returns an immutable state copy; modifying it cannot affect admission.
 func (c *SessionCoordinator) Snapshot() CoordinatorState {
-	s := *c.state.Load()
-	s.Queue = append([]contextbuild.Input(nil), s.Queue...)
-	return s
+	return *c.state.Load()
 }
 
 // Submit is nonblocking. On error the caller retains input and its snapshots.
@@ -264,6 +252,9 @@ func (c *SessionCoordinator) Submit(r Request) (uint64, error) {
 	}
 	if r.Kind == RequestInput && c.state.Load().EOF {
 		return 0, errors.New("session input has ended; input was not accepted")
+	}
+	if c.drained {
+		return 0, errors.New("session has drained; request was not accepted")
 	}
 	r.requestID = c.nextRequest.Add(1)
 	c.requestsPending.Add(1)
@@ -406,9 +397,6 @@ func (c *SessionCoordinator) project() {
 	if c.active != nil {
 		s.OperationID = c.active.ID
 	}
-	for _, input := range c.queue {
-		s.Queue = append(s.Queue, contextbuild.Input{Text: input.input.Text, Source: input.input.Source})
-	}
 	c.state.Store(s)
 	c.publish(Update{State: s})
 }
@@ -436,35 +424,27 @@ func (c *SessionCoordinator) loop() {
 		case result := <-c.effectResults:
 			c.settleControl(result)
 		case <-c.wakeup:
-			c.resumeAwaiting()
 		}
 	}
 }
 func (c *SessionCoordinator) refreshGeneration() {
 	if g := c.runtime.Generation(); g != c.generation {
-		for _, input := range c.queue {
-			restored := input.input
-			c.result(OperationResult{Kind: RequestInput, Generation: c.generation, Restored: &restored, Err: errors.New("session changed before queued input admission; input was restored, not submitted")})
-		}
-		clear(c.queue)
 		c.generation = g
-		c.queue = nil
-		c.pending = nil
 		c.paused = false
 		c.project()
 	}
 }
 func (c *SessionCoordinator) schedule() {
-	if c.active != nil {
+	if c.active != nil || c.drained {
 		return
 	}
 	if c.effectCount != 0 {
 		return
 	}
-	if c.pendingCommand != nil {
-		r := *c.pendingCommand
-		c.pendingCommand = nil
-		c.start(nil, r)
+	if c.starting != nil {
+		r := *c.starting
+		c.starting = nil
+		c.start(r)
 		return
 	}
 	if e, err := c.runtime.ApplyModel(""); err != nil {
@@ -476,42 +456,38 @@ func (c *SessionCoordinator) schedule() {
 		c.runtime.emit(e)
 		c.project()
 	}
-	if len(c.queue) > 0 {
-		input := c.queue[0].input
-		c.queue[0] = pendingHumanInput{}
-		c.queue = c.queue[1:]
-		c.start(c.runtime.PrepareInput(input), Request{})
-		return
-	}
 	if c.requestsPending.Load() != 0 {
 		return
 	}
 	if !c.paused && c.runtime.HasNotifications() {
-		c.start(nil, Request{})
+		c.start(Request{})
 		return
 	}
-	if c.eof && !c.drained {
-		c.drained = true
-		c.publish(Update{Drained: true})
+	if c.eof {
+		c.modeMu.Lock()
+		c.drained = c.requestsPending.Load() == 0
+		c.modeMu.Unlock()
+		if c.drained {
+			c.publish(Update{Drained: true})
+		}
 	}
 }
-func (c *SessionCoordinator) start(p *InputAdmission, r Request) {
+func (c *SessionCoordinator) start(r Request) {
 	execution := c.executions.begin("main", "main", "", c.generation)
-	var initial *contextbuild.Input
-	if p != nil {
-		p.mu.Lock()
-		input := p.input
-		initial = &input
-		p.mu.Unlock()
-	}
 	c.active = &execution
-	c.pending = p
+	if r.Kind == RequestInput {
+		c.paused = false
+	}
 	c.command = r.Kind == RequestCommand
 	if c.command {
 		switch strings.Fields(r.Command)[0] {
 		case "/new", "/clear", "/load", "/undo", "/redo", "/branch":
 			c.changingSession = true
 		}
+	} else {
+		c.runtime.orderMu.Lock()
+		c.mainAdmission = mainPreparing
+		c.runtime.orderMu.Unlock()
 	}
 	c.workerDone = make(chan struct{})
 	c.project()
@@ -527,13 +503,18 @@ func (c *SessionCoordinator) start(p *InputAdmission, r Request) {
 				result.Text = render.Fence(result.Text, "json")
 				result.Markdown = true
 			}
-		} else if p == nil {
-			result.Completion, result.Err = c.runtime.run(nil, nil)
+		} else if r.Kind == RequestInput {
+			message := r.Input.Message()
+			message.InputSource = "normal"
+			result.Completion, result.Err = c.runtime.run(&message, func() {
+				c.result(OperationResult{RequestID: r.requestID, OperationID: execution.ID, Generation: execution.Generation, Kind: RequestInput})
+				result.RequestID = 0 // Admission owns the input even if the turn subsequently fails.
+			})
+			if result.RequestID != 0 {
+				result.Restored = &r.Input
+			}
 		} else {
-			result.Completion, result.Err = c.runtime.runInput(p)
-		}
-		if result.Completion == nil && result.Err != nil {
-			result.Restored = initial
+			result.Completion, result.Err = c.runtime.run(nil, nil)
 		}
 		c.executions.setPhase(execution.ID, "settling")
 		c.settlements <- coordinatorSettlement{execution: execution, result: result}
@@ -542,7 +523,6 @@ func (c *SessionCoordinator) start(p *InputAdmission, r Request) {
 func (c *SessionCoordinator) settle(s coordinatorSettlement) {
 	c.executions.finish(s.execution.ID)
 	c.active = nil
-	c.pending = nil
 	c.command = false
 	c.changingSession = false
 	c.workerDone = nil
@@ -614,7 +594,7 @@ func (c *SessionCoordinator) Close() {
 		c.childMu.Lock()
 		clear(c.children)
 		c.childMu.Unlock()
-		c.queue, c.pending, c.active, c.pendingCommand = nil, nil, nil, nil
+		c.active, c.starting = nil, nil
 		c.state.Store(&CoordinatorState{Generation: c.runtime.Generation()})
 	})
 }
@@ -651,34 +631,26 @@ func (c *SessionCoordinator) handle(r Request) {
 	}
 	switch r.Kind {
 	case RequestInput:
-		if c.eof {
-			input := r.Input
-			result.Restored = &input
-			result.Err = errors.New("session input ended before admission; input was restored")
-			break
+		if c.acceptInput(r, &result) {
+			return // The worker acknowledges initial admission.
 		}
-		c.acceptInput(r, &result)
 		if result.Err == nil {
 			c.paused = false
 		}
 	case RequestCommand:
-		if c.active != nil || c.pendingCommand != nil || r.OperationID != 0 {
+		if c.active != nil || c.starting != nil || r.OperationID != 0 {
 			result.Err = errors.New("command requires the observed idle turn; interrupt work first")
 		} else if strings.TrimSpace(r.Command) == "" {
 			result.Err = errors.New("empty command")
-		} else if c.effectCount > 0 {
-			c.pendingCommand = &r
-			c.project()
-			return
 		} else {
-			c.start(nil, r)
+			c.starting = &r
 			return
 		}
 	case RequestEOF:
 		c.eof = true
 	case RequestAnswer, RequestDismissQuestion, RequestReopenQuestion:
-		if c.pendingCommand != nil || c.changingSession {
-			result.Err = errors.New("wait for the current history command")
+		if c.starting != nil || c.changingSession {
+			result.Err = errors.New("wait for the current operation")
 			break
 		}
 		// These bounded, in-memory mutations must commit in mailbox order with
@@ -692,21 +664,17 @@ func (c *SessionCoordinator) handle(r Request) {
 		case RequestReopenQuestion:
 			result.Err = c.runtime.ReopenQuestion(r.ID)
 		}
-	case RequestCancelQueue:
-		var input contextbuild.Input
-		if len(c.queue) > 0 {
-			last := len(c.queue) - 1
-			input = c.queue[last].input
-			c.queue[last] = pendingHumanInput{}
-			c.queue = c.queue[:last]
-		} else if c.pending != nil {
-			input, result.Err = c.pending.Cancel()
-		} else {
-			result.Err = errors.New("no queued prompt to cancel")
+	case RequestCancelSteer:
+		// Check identity and cancel in mailbox order. Dispatching this to the
+		// control worker could remove a newer steer, even on the same turn.
+		if c.starting != nil || c.command || c.active != nil && c.active.ID != r.OperationID || c.active == nil && r.OperationID != 0 {
+			result.Err = errors.New("turn changed; steering was not cancelled")
+			break
 		}
-		if result.Err == nil {
+		input, err := c.runtime.CancelSteer()
+		result.Err = err
+		if err == nil {
 			result.Restored = &input
-			result.Text = "Cancelled pending input · restored to composer"
 		}
 	default:
 		c.dispatchControl(r)
@@ -715,98 +683,37 @@ func (c *SessionCoordinator) handle(r Request) {
 	c.result(result)
 	c.project()
 }
-func (c *SessionCoordinator) acceptInput(r Request, result *OperationResult) {
-	restore := func(err error) { input := r.Input; result.Restored = &input; result.Err = err }
-	if err := validateSteeringInput(r.Input); err != nil {
-		restore(err)
-		return
+
+// acceptInput reports whether a new foreground turn owns the acknowledgment.
+func (c *SessionCoordinator) acceptInput(r Request, result *OperationResult) bool {
+	restore := func(err error) bool {
+		result.Restored = &r.Input
+		result.Err = err
+		return false
+	}
+	if c.eof {
+		return restore(errors.New("session input ended before admission; input was restored"))
+	}
+	if c.command || c.starting != nil {
+		return restore(errors.New("another operation is in progress; input was restored"))
+	}
+	if c.active != nil && r.OperationID != c.active.ID {
+		return restore(errors.New("another turn is running; input was restored, not steered"))
 	}
 	if err := c.runtime.checkContext(false); err != nil {
-		restore(err)
-		return
+		return restore(err)
 	}
-	if c.active != nil && r.OperationID == c.active.ID {
-		if redirected, err := c.runtime.RedirectDismissedQuestion(r.Input); err != nil {
-			restore(err)
-			return
-		} else if redirected {
-			return
+	if c.active != nil {
+		if err := c.runtime.Steer(r.Input); err == nil {
+			return false
+		} else if !errors.Is(err, errMainCompleted) {
+			return restore(err)
 		}
-		if c.runtime.Awaiting("main") {
-			inputs := append(c.awaitingInputs(), r.Input)
-			if err := c.runtime.SteerInputs(inputs); err != nil {
-				if !errors.Is(err, errMainNotSteerable) {
-					restore(err)
-					return
-				}
-			} else {
-				c.consumeAwaitingInputs()
-				return
-			}
-		}
-		if r.Steer && !c.command {
-			if err := c.runtime.Steer(r.Input); err == nil {
-				return
-			} else if !errors.Is(err, errMainNotSteerable) {
-				restore(err)
-				return
-			} else if c.executions.phase(c.active.ID) == "preparing" {
-				restore(errors.New("observed turn is still preparing; input was restored, not steered"))
-				return
-			}
-			// The request may have completed before its private join reached the loop.
-			// Preserve the input as FIFO work; never redirect it into a replacement.
-			result.Text = "Observed turn completed; steering was queued as a new input."
-		}
-	} else if r.Steer {
-		result.Text = "Observed turn completed; steering was queued as a new input."
+	} else if err := validateHumanInput(r.Input); err != nil {
+		return restore(err)
 	}
-	if len(c.queue) >= coordinatorQueueSize {
-		restore(ErrCoordinatorFull)
-		return
-	}
-	input := r.Input
-	input.Source = "normal"
-	if c.active != nil || len(c.queue) > 0 {
-		input.Source = "queue"
-	}
-	c.queue = append(c.queue, pendingHumanInput{input: input, futureOnly: r.Steer})
-	if result.Text == "" && c.active != nil {
-		result.Text = fmt.Sprintf("Queued input · %d unsent", len(c.queue))
-	}
-}
-func (c *SessionCoordinator) resumeAwaiting() {
-	if c.active == nil || c.command || len(c.queue) == 0 || !c.runtime.Awaiting("main") {
-		return
-	}
-	inputs := c.awaitingInputs()
-	if len(inputs) == 0 {
-		return
-	}
-	if err := c.runtime.SteerInputs(inputs); err != nil {
-		return
-	}
-	c.consumeAwaitingInputs()
-	c.project()
-}
-
-func (c *SessionCoordinator) awaitingInputs() []contextbuild.Input {
-	var inputs []contextbuild.Input
-	for _, pending := range c.queue {
-		if !pending.futureOnly {
-			inputs = append(inputs, pending.input)
-		}
-	}
-	return inputs
-}
-
-func (c *SessionCoordinator) consumeAwaitingInputs() {
-	kept := c.queue[:0]
-	for _, pending := range c.queue {
-		if pending.futureOnly {
-			kept = append(kept, pending)
-		}
-	}
-	clear(c.queue[len(kept):])
-	c.queue = kept
+	// Idle, or the observed worker sealed admission before private settlement.
+	// Reserve the foreground identity before any notice can start another turn.
+	c.starting = &r
+	return true
 }

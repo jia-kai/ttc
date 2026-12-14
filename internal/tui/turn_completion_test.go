@@ -268,7 +268,7 @@ func TestTurnCompletionAutomaticContinuationUsesFrozenReplayCut(t *testing.T) {
 				const steer = "Unique post-handoff steer"
 				// The turn remains gated, so steering targets this exact execution.
 				state := r.Coordinator().Snapshot()
-				if _, err := r.Coordinator().Submit(session.Request{Kind: session.RequestInput, Generation: state.Generation, OperationID: state.OperationID, Steer: true, Input: contextbuild.Input{Text: steer}}); err != nil {
+				if _, err := r.Coordinator().Submit(session.Request{Kind: session.RequestInput, Generation: state.Generation, OperationID: state.OperationID, Input: contextbuild.Input{Text: steer}}); err != nil {
 					t.Fatal(err)
 				}
 				var buffered []session.Update

@@ -9,25 +9,32 @@ import (
 	"ttc/internal/llm"
 )
 
-func TestEnterSteersAndAltEnterQueues(t *testing.T) {
+func TestEnterAndAltEnterSendWhenIdleAndSteerWhenBusy(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		key  tcell.Key
-		text string
-		mods tcell.ModMask
+		name  string
+		key   tcell.Key
+		text  string
+		mods  tcell.ModMask
+		await bool
 	}{
-		{"modified_enter", tcell.KeyEnter, "", tcell.ModAlt},
-		{"legacy_cr", tcell.KeyRune, "m", tcell.ModAlt | tcell.ModCtrl},
-		{"legacy_lf", tcell.KeyRune, "j", tcell.ModAlt | tcell.ModCtrl},
+		{"enter", tcell.KeyEnter, "", 0, false},
+		{"modified_enter", tcell.KeyEnter, "", tcell.ModAlt, false},
+		{"before_indefinite_await", tcell.KeyEnter, "", tcell.ModAlt, true},
+		{"legacy_cr", tcell.KeyRune, "m", tcell.ModAlt | tcell.ModCtrl, false},
+		{"legacy_lf", tcell.KeyRune, "j", tcell.ModAlt | tcell.ModCtrl, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			first := llm.ScriptResponse{Prefix: "user: start", Text: "First boundary settles"}
+			if tc.await {
+				// Pending steers must wake await without a deadline or further input.
+				first.Text = ""
+				first.Calls = []llm.ToolCall{{ID: "park", Name: "await", Arguments: []byte(`{}`)}}
+			}
 			p := &questionTestProvider{Script: llm.Script{Responses: []llm.ScriptResponse{
-				{Prefix: "user: start", Text: "First boundary settles"},
+				first,
 				{Prefix: "user: change direction", Text: "Steering accepted"},
-				{Prefix: "user: next turn", Text: "Queued turn accepted"},
 			}}, ready: make(chan struct{}), release: make(chan struct{})}
 			u := newQuestionTestUI(t, p)
-			// Alt+Enter still sends an ordinary turn when idle.
 			u.typeText("start")
 			u.screen.EventQ() <- tcell.NewEventKey(tc.key, tc.text, tc.mods)
 			select {
@@ -35,25 +42,25 @@ func TestEnterSteersAndAltEnterQueues(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("request did not start")
 			}
-			u.typeText("next turn")
+			u.typeText("first steer")
 			u.screen.EventQ() <- tcell.NewEventKey(tc.key, tc.text, tc.mods)
-			u.wait(t, "Queued · next turn")
+			u.wait(t, "Steer · first steer")
 			u.typeText("change direction")
 			u.key(tcell.KeyEnter)
 			u.wait(t, "Steer · change direction")
-			if count, _ := u.runtime.SteeringPreview(0); count != 1 {
-				t.Fatal("Enter did not steer exclusively", count)
+			if count, _ := u.runtime.SteeringPreview(0); count != 2 {
+				t.Fatal("wrong pending steer count", count)
 			}
 			var pendingEntries int
-			if err := historytest.DB(t, u.runtime.Store).QueryRow(`SELECT count(*) FROM entries WHERE role='user' AND json_extract(content_json,'$.content') IN ('next turn','change direction')`).Scan(&pendingEntries); err != nil || pendingEntries != 0 {
+			if err := historytest.DB(t, u.runtime.Store).QueryRow(`SELECT count(*) FROM entries WHERE role='user' AND json_extract(content_json,'$.content') IN ('first steer','change direction')`).Scan(&pendingEntries); err != nil || pendingEntries != 0 {
 				t.Fatal("pending inputs entered history before admission", pendingEntries, err)
 			}
 			close(p.release)
-			u.wait(t, "Queued turn accepted")
+			u.wait(t, "Steering accepted")
 			u.wait(t, "Turn complete")
 			var requests, codingTurns int
-			if err := historytest.DB(t, u.runtime.Store).QueryRow("SELECT count(*), count(DISTINCT turn_id) FROM model_requests WHERE purpose='coding'").Scan(&requests, &codingTurns); err != nil || requests != 3 || codingTurns != 2 {
-				t.Fatal("steer or queue used the wrong coding turn", requests, codingTurns, err)
+			if err := historytest.DB(t, u.runtime.Store).QueryRow("SELECT count(*), count(DISTINCT turn_id) FROM model_requests WHERE purpose='coding'").Scan(&requests, &codingTurns); err != nil || requests != 2 || codingTurns != 1 {
+				t.Fatal("steers did not resume the same coding turn", requests, codingTurns, err)
 			}
 			messages, err := u.runtime.Store.Messages(u.runtime.Current())
 			if err != nil {
@@ -68,7 +75,7 @@ func TestEnterSteersAndAltEnterQueues(t *testing.T) {
 			if len(humans) != 3 {
 				t.Fatal("inputs lost or duplicated", humans)
 			}
-			for i, want := range []struct{ text, source string }{{"start", "normal"}, {"change direction", "steer"}, {"next turn", "queue"}} {
+			for i, want := range []struct{ text, source string }{{"start", "normal"}, {"first steer", "steer"}, {"change direction", "steer"}} {
 				if humans[i].Content != want.text || humans[i].InputSource != want.source {
 					t.Fatal("input order or provenance changed", humans)
 				}

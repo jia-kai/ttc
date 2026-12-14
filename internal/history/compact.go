@@ -21,7 +21,7 @@ import (
 // lifecycle and instruction metadata remains in the copied tail.
 // Callers pause main model work and serialize this handoff against child/file commits.
 // inputIDs selects sorted, unique visible main human entries strictly before
-// retainFrom: at most two normal/queued inputs combined and two steers. Each copy
+// retainFrom: at most two prompts and two steers. Each copy
 // carries its retention time frozen at compactedAt, with its file tip and undo
 // checkpoint rebased to the tip immediately before retainFrom. retainFrom must
 // identify an active-branch entry, or the final entry ID plus one for an empty suffix.

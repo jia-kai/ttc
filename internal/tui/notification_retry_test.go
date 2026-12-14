@@ -247,20 +247,21 @@ func TestNotificationCompactionFailurePausesAutomaticRetryAndExplicitRecoveryRes
 	}
 }
 
-func TestNotificationCompactionInterruptionDoesNotStarveQueuedPrompt(t *testing.T) {
+func TestNotificationCompactionInterruptionPausesUntilExplicitPrompt(t *testing.T) {
 	u, p, jobs := newNotificationRetryUI(t, true, true, "completion before interrupt")
 	id := jobs[0].complete(t, u.runtime)
 	waitNotificationRetryRequest(t, p.ready)
-	u.typeText("Queued retry after interruption")
+	u.key(tcell.KeyEscape)
+	u.key(tcell.KeyEscape)
+	assertNotificationRetryPaused(t, u, p, 2)
+	const retry = "Retry after interruption"
+	u.typeText(retry)
 	u.screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModAlt)
-	u.wait(t, "Queued · Queued retry after interruption")
-	u.key(tcell.KeyEscape)
-	u.key(tcell.KeyEscape)
 	u.wait(t, "Pending notices delivered.")
 	u.wait(t, "Turn complete")
 	requests := p.snapshot()
-	if len(requests) != 4 || latestRetainedInputText(t, requests[3]) != "Queued retry after interruption" {
-		t.Fatal("notifications starved queued retry input", len(requests))
+	if len(requests) != 4 || latestRetainedInputText(t, requests[3]) != retry {
+		t.Fatal("notifications starved explicit retry input", len(requests))
 	}
 	assertNotificationDelivered(t, u, requests[3], id)
 }

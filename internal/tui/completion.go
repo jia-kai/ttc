@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 
@@ -35,14 +34,42 @@ type completionResult struct {
 	truncated bool
 }
 type completionMenu struct {
-	result       completionResult
-	selected     int
-	dismissed    completionQuery
-	hasDismissed bool
+	result    completionResult
+	pending   bool // Esc can dismiss a path query before its worker replies.
+	selected  int
+	dismissed bool // Applies only to result.query, until the draft or cursor changes.
+}
+
+// reset drops the old selection and any pending work. A zero query closes the
+// menu; a dismissed query suppresses suggestions during history navigation.
+func (m *completionMenu) reset(q completionQuery, dismissed bool, paths *pathCompleter) {
+	if m.pending {
+		paths.stopQuery()
+	}
+	*m = completionMenu{result: completionResult{query: q}, dismissed: dismissed}
+	if dismissed {
+		return
+	}
+	switch q.marker {
+	case '/':
+		m.result = commandCompletions(q)
+	case '@':
+		m.pending = true
+		paths.query(q)
+	}
+}
+
+func (m *completionMenu) receive(result completionResult) {
+	if !m.pending || result.query != m.result.query {
+		return
+	}
+	if result.err != nil {
+		result.items = nil
+	}
+	m.result, m.pending = result, false
 }
 
 var slashCommands = []completionItem{
-	{value: "/cancel-queue", description: "Restore newest unsent queued prompt"},
 	{value: "/cancel-steer", description: "Restore newest pending steering instruction"},
 	{value: "/btw", description: "Parallel read-only side question"},
 	{value: "/background", description: "Move foreground shells to background"},
@@ -246,10 +273,15 @@ func listPaths(ctx context.Context, q completionQuery) completionResult {
 	return out
 }
 
+type pathSearch struct {
+	ctx   context.Context
+	query completionQuery
+}
+
 type pathCompleter struct {
-	mu           sync.Mutex
-	activeCancel context.CancelFunc
-	queries      chan completionQuery
+	ctx          context.Context
+	activeCancel context.CancelFunc // Owned by the frontend, including during debounce.
+	queries      chan pathSearch
 	results      chan completionResult
 	cancel       context.CancelFunc
 	done         chan struct{}
@@ -257,49 +289,25 @@ type pathCompleter struct {
 
 func newPathCompleter(ctx context.Context) *pathCompleter {
 	ctx, cancel := context.WithCancel(ctx)
-	p := &pathCompleter{queries: make(chan completionQuery, 1), results: make(chan completionResult, 1), cancel: cancel, done: make(chan struct{})}
+	p := &pathCompleter{ctx: ctx, queries: make(chan pathSearch, 1), results: make(chan completionResult, 1), cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(p.done)
 		for {
-			var q completionQuery
+			var search pathSearch
 			select {
 			case <-ctx.Done():
 				return
-			case q = <-p.queries:
-			}
-			timer := time.NewTimer(25 * time.Millisecond)
-		debounce:
-			for {
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				case q = <-p.queries:
-					if !timer.Stop() {
-						select {
-						case <-timer.C:
-						default:
-						}
-					}
-					timer.Reset(25 * time.Millisecond)
-				case <-timer.C:
-					break debounce
-				}
+			case search = <-p.queries:
 			}
 			select {
-			case newer := <-p.queries:
-				q = newer
-			default:
+			case <-search.ctx.Done():
+				continue
+			case <-time.After(25 * time.Millisecond):
 			}
-			jobCtx, cancelJob := context.WithCancel(ctx)
-			p.mu.Lock()
-			p.activeCancel = cancelJob
-			p.mu.Unlock()
-			result := listPaths(jobCtx, q)
-			cancelJob()
-			p.mu.Lock()
-			p.activeCancel = nil
-			p.mu.Unlock()
+			result := listPaths(search.ctx, search.query)
+			if search.ctx.Err() != nil {
+				continue
+			}
 			select {
 			case <-p.results:
 			default:
@@ -313,17 +321,22 @@ func newPathCompleter(ctx context.Context) *pathCompleter {
 	}()
 	return p
 }
-func (p *pathCompleter) query(q completionQuery) {
-	p.mu.Lock()
+func (p *pathCompleter) stopQuery() {
 	if p.activeCancel != nil {
 		p.activeCancel()
+		p.activeCancel = nil
 	}
-	p.mu.Unlock()
+}
+
+func (p *pathCompleter) query(q completionQuery) {
+	p.stopQuery()
 	select {
 	case <-p.queries:
 	default:
 	}
-	p.queries <- q
+	ctx, cancel := context.WithCancel(p.ctx)
+	p.activeCancel = cancel
+	p.queries <- pathSearch{ctx: ctx, query: q}
 }
 func (p *pathCompleter) close() { p.cancel(); <-p.done }
 

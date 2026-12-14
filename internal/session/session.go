@@ -40,7 +40,7 @@ type Event struct {
 	JobID           string                               // Optional live job for bounded inspector polling; never revived from history.
 	Detail          string                               // Bounded detail for a transient tool update; final detail is loaded from history.
 	MessageType     llm.MessageType                      // Canonical semantics for message events; zero for transient events.
-	InputSource     string                               // Human input source (normal, queue or steer); empty for non-input events.
+	InputSource     string                               // Human input source (normal, steer or historical queue); empty for non-input events.
 	InputTimeMS     int64                                // Original human-input commit time in Unix milliseconds; zero for non-input events.
 	Image           *ImageSnapshot                       // Immutable image_show snapshot, not a live interaction handle.
 	Question        *QuestionForm                        // Snapshot for question lifecycle events; never persisted as a live handle.
@@ -186,7 +186,7 @@ func (r *Runtime) resetLiveWork() {
 	r.notifications = runtimeNoticeBacklog{}
 	r.mainOutput = deliveredOutput{}
 	r.steers = nil
-	r.coordinator.mainAccepting = false
+	r.coordinator.mainAdmission = mainClosed
 	r.orderMu.Unlock()
 	r.mu.Lock()
 	r.fatalCompaction = ""
@@ -375,7 +375,7 @@ func (r *Runtime) Run(message *llm.Message) (*TurnCompletion, error) {
 // provider failures and cancellation inherited from the runtime's parent.
 var errUserInterrupted = errors.New("user interrupted turn")
 
-func (r *Runtime) run(message *llm.Message, input *InputAdmission) (completion *TurnCompletion, err error) {
+func (r *Runtime) run(message *llm.Message, admitted func()) (completion *TurnCompletion, err error) {
 	r.runMu.Lock()
 	defer r.runMu.Unlock()
 	if e := r.coordinator.checkOpen(); e != nil {
@@ -396,7 +396,7 @@ func (r *Runtime) run(message *llm.Message, input *InputAdmission) (completion *
 	r.installForegroundCancel(cancel)
 	defer func() { r.mu.Lock(); r.activeCancel = nil; r.activeTurn = ""; r.mu.Unlock() }()
 	trigger := "async"
-	if message != nil || input != nil {
+	if message != nil {
 		trigger = "user"
 	}
 	if event, e := r.ApplyModel(""); e != nil {
@@ -415,18 +415,6 @@ func (r *Runtime) run(message *llm.Message, input *InputAdmission) (completion *
 	var firstEntry int64
 	var e error
 	e = r.Workspace.Admit(ctx, func() error {
-		if input != nil {
-			input.mu.Lock()
-			defer input.mu.Unlock()
-			if !input.pending || input.generation != r.Generation() {
-				return errInputCancelled
-			}
-			m := input.input.Message()
-			message = &m
-			// Hold the ticket through the commit: a losing cancellation must
-			// not interrupt this turn or restore an already admitted input.
-			defer input.clearLocked()
-		}
 		if persisted {
 			turn, firstEntry, e = r.Store.AdmitTurn(id, trigger, selection, message)
 			return e
@@ -453,6 +441,9 @@ func (r *Runtime) run(message *llm.Message, input *InputAdmission) (completion *
 	r.mu.Unlock()
 	r.openMainAdmission(ctx)
 	r.coordinator.executions.setPhase(r.coordinator.executions.actorID("main"), "running")
+	if admitted != nil {
+		admitted()
+	}
 	status := "failed"
 	started := time.Now()
 	modelTime := time.Duration(0)

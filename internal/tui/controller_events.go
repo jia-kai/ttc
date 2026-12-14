@@ -13,13 +13,13 @@ import (
 )
 
 func (c *frontendController) prepare() (bool, error) {
-	if generation := c.frontend.Runtime.Generation(); generation != c.queueGeneration {
+	if generation := c.frontend.Runtime.Generation(); generation != c.generation {
 		if c.cancelAttachment != nil {
 			// Keep ownership until the event loop drains completion; a replacement
 			// cannot race the canceled worker or its shutdown join.
 			c.cancelAttachment()
 		}
-		c.queueGeneration = generation
+		c.generation = generation
 		c.activity = turnActivity{}
 		c.question = nil
 		c.retainedQuestion = nil
@@ -49,22 +49,15 @@ func (c *frontendController) prepare() (bool, error) {
 	}
 	c.draft.completion = nil
 	if c.screen != nil && c.modal.empty() && c.question == nil && !c.fullscreen && !c.editing {
-		q, active := completionAt(c.draft, c.frontend.Runtime.Workspace.Root, c.frontend.Runtime.Generation())
-		if active && !(c.completion.hasDismissed && q == c.completion.dismissed) {
-			if !c.hadQuery || q != c.lastQuery {
-				c.lastQuery, c.hadQuery = q, true
-				c.completion.selected = 0
-				c.completion.result = completionResult{query: q}
-				if q.marker == '/' {
-					c.completion.result = commandCompletions(q)
-				} else {
-					c.completer.query(q)
-				}
-			}
-			c.draft.completion = c.completion
-		} else {
-			c.hadQuery = false
+		q, active := completionAt(c.draft, c.frontend.Runtime.Workspace.Root, c.generation)
+		if q != c.completion.result.query {
+			c.completion.reset(q, false, c.completer)
 		}
+		if active && !c.completion.dismissed {
+			c.draft.completion = c.completion
+		}
+	} else if c.completion != nil && !c.completion.dismissed && c.completion.result.query.marker != 0 {
+		c.completion.reset(completionQuery{}, false, c.completer)
 	}
 	return false, nil
 }
@@ -108,6 +101,9 @@ func (c *frontendController) handleRenderResult(result renderReply) {
 
 func (c *frontendController) handleAttachmentResult(result attachmentResult) {
 	c.attaching = false
+	if c.cancelAttachment == nil {
+		return // Ctrl+C discarded this snapshot, even if it had already finished.
+	}
 	c.cancelAttachment()
 	c.cancelAttachment = nil
 	if result.generation == c.frontend.Runtime.Generation() {
@@ -137,6 +133,10 @@ func (c *frontendController) handleEditorResult(result operationResult) error {
 	c.dirty = true
 	c.applyEditorResult(result)
 	c.applyEditorResult = nil
+	if c.editorRestore != "" {
+		c.recallInput(joinDraft(c.draft.text, c.editorRestore))
+		c.editorRestore = ""
+	}
 	return nil
 }
 
@@ -154,7 +154,7 @@ func (c *frontendController) handleUpdate(update session.Update) error {
 		}
 		c.operationID = state.OperationID
 		c.busy, c.commandBusy = state.Busy, state.CommandBusy
-		c.queue, c.notificationPaused = state.Queue, state.NotificationPaused
+		c.notificationPaused = state.NotificationPaused
 	}
 	if event := update.Event; event != nil {
 		return c.handleRuntimeEvent(*event)
@@ -163,7 +163,15 @@ func (c *frontendController) handleUpdate(update session.Update) error {
 		if result.RequestID == c.plainGateRequest {
 			c.plainGateRequest = 0
 		}
-		c.restoreResult(*result)
+		if result.Kind == session.RequestCancelSteer {
+			c.recallingSteer = false
+		}
+		if result.Restored != nil {
+			c.restoreInput(*result.Restored)
+			if result.Kind == session.RequestCancelSteer && !c.frontend.Plain {
+				c.add("Cancelled pending input · restored to composer", 0)
+			}
+		}
 		if result.Foreground {
 			if c.operationID != 0 && result.OperationID != c.operationID {
 				return nil
@@ -256,7 +264,7 @@ func (c *frontendController) handleRuntimeEvent(event session.Event) error {
 		c.publishStream(*event.StreamItem)
 	case "continuation":
 		// Rebuild the committed history before rendering subsequent coding
-		// events. Compaction keeps drafts, queued input and live dialogs.
+		// events. Compaction keeps drafts, pending steers and live dialogs.
 		following, firstLine := c.view.followTail, c.view.firstLine
 		if event.Continuation == nil || event.Continuation.EntryTip <= 0 {
 			return fmt.Errorf("continuation event is missing its saved handoff tip")
@@ -527,12 +535,8 @@ func (c *frontendController) receiveOne() (next frontendSubmission, stop bool, e
 	case result := <-c.renderResults:
 		c.handleRenderResult(result)
 	case result := <-c.completer.results:
-		q, active := completionAt(c.draft, c.frontend.Runtime.Workspace.Root, c.frontend.Runtime.Generation())
-		if active && result.query == q && c.modal.empty() && c.question == nil && !c.fullscreen {
-			c.completion.result, c.completion.selected = result, 0
-			if result.err != nil {
-				c.completion.result.items = nil
-			}
+		if menu := c.draft.completion; menu != nil {
+			menu.receive(result)
 		}
 	case result := <-c.attachmentDone:
 		c.handleAttachmentResult(result)

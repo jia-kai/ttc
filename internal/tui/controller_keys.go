@@ -178,44 +178,59 @@ func (c *frontendController) handlePickerKey(ev *tcell.EventKey) (next frontendS
 }
 
 func (c *frontendController) handleCompletionKey(ev *tcell.EventKey) bool {
-	if ev.Key() == tcell.KeyEnter && ev.Modifiers()&tcell.ModShift != 0 {
-		return false // Shift+Enter always inserts a newline, never a completion.
+	m := c.draft.completion
+	if m == nil {
+		return false
 	}
-	if c.draft.completion != nil && len(c.completion.result.items) > 0 {
-		if ev.Key() == tcell.KeyUp || ev.Key() == tcell.KeyDown {
-			plainPathArrow := ev.Modifiers() == 0 && c.completion.result.query.marker == '@'
-			if ev.Modifiers() != tcell.ModShift && !plainPathArrow {
-				return false // Slash suggestions preserve history; Alt arrows retain view focus.
+	q := m.result.query
+	if q.text != c.draft.text || q.cursor != c.draft.cursor {
+		return false // Never apply offsets from a previous draft.
+	}
+	count := len(m.result.items)
+	if ev.Key() == tcell.KeyEscape && (count > 0 || m.pending) {
+		m.reset(q, true, c.completer)
+		c.draft.completion = nil
+		c.esc = false
+		return true
+	}
+	if count == 0 {
+		return false
+	}
+	switch ev.Key() {
+	case tcell.KeyUp, tcell.KeyDown:
+		if ev.Modifiers() != 0 && ev.Modifiers() != tcell.ModShift {
+			return false
+		}
+		if ev.Key() == tcell.KeyUp {
+			m.selected = max(0, m.selected-1)
+		} else {
+			m.selected = min(count-1, m.selected+1)
+		}
+	case tcell.KeyTab, tcell.KeyEnter:
+		if ev.Key() == tcell.KeyEnter {
+			exactCommand := q.marker == '/' && q.cursor == q.end && "/"+q.prefix == m.result.items[m.selected].value
+			if ev.Modifiers()&tcell.ModShift != 0 || exactCommand {
+				return false // Let the composer insert a newline or submit the command.
 			}
 		}
-		switch ev.Key() {
-		case tcell.KeyUp:
-			c.completion.selected = max(0, c.completion.selected-1)
-			return true
-		case tcell.KeyDown:
-			c.completion.selected = min(len(c.completion.result.items)-1, c.completion.selected+1)
-			return true
-		case tcell.KeyEscape:
-			c.completion.dismissed, c.completion.hasDismissed = c.completion.result.query, true
-			c.hadQuery = false
-			return true
-		case tcell.KeyTab, tcell.KeyEnter:
-			q := c.completion.result.query
-			exactCommand := q.marker == '/' && "/"+q.prefix == c.completion.result.items[c.completion.selected].value
-			if ev.Key() != tcell.KeyEnter || !exactCommand {
-				if path, ok := c.completion.accept(&c.draft); ok && path != "" {
-					c.attach(path)
-				}
-				return true
-			}
+		if path, ok := m.accept(&c.draft); ok && path != "" {
+			c.attach(path)
 		}
+	default:
+		return false
 	}
-
-	return false
+	c.esc = false
+	return true
 }
 
 func (c *frontendController) handleComposerKey(ev *tcell.EventKey) (next frontendSubmission) {
 	c.esc = false
+	if ev.Key() == tcell.KeyUp && ev.Modifiers() == tcell.ModCtrl {
+		if !c.fullscreen {
+			c.cancelSteer()
+		}
+		return next
+	}
 	if isCtrl(ev, "b") && c.modal.empty() && !c.commandBusy {
 		foreground := c.frontend.Runtime.ForegroundJobs()
 		if len(foreground) > 0 {
@@ -278,7 +293,6 @@ func (c *frontendController) handleComposerKey(ev *tcell.EventKey) (next fronten
 		} else {
 			next.text = c.draft.text
 			next.generation, next.operationID = c.observedGeneration, c.observedOperationID
-			next.steering = c.observedOperationID != 0 && !c.observedCommandBusy && ev.Modifiers()&tcell.ModAlt == 0
 			c.setFullscreen(false)
 			c.draft.set("")
 			next.ready = true
@@ -439,7 +453,7 @@ func (c *frontendController) handleQuestionMouse(ev *tcell.EventMouse) bool {
 	}
 	x, y := ev.Position()
 	geometry := c.layoutQuestionInput()
-	// Status and queued-input rows are neither form nor transcript content.
+	// Status and steer preview rows are neither form nor transcript content.
 	if x < 0 || x > geometry.bodyWidth || y < geometry.transcriptHeight {
 		return false
 	}

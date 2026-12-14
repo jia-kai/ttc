@@ -109,8 +109,13 @@ func (c *frontendController) handleGlobalKey(ev *tcell.EventKey) (next frontendS
 		}
 	}
 	if isCtrl(ev, "c") {
-		if c.draft.text != "" {
+		if c.hasDraft() {
 			c.draft.set("")
+			c.attachments = nil
+			if c.cancelAttachment != nil {
+				c.cancelAttachment()
+				c.cancelAttachment = nil // Drain and discard the worker's result.
+			}
 			c.recall.index, c.recall.draft = len(c.recall.entries), ""
 			c.esc, c.viewChord = false, false
 		} else {

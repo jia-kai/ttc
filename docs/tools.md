@@ -885,11 +885,11 @@ Fetch HTTP(S) text or inspect a retained immutable document without refetching.
   `x` and `y` refer to the source image, top-left `(0, 0)`, after accounting for
   display scaling, cropping, and letterboxing. If the terminal reports only cell
   positions, use estimated coordinates and `precision:"cell"`. Deliver at the
-  next model boundary or wake an idle session ahead of queued prompts. On Esc,
-  send `{"type":"image_click_cancelled","image_id":"img_1"}` as a user message.
-  Route the reply to the actor that requested the click. Clear the request after
-  one confirmed click or cancellation. Ordinary preview dismissal sends no
-  runtime message. Previews support h/j/k/l panning, +/- zoom and 0 to fit. The
+  next model boundary or wake an idle session. On Esc, send
+  `{"type":"image_click_cancelled","image_id":"img_1"}` as a user message. Route
+  the reply to the actor that requested the click. Clear the request after one
+  confirmed click or cancellation. Ordinary preview dismissal sends no runtime
+  message. Previews support h/j/k/l panning, +/- zoom and 0 to fit. The
   displayed snapshot stays fixed if the source changes or disappears. Accept at
   most 32 MiB encoded PNG/JPEG/GIF data and 16,777,216 decoded pixels; GIF uses
   its first frame. Compaction preserves the pending click; explicit session

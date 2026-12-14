@@ -7,7 +7,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/gdamore/tcell/v3"
 	"github.com/mattn/go-runewidth"
-	contextbuild "ttc/internal/context"
 	"ttc/internal/llm"
 	"ttc/internal/render"
 )
@@ -45,7 +44,6 @@ type drawState struct {
 	focused    int      // Transcript line index; -1 means no focus (zero is valid).
 	draft      composer // Value copy: layout and scrolling updates stay local to the frame.
 	attached   int
-	queue      []contextbuild.Input
 	steers     []string
 	indicator  string
 	window     *Window
@@ -62,14 +60,14 @@ func draw(s tcell.Screen, frame drawState) error {
 	style := tcell.StyleDefault.Foreground(tcell.GetColor(render.TextColor))
 	var geometry inputGeometry
 	var questionGeometry questionInputGeometry
-	var queuedLines, height int
+	var steerRows, height int
 	if frame.question != nil {
-		questionGeometry = layoutQuestionInput(w, h, frame.fullscreen, len(frame.queue)+len(frame.steers))
-		queuedLines, height = questionGeometry.queuedRows, questionGeometry.transcriptHeight
+		questionGeometry = layoutQuestionInput(w, h, frame.fullscreen, len(frame.steers))
+		steerRows, height = questionGeometry.steerRows, questionGeometry.transcriptHeight
 		frame.question.reveal(questionGeometry.bodyWidth, questionGeometry.bodyHeight)
 	} else {
-		geometry = layoutInput(&frame.draft, w, h, frame.fullscreen, len(frame.queue)+len(frame.steers))
-		queuedLines, height = geometry.queuedRows, geometry.transcriptHeight
+		geometry = layoutInput(&frame.draft, w, h, frame.fullscreen, len(frame.steers))
+		steerRows, height = geometry.steerRows, geometry.transcriptHeight
 	}
 	columns := max(1, w-1)
 	if frame.fullscreen {
@@ -137,16 +135,8 @@ func draw(s tcell.Screen, frame drawState) error {
 		if (frame.question == nil && h >= 3) || (frame.question != nil && h >= 6) {
 			put(s, 0, height, w, status, style.Foreground(tcell.GetColor(render.CyanColor)))
 		}
-		for i := range queuedLines {
-			label := "Queued · "
-			var source string
-			if i < len(frame.steers) {
-				label = "Steer · "
-				source = frame.steers[i]
-			} else {
-				source = frame.queue[i-len(frame.steers)].Text
-			}
-			text := pendingInputPreview(label, source, w)
+		for i, source := range frame.steers[:steerRows] {
+			text := pendingInputPreview(source, w)
 			put(s, 0, height+1+i, w, strings.Repeat(" ", max(0, w)), style.Background(tcell.GetColor(render.HumanColor)))
 			putStyled(s, 0, height+1+i, w, text, style.Background(tcell.GetColor(render.HumanColor)))
 		}

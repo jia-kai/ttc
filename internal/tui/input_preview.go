@@ -15,11 +15,11 @@ const pendingPreviewBytes = 4096
 // pendingInputPreview normalizes only a bounded source prefix and clips whole
 // graphemes to terminal cells. A source-cut final cluster is omitted: its unseen
 // suffix could contain combining marks or more of a ZWJ sequence.
-func pendingInputPreview(label, source string, width int) string {
+func pendingInputPreview(source string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	label = ansi.Truncate(label, width, "")
+	label := ansi.Truncate("Steer · ", width, "")
 	width -= ansi.StringWidth(label)
 	if width <= 0 {
 		return label

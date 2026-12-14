@@ -6,26 +6,24 @@ func Help() string { return helpMarkdown }
 // helpMarkdown is shared by plain output and the terminal's Markdown inspector.
 const helpMarkdown = `# TTC help
 
-Keyboard shortcuts apply to the TUI; plain-mode messages queue while busy.
+Keyboard shortcuts apply to the TUI. Plain-mode messages also steer active main work.
 
 ## Send and stop
 
 - **Enter / Alt+Enter while idle** — Start a normal turn.
-- **Enter while busy** — Steer the active main turn after the LLM response and foreground tool batch finish; child agents are not steered.
-- **Alt+Enter while busy** — Queue a new turn FIFO.
+- **Enter / Alt+Enter while busy** — Steer the active main turn after the LLM response and foreground tool batch finish; child agents are not steered.
 - **Foreground shells** — Delay steer delivery until they finish or move to the background.
-- **/cancel-queue** — Cancel the newest queued prompt, including while waiting for turn admission, and restore its text and attachment snapshots to the composer.
-- **/cancel-steer** — Do the same for the newest unadmitted steer. Both commands preserve older inputs, work busy or idle, and report empty lists.
+- **Ctrl+Up** or **/cancel-steer** — Restore the newest pending steer and its attachment snapshots to an empty composer. Older steers stay pending. A steer already included in a model request cannot be recalled. In plain mode, /cancel-steer prints the returned text and paths to reattach.
 - **Shift+Enter** — Insert a newline if the terminal reports it distinctly from Enter; otherwise paste multiline text or use the external editor.
 - **Paste** — Insert text without sending it.
 - **Esc, Esc in the composer** — Interrupt the current turn after closing any open view.
-- **Ctrl+C (any view)** — Clear the main prompt if it contains text; otherwise exit TTC and cancel live work.
+- **Ctrl+C (any view)** — Clear the main prompt and attachments. If both are empty, exit TTC and cancel live work.
 - **Ctrl+X Q, /quit** — Exit TTC and cancel live work.
 
 ## Conversation and views
 
 - **/help** — Open this guide while busy or idle without interrupting work.
-- **Up / Down** — Select open @ path suggestions; otherwise recall previous/next prompts across sessions or restore the draft.
+- **Up / Down** — Select command or path suggestions when open; otherwise recall previous/next prompts across sessions or restore the draft.
 - **Ctrl+R** — Search recent prompts across sessions; Enter fills input, Esc cancels.
 - **Alt+Up / Alt+Down** — Focus a conversation message.
 - **Click a message** — Open its details.
@@ -58,8 +56,7 @@ The composer soft-wraps without changing text and grows to six rows, limited by 
 - **Enter in the command menu** — Put the selected command in the input.
 - **/** — Show command suggestions at the start of input.
 - **@** — Show file attachment suggestions. Path and Ctrl+R search split words on non-letter characters; words match substrings in any order, while non-space separators must also occur in order.
-- **Tab in suggestions** — Accept the selected suggestion.
-- **Shift+Up / Shift+Down in suggestions** — Select a path or command suggestion; plain Up/Down selects only path suggestions.
+- **Tab / Enter in suggestions** — Accept the selection. Enter runs an already complete command. Esc dismisses suggestions.
 - **/attach PATH** — Snapshot text, directories, or supported native images/documents.
 
 ## Sessions and history
@@ -84,7 +81,7 @@ These commands require an idle turn.
 - **/compact [FOCUS]** — Summarize earlier context while idle, optionally focusing on a topic.
 - **/force-compact [FOCUS]** — Explicitly attempt the same provider summary while idle, bypassing only the summary input-size estimate guard. The provider may still reject it; retention, output limits and handoff checks remain unchanged.
 - **Automatic compaction** — Summarize older context before a request exceeds its budget.
-- **Compaction retention** — Preserve the last two admitted normal/queued prompts and last two committed steers, with original text/attachments and source/age metadata. Recent complete model/tool cycles have a separate token cap; oversized cycles enter the summary.
+- **Compaction retention** — Preserve the last two admitted prompts and last two committed steers, with original text/attachments and source/age metadata. Recent complete model/tool cycles have a separate token cap; oversized cycles enter the summary.
 
 ## Jobs and questions
 

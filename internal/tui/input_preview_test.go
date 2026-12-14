@@ -1,14 +1,12 @@
 package tui
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/gdamore/tcell/v3"
-	contextbuild "ttc/internal/context"
 	"ttc/internal/llm"
 	"ttc/internal/render"
 )
@@ -18,18 +16,18 @@ func TestPendingInputPreviewNormalizationAndCellClipping(t *testing.T) {
 		name, source, want string
 		width              int
 	}{
-		{"normalization", " \n\talpha\u2003 beta  \n", "Queued · alpha beta", 80},
-		{"controls", "a\x1b\x00\r\v\u202e\u2066b\n\tc", "Queued · ab c", 80},
-		{"invalid UTF-8", "a\xff\xfeb", "Queued · a�b", 80},
-		{"combining fits", "e\u0301tail", "Queued · e\u0301", 10},
-		{"ZWJ fits", "👩‍💻tail", "Queued · 👩‍💻", 11},
-		{"ZWJ does not fit", "👩‍💻tail", "Queued · ", 10},
-		{"wide fits", "界tail", "Queued · 界", 11},
-		{"label clipped", "ignored", "Queued", 6},
+		{"normalization", " \n\talpha\u2003 beta  \n", "Steer · alpha beta", 80},
+		{"controls", "a\x1b\x00\r\v\u202e\u2066b\n\tc", "Steer · ab c", 80},
+		{"invalid UTF-8", "a\xff\xfeb", "Steer · a�b", 80},
+		{"combining fits", "e\u0301tail", "Steer · e\u0301", 9},
+		{"ZWJ fits", "👩‍💻tail", "Steer · 👩‍💻", 10},
+		{"ZWJ does not fit", "👩‍💻tail", "Steer · ", 9},
+		{"wide fits", "界tail", "Steer · 界", 10},
+		{"label clipped", "ignored", "Steer", 5},
 		{"no cells", "ignored", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := pendingInputPreview("Queued · ", tc.source, tc.width)
+			got := pendingInputPreview(tc.source, tc.width)
 			if got != tc.want || !utf8.ValidString(got) || ansi.StringWidth(got) > tc.width {
 				t.Fatalf("got %q (%d cells), want %q", got, ansi.StringWidth(got), tc.want)
 			}
@@ -39,7 +37,7 @@ func TestPendingInputPreviewNormalizationAndCellClipping(t *testing.T) {
 	// whitespace semantics without changing authored bytes.
 	source := "\x1b[31mλ\u202d\u2069\t \nword\x7f\x85tail"
 	want := "Steer · " + strings.Join(strings.Fields(render.Clean(source)), " ")
-	if got := pendingInputPreview("Steer · ", source, 80); got != want {
+	if got := pendingInputPreview(source, 80); got != want {
 		t.Fatalf("sanitization mismatch: %q, want %q", got, want)
 	}
 }
@@ -52,7 +50,7 @@ func TestPendingInputPreviewOmitsSourceCutGrapheme(t *testing.T) {
 		"e" + strings.Repeat("\u0301", pendingPreviewBytes), // One oversized cluster.
 		strings.Repeat(" ", pendingPreviewBytes) + "unseen suffix",
 	} {
-		if got := pendingInputPreview("Queued · ", source, 80); got != "Queued · " || !utf8.ValidString(got) {
+		if got := pendingInputPreview(source, 80); got != "Steer · " || !utf8.ValidString(got) {
 			t.Fatalf("retained a partial/unseen cluster: %q", got)
 		}
 	}
@@ -61,15 +59,15 @@ func TestPendingInputPreviewOmitsSourceCutGrapheme(t *testing.T) {
 func TestPendingInputPreviewBoundedWorkAndAllocation(t *testing.T) {
 	short := strings.Repeat("word \t", pendingPreviewBytes/6+1)
 	large := short + strings.Repeat("more words \t", 1<<17)
-	want := pendingInputPreview("Queued · ", short, 80)
-	if got := pendingInputPreview("Queued · ", large, 80); got != want {
+	want := pendingInputPreview(short, 80)
+	if got := pendingInputPreview(large, 80); got != want {
 		t.Fatalf("unseen suffix affected preview: %q, want %q", got, want)
 	}
 	measure := func(source string) testing.BenchmarkResult {
 		return testing.Benchmark(func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				_ = pendingInputPreview("Queued · ", source, 80)
+				_ = pendingInputPreview(source, 80)
 			}
 		})
 	}
@@ -91,17 +89,12 @@ func TestPendingInputDrawPreservesOriginalsAndGraphemes(t *testing.T) {
 	defer s.Fini()
 	s.SetSize(12, 10)
 	original := "e\u0301界" + strings.Repeat(" word\n\t", 1<<17) + " original suffix  "
-	input := contextbuild.Input{Text: original, Attachments: []contextbuild.Attachment{
-		{Path: "snapshot.txt", Kind: "text", Text: "immutable snapshot\n", Truncated: true},
-		{Path: "/snapshot/snapshot.png", Kind: "image", File: &llm.BinaryFile{Path: "/snapshot/snapshot.png", SHA256: strings.Repeat("a", 64), MIMEType: "image/png", Bytes: 8}},
-	}}
-	before := input.Message()
-	queue := []contextbuild.Input{input}
-	steers := []string{"👩‍💻e\u0301suffix"}
+	steers := []string{"👩‍💻e\u0301suffix", original}
 	view, sidebar := newTranscript(), newSidebar()
 	for range 3 {
 		if err := draw(s, drawState{
-			view: view, sidebar: sidebar, focused: -1, draft: newComposer(""), queue: queue, steers: steers,
+			view: view, sidebar: sidebar, focused: -1, draft: newComposer(""), steers: steers,
+			indicator: busyIndicator("Working · 1s", len(steers), 12, false),
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -109,19 +102,28 @@ func TestPendingInputDrawPreservesOriginalsAndGraphemes(t *testing.T) {
 	if got := strings.TrimRight(sidebarScreenText(s, 0, 6, 12), " "); got != "Steer · 👩‍💻e\u0301s" {
 		t.Fatalf("steer grapheme draw: %q", got)
 	}
-	if got := sidebarScreenText(s, 0, 7, 12); got != "Queued · e\u0301界" {
-		t.Fatalf("queue grapheme draw: %q", got)
+	if got := strings.TrimRight(sidebarScreenText(s, 0, 7, 12), " "); got != "Steer · e\u0301界" {
+		t.Fatalf("long steer grapheme draw: %q", got)
 	}
-	if queue[0].Text != original || !reflect.DeepEqual(queue[0].Attachments, input.Attachments) || steers[0] != "👩‍💻e\u0301suffix" {
-		t.Fatal("preview changed a pending original or snapshot")
+	if steers[1] != original || steers[0] != "👩‍💻e\u0301suffix" {
+		t.Fatal("preview changed a pending steer")
 	}
-	if after := queue[0].Message(); !reflect.DeepEqual(after, before) {
-		t.Fatal("admission message changed after redraw")
+	if got := sidebarScreenText(s, 0, 5, 12); !strings.Contains(got, "Ctrl+Up") {
+		t.Fatalf("narrow pane lost recall key: %q", got)
 	}
-	// Cancellation restores the original Input.Text, not its display preview;
-	// end-to-end queue/steer cancellation tests exercise the actual command path.
-	if restored := newComposer(queue[0].Text); restored.text != original {
-		t.Fatal("restored composer lost original bytes")
+}
+
+func TestBusyIndicatorPendingSteerRecall(t *testing.T) {
+	for _, width := range []int{14, 26, 40, 80} {
+		visible := ansi.Truncate(busyIndicator("Working · 1s", 3, width, false), width, "")
+		if !strings.Contains(visible, "Ctrl+Up recall") || width >= 26 && !strings.Contains(visible, "3 pending") {
+			t.Errorf("width %d: missing recall or count in %q", width, visible)
+		}
+	}
+	for _, text := range []string{busyIndicator("Working", 0, 80, false), busyIndicator("Waiting for answer", 1, 80, true)} {
+		if strings.Contains(text, "Ctrl+Up") {
+			t.Errorf("offered unavailable recall: %q", text)
+		}
 	}
 }
 
@@ -134,36 +136,29 @@ func BenchmarkPendingInputPreview(b *testing.B) {
 			source := strings.Repeat("word ", size.n)
 			b.ReportAllocs()
 			for b.Loop() {
-				_ = pendingInputPreview("Queued · ", source, 80)
+				_ = pendingInputPreview(source, 80)
 			}
 		})
 	}
 }
 
-func TestPendingInputBoundedPreviewCancellationAndAdmission(t *testing.T) {
-	for _, steer := range []bool{false, true} {
-		name, command, label := "queue", "/cancel-queue", "Queued · "
-		if steer {
-			name, command, label = "steer", "/cancel-steer", "Steer · "
-		}
-		t.Run(name, func(t *testing.T) {
-			u, p := newCancelInputUI(t, []llm.ScriptResponse{{Text: "Initial settled."}, {Text: "Original admitted."}})
-			original := "  original " + strings.Repeat("word \t", pendingPreviewBytes/6+1) + "\n e\u0301👩‍💻 final suffix  "
-			pasteCancelInput(u, original)
-			submitCancelInput(u, steer)
-			u.wait(t, label+"original")
-			u.typeText(command)
-			u.key(tcell.KeyEnter)
-			if frame := u.wait(t, "Cancelled pending input"); !strings.Contains(frame, "final suffix") {
-				t.Fatal("cancellation restored only the bounded preview", frame)
-			}
-			submitCancelInput(u, steer)
-			u.wait(t, label+"original")
-			close(p.release)
-			u.wait(t, "Original admitted.")
-			if got := latestHumanInput(cancelTestRequest(t, p)); got.Content != original {
-				t.Fatalf("admission changed authored bytes: got %d bytes, want %d", len(got.Content), len(original))
-			}
-		})
+func TestPendingInputBoundedPreviewRecallAndAdmission(t *testing.T) {
+	u, p := newCancelInputUI(t, []llm.ScriptResponse{{Text: "Initial settled."}, {Text: "Original admitted."}})
+	original := "  original " + strings.Repeat("word \t", pendingPreviewBytes/6+1) + "\n e\u0301👩‍💻 final suffix  "
+	pasteCancelInput(u, original)
+	u.key(tcell.KeyEnter)
+	if frame := u.wait(t, "Steer · original"); !strings.Contains(frame, "Ctrl+Up recall") {
+		t.Fatal("missing recall hint", frame)
+	}
+	recallSteerKey(u)
+	if frame := u.wait(t, "final suffix"); strings.Contains(frame, "Ctrl+Up recall") {
+		t.Fatal("recall hint remained after last steer was recalled", frame)
+	}
+	u.key(tcell.KeyEnter)
+	u.wait(t, "Steer · original")
+	close(p.release)
+	u.wait(t, "Original admitted.")
+	if got := latestHumanInput(cancelTestRequest(t, p)); got.Content != original {
+		t.Fatalf("admission changed authored bytes: got %d bytes, want %d", len(got.Content), len(original))
 	}
 }

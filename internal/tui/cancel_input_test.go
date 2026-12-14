@@ -91,30 +91,88 @@ func pasteCancelInput(u *questionTestUI, text string) {
 	u.screen.EventQ() <- tcell.NewEventPaste(false)
 }
 
-func submitCancelInput(u *questionTestUI, steer bool) {
-	if steer {
-		u.key(tcell.KeyEnter)
-	} else {
-		u.screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModAlt)
+func recallSteerKey(u *questionTestUI) {
+	u.screen.EventQ() <- tcell.NewEventKey(tcell.KeyUp, "", tcell.ModCtrl)
+}
+
+func recallSteerCommand(u *questionTestUI) {
+	u.typeText("/cancel-steer")
+	u.key(tcell.KeyEnter)
+}
+
+func TestCancelSteerRequiresEmptyComposer(t *testing.T) {
+	const warning = "Clear the draft and attachments before recalling a steer"
+	for _, tc := range []struct {
+		name                string
+		draft               string
+		attached, attaching bool
+	}{
+		{name: "text", draft: "unfinished draft"},
+		{name: "whitespace", draft: "  "},
+		{name: "attachment", attached: true},
+		{name: "preparing attachment", attaching: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := coordinatorFrontendFixture(t)
+			c.draft.set(tc.draft)
+			c.attaching = tc.attaching
+			var want []contextbuild.Attachment
+			if tc.attached {
+				want = []contextbuild.Attachment{{Path: "draft.txt", Kind: "text", Text: "draft snapshot"}}
+				c.attachments = append(c.attachments, want...)
+			}
+			c.handleComposerKey(tcell.NewEventKey(tcell.KeyUp, "", tcell.ModCtrl))
+			c.submitCommand("/cancel-steer")
+			if len(c.view.lines) != 2 || c.view.lines[0].text != warning || c.view.lines[1].text != warning {
+				t.Fatal("expected a warning for both recall paths", c.view.lines)
+			}
+			if c.recallingSteer || c.draft.text != tc.draft || !reflect.DeepEqual(c.attachments, want) || c.attaching != tc.attaching {
+				t.Fatal("recall disturbed the composer", c.draft.text, c.attachments, c.attaching)
+			}
+		})
 	}
 }
 
-func TestCancelPendingInputRestoresFullTextAndAttachmentSnapshots(t *testing.T) {
-	for _, steer := range []bool{false, true} {
-		name, command, preview := "queue", "/cancel-queue", "Queued · "
-		if steer {
-			name, command, preview = "steer", "/cancel-steer", "Steer · "
-		}
+func TestCancelSteerRefusesConcurrentRecall(t *testing.T) {
+	c := coordinatorFrontendFixture(t)
+	// The unstarted coordinator would reject a duplicate request and clear
+	// the in-flight flag. Neither path should reach it until the result arrives.
+	c.coordinator = c.frontend.Runtime.Coordinator()
+	c.recallingSteer = true
+	c.handleComposerKey(tcell.NewEventKey(tcell.KeyUp, "", tcell.ModCtrl))
+	c.submitCommand("/cancel-steer")
+	if !c.recallingSteer {
+		t.Fatal("duplicate recall displaced the outstanding request")
+	}
+	if err := c.handleUpdate(session.Update{Result: &session.OperationResult{Kind: session.RequestCancelSteer}}); err != nil {
+		t.Fatal(err)
+	}
+	if c.recallingSteer {
+		t.Fatal("completed recall still blocks new requests")
+	}
+}
+
+func TestClearDraftDiscardsAttachmentsBeforeRecall(t *testing.T) {
+	c := coordinatorFrontendFixture(t)
+	c.attachments = []contextbuild.Attachment{{Path: "old.txt"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.attaching, c.cancelAttachment = true, cancel
+	if next, handled := c.handleGlobalKey(tcell.NewEventKey(tcell.KeyCtrlC, "", 0)); !handled || next.ready || ctx.Err() == nil {
+		t.Fatal("Ctrl+C should clear attachments rather than quit")
+	}
+	c.handleAttachmentResult(attachmentResult{generation: c.generation, attachment: contextbuild.Attachment{Path: "late.txt"}})
+	if c.hasDraft() {
+		t.Fatal("cleared attachment returned to composer", c.attachments)
+	}
+}
+
+func TestCancelSteerRestoresFullTextAndAttachmentSnapshots(t *testing.T) {
+	for name, recall := range map[string]func(*questionTestUI){"Ctrl+Up": recallSteerKey, "/cancel-steer": recallSteerCommand} {
 		t.Run(name, func(t *testing.T) {
-			responses := []llm.ScriptResponse{{Text: "Initial settled."}, {Text: "Older settled."}, {Text: "Restored settled."}}
-			if steer {
-				responses = responses[:2]
-				responses[1].Text = "Restored settled."
-			}
-			u, p := newCancelInputUI(t, responses)
+			u, p := newCancelInputUI(t, []llm.ScriptResponse{{Text: "Initial settled."}, {Text: "Restored settled."}})
 			pasteCancelInput(u, "older pending input")
-			submitCancelInput(u, steer)
-			u.wait(t, preview+"older pending input")
+			u.key(tcell.KeyEnter)
+			u.wait(t, "Steer · older pending input")
 			textPath := filepath.Join(u.runtime.Workspace.Root, "snapshot.txt")
 			dirPath := filepath.Join(u.runtime.Workspace.Root, "directory")
 			imagePath := filepath.Join(u.runtime.Workspace.Root, "image.png")
@@ -148,60 +206,39 @@ func TestCancelPendingInputRestoresFullTextAndAttachmentSnapshots(t *testing.T) 
 			const suffix = "\n\tλ final line  "
 			original := "  original " + strings.Repeat("long text ", 24) + suffix
 			pasteCancelInput(u, original)
-			submitCancelInput(u, steer)
-			u.wait(t, preview+"original")
+			u.screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModAlt)
+			u.wait(t, "Steer · original")
 			for _, path := range []string{textPath, dirPath, imagePath} {
 				if err := os.RemoveAll(path); err != nil {
 					t.Fatal(err)
 				}
 			}
-			// The current draft's attachments must be replaced, not merged.
-			replacement := filepath.Join(u.runtime.Workspace.Root, "discarded-draft.txt")
-			if err := os.WriteFile(replacement, []byte("discard this snapshot"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			u.typeText("/attach " + replacement)
-			u.key(tcell.KeyEnter)
-			u.wait(t, "1 attachments")
-			u.typeText(command)
-			u.key(tcell.KeyEnter)
+			recall(u)
 			frame := u.wait(t, "Cancelled pending input")
 			if !strings.Contains(frame, "λ final line") || !strings.Contains(frame, "3 attachments") {
 				t.Fatal("composer did not restore complete input", frame)
 			}
 			// Resubmit without reattaching: removed paths cannot be read again.
-			submitCancelInput(u, steer)
-			u.wait(t, preview+"original")
+			u.key(tcell.KeyEnter)
+			u.wait(t, "Steer · original")
 			close(p.release)
 			u.wait(t, "Restored settled.")
 			u.wait(t, "Turn complete")
-			var req llm.Request
-			if !steer {
-				olderReq := cancelTestRequest(t, p)
-				if got := latestHumanInput(olderReq); got.Content != "older pending input" {
-					t.Fatal("older queue was not preserved", got)
-				}
-			}
-			req = cancelTestRequest(t, p)
+			req := cancelTestRequest(t, p)
 			want := (contextbuild.Input{Text: original, Attachments: snapshots}).Message()
 			got := latestHumanInput(req)
-			want.InputSource = "queue"
-			if steer {
-				want.InputSource = "steer"
-			}
+			want.InputSource = "steer"
 			want.InputTimeMS = originalInputCommitTime(t, u, want.Content)
 			if !reflect.DeepEqual(got, want) {
 				b, _ := json.Marshal(got)
 				t.Fatalf("restored input changed: %s\nwant %#v", b, want)
 			}
-			if steer {
-				foundOlder := false
-				for _, m := range req.Messages {
-					foundOlder = foundOlder || m.Content == "older pending input"
-				}
-				if !foundOlder {
-					t.Fatal("older steer was not preserved")
-				}
+			foundOlder := false
+			for _, m := range req.Messages {
+				foundOlder = foundOlder || m.Content == "older pending input" && m.InputSource == "steer"
+			}
+			if !foundOlder {
+				t.Fatal("older steer was not preserved")
 			}
 		})
 	}
@@ -231,55 +268,44 @@ func latestHumanInput(req llm.Request) llm.Message {
 	return llm.Message{}
 }
 
-func TestCancelPendingInputLIFOLeavesNoHistoryOrCheckpoints(t *testing.T) {
-	for _, steer := range []bool{false, true} {
-		name, command, preview := "queue", "/cancel-queue", "Queued · "
-		if steer {
-			name, command, preview = "steer", "/cancel-steer", "Steer · "
+func assertOnlyInitialInput(t *testing.T, u *questionTestUI) {
+	t.Helper()
+	for _, query := range []string{
+		"SELECT count(*) FROM model_requests",
+		"SELECT count(*) FROM entries WHERE role='user' AND model_visible=1",
+		"SELECT count(*) FROM turns",
+	} {
+		var count int
+		if err := historytest.DB(t, u.runtime.Store).QueryRow(query).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("%s: got %d, want 1 (error: %v)", query, count, err)
 		}
-		t.Run(name, func(t *testing.T) {
-			u, p := newCancelInputUI(t, []llm.ScriptResponse{{Text: "Only initial settles."}})
-			for _, text := range []string{"oldest pending", "newest pending"} {
-				u.typeText(text)
-				submitCancelInput(u, steer)
-				u.wait(t, preview+text)
-			}
-			for _, text := range []string{"newest pending", "oldest pending"} {
-				u.typeText(command)
-				u.key(tcell.KeyEnter)
-				u.wait(t, "> "+text)
-				// Replace the restored draft with the next local command. It must
-				// never become queued input merely because another command runs.
-				u.key(tcell.KeyCtrlC)
-			}
-			u.typeText(command)
-			u.key(tcell.KeyEnter)
-			needle := "no queued prompt to cancel"
-			if steer {
-				needle = "no pending steering instruction to cancel"
-			}
-			u.wait(t, needle)
-			close(p.release)
-			u.wait(t, "Turn complete")
-			// An idle local command also must not start inference.
-			u.typeText(command)
-			u.key(tcell.KeyEnter)
-			u.wait(t, needle)
-			var requests, human, checkpoints int
-			for query, result := range map[string]*int{
-				"SELECT count(*) FROM model_requests":                                &requests,
-				"SELECT count(*) FROM entries WHERE role='user' AND model_visible=1": &human,
-				"SELECT count(*) FROM turns":                                         &checkpoints,
-			} {
-				if err := historytest.DB(t, u.runtime.Store).QueryRow(query).Scan(result); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if count, _ := u.runtime.SteeringPreview(0); requests != 1 || human != 1 || checkpoints != 1 || count != 0 {
-				t.Fatal("cancelled inputs were admitted or left pending", requests, human, checkpoints)
-			}
-		})
 	}
+	if count, _ := u.runtime.SteeringPreview(0); count != 0 {
+		t.Fatalf("%d steers still pending", count)
+	}
+}
+
+func TestCancelSteerLIFOLeavesNoHistoryOrCheckpoints(t *testing.T) {
+	u, p := newCancelInputUI(t, []llm.ScriptResponse{{Text: "Only initial settles."}})
+	for _, text := range []string{"oldest pending", "newest pending"} {
+		u.typeText(text)
+		u.key(tcell.KeyEnter)
+		u.wait(t, "Steer · "+text)
+	}
+	recallSteerKey(u)
+	u.wait(t, "> newest pending")
+	u.key(tcell.KeyCtrlC)
+	recallSteerCommand(u)
+	u.wait(t, "> oldest pending")
+	u.key(tcell.KeyCtrlC)
+	recallSteerKey(u)
+	u.wait(t, "no pending steering instruction to cancel")
+	close(p.release)
+	u.wait(t, "Turn complete")
+	// An idle local command also must not start inference.
+	recallSteerCommand(u)
+	u.wait(t, "no pending steering instruction to cancel")
+	assertOnlyInitialInput(t, u)
 }
 
 func TestCancelCommandsDoNotSettleDismissedQuestions(t *testing.T) {
@@ -289,56 +315,32 @@ func TestCancelCommandsDoNotSettleDismissedQuestions(t *testing.T) {
 	u.wait(t, "Choose a method?")
 	u.key(tcell.KeyEscape)
 	u.wait(t, "What would you like to do instead?")
-	for _, command := range []string{"/cancel-queue", "/cancel-steer"} {
-		u.typeText(command)
-		u.key(tcell.KeyEnter)
-		u.wait(t, "to cancel")
-		form := u.runtime.PendingQuestion()
-		if form == nil || !form.Dismissed {
-			t.Fatal("local cancellation settled the dismissed question", form)
-		}
+	recallSteerCommand(u)
+	u.wait(t, "no pending steering instruction to cancel")
+	if form := u.runtime.PendingQuestion(); form == nil || !form.Dismissed {
+		t.Fatal("local cancellation settled the dismissed question", form)
 	}
-	var requests int
-	if err := historytest.DB(t, u.runtime.Store).QueryRow("SELECT count(*) FROM model_requests").Scan(&requests); err != nil || requests != 1 {
-		t.Fatal("cancellation resumed the model", requests, err)
-	}
+	assertOnlyInitialInput(t, u)
 }
 
 func TestCancelRestoredInputDoesNotSettleDismissedQuestions(t *testing.T) {
-	for _, steer := range []bool{false, true} {
-		command, preview := "/cancel-queue", "Queued · "
-		if steer {
-			command, preview = "/cancel-steer", "Steer · "
-		}
-		t.Run(command, func(t *testing.T) {
+	for name, recall := range map[string]func(*questionTestUI){"Ctrl+Up": recallSteerKey, "/cancel-steer": recallSteerCommand} {
+		t.Run(name, func(t *testing.T) {
 			u, p := newCancelInputUI(t, questionScript())
 			u.typeText("restore rather than submit")
-			submitCancelInput(u, steer)
-			u.wait(t, preview+"restore rather than submit")
+			u.key(tcell.KeyEnter)
+			u.wait(t, "Steer · restore rather than submit")
 			close(p.release)
 			u.wait(t, "Choose a method?")
 			u.key(tcell.KeyEscape)
 			u.wait(t, "What would you like to do instead?")
-			u.typeText(command)
-			u.key(tcell.KeyEnter)
+			recall(u)
 			u.wait(t, "> restore rather than submit")
 			form := u.runtime.PendingQuestion()
 			if form == nil || !form.Dismissed {
 				t.Fatal("restoring pending input settled the question", form)
 			}
-			var requests, human, checkpoints int
-			for query, result := range map[string]*int{
-				"SELECT count(*) FROM model_requests":                                &requests,
-				"SELECT count(*) FROM entries WHERE role='user' AND model_visible=1": &human,
-				"SELECT count(*) FROM turns":                                         &checkpoints,
-			} {
-				if err := historytest.DB(t, u.runtime.Store).QueryRow(query).Scan(result); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if requests != 1 || human != 1 || checkpoints != 1 {
-				t.Fatal("restoration admitted input", requests, human, checkpoints)
-			}
+			assertOnlyInitialInput(t, u)
 		})
 	}
 }

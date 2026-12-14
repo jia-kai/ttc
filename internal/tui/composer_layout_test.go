@@ -136,7 +136,7 @@ func TestInputGeometryBounds(t *testing.T) {
 			for w := 0; w < 20; w++ {
 				c := newComposer(strings.Repeat("x\n", 20))
 				g := layoutInput(&c, w, h, full, 100)
-				if len(g.input.rows) > 6 || g.transcriptHeight < 0 || g.queuedRows < 0 || g.inputY < 0 {
+				if len(g.input.rows) > 6 || g.transcriptHeight < 0 || g.steerRows < 0 || g.inputY < 0 {
 					t.Fatal(w, h, full, g)
 				}
 				if h > 0 && g.inputY+len(g.input.rows) > h-1 {
@@ -146,11 +146,11 @@ func TestInputGeometryBounds(t *testing.T) {
 				if !full && h >= 3 {
 					status = 1
 				}
-				if g.transcriptHeight+status+g.queuedRows > g.inputY {
+				if g.transcriptHeight+status+g.steerRows > g.inputY {
 					t.Fatal("rows overlap", w, h, full, g)
 				}
-				if full && g.queuedRows != 0 {
-					t.Fatal("copy mode queue visible")
+				if full && g.steerRows != 0 {
+					t.Fatal("copy mode steer preview visible")
 				}
 			}
 		}

@@ -229,8 +229,8 @@ func TestDismissedQuestionRedirectIncludesResultAndHumanInputAtNextRequest(t *te
 	default:
 	}
 	redirect := contextbuild.Input{Text: "Do something else instead"}
-	if accepted, err := r.RedirectDismissedQuestion(redirect); err != nil || !accepted {
-		t.Fatal(accepted, err)
+	if err := r.Steer(redirect); err != nil {
+		t.Fatal(err)
 	}
 	select {
 	case req := <-requests:
@@ -275,9 +275,6 @@ func TestQuestionDismissReopenAndResolution(t *testing.T) {
 			if r.PendingQuestion() != nil {
 				t.Fatal("new runtime has a pending question")
 			}
-			if accepted, err := r.RedirectDismissedQuestion(message); err != nil || accepted {
-				t.Fatal("input without a question should use ordinary queuing", accepted, err)
-			}
 			form := &questionForm{view: QuestionForm{ID: "form", Questions: []Question{{ID: "q", Prompt: "Q?"}}}, reply: make(chan questionReply, 1)}
 			r.questions.pending = form
 			answer := []Answer{{ID: "q", Source: "custom", Values: []string{"answer"}}}
@@ -289,9 +286,6 @@ func TestQuestionDismissReopenAndResolution(t *testing.T) {
 					t.Fatal("wrong form ID changed dismissal")
 				}
 			}
-			if accepted, err := r.RedirectDismissedQuestion(message); err != nil || accepted {
-				t.Fatal("open question redirected", accepted, err)
-			}
 			for _, change := range []func(string) error{r.DismissQuestion, r.DismissQuestion, r.ReopenQuestion, r.ReopenQuestion} {
 				if err := change("form"); err != nil {
 					t.Fatal(err)
@@ -300,14 +294,17 @@ func TestQuestionDismissReopenAndResolution(t *testing.T) {
 			if pending := r.PendingQuestion(); pending == nil || pending.Dismissed {
 				t.Fatal("reopening did not clear dismissal", pending)
 			}
-			if accepted, err := r.RedirectDismissedQuestion(message); err != nil || accepted {
-				t.Fatal("reopened question redirected", accepted, err)
+			if err := r.Steer(message); err != nil || form.resolved || len(form.reply) != 0 {
+				t.Fatal("reopened question redirected", err)
+			}
+			if _, err := r.CancelSteer(); err != nil {
+				t.Fatal(err)
 			}
 			if err := r.DismissQuestion("form"); err != nil {
 				t.Fatal(err)
 			}
-			if accepted, err := r.RedirectDismissedQuestion(contextbuild.Input{}); err == nil || accepted {
-				t.Fatal("empty input settled a user dismissal", accepted, err)
+			if err := r.Steer(contextbuild.Input{}); err == nil {
+				t.Fatal("empty input settled a user dismissal")
 			}
 			count, _ := r.SteeringPreview(0)
 			if pending := r.PendingQuestion(); pending == nil || !pending.Dismissed || len(form.reply) != 0 || count != 0 {
@@ -322,8 +319,8 @@ func TestQuestionDismissReopenAndResolution(t *testing.T) {
 					t.Fatal("answer reply did not own its values", got)
 				}
 			} else {
-				if accepted, err := r.RedirectDismissedQuestion(message); err != nil || !accepted {
-					t.Fatal("dismissed main question could not redirect", accepted, err)
+				if err := r.Steer(message); err != nil {
+					t.Fatal("dismissed main question could not redirect", err)
 				}
 				if got := <-form.reply; !got.Dismissed || len(got.Answers) != 0 {
 					t.Fatal(got)
@@ -339,9 +336,6 @@ func TestQuestionDismissReopenAndResolution(t *testing.T) {
 				if err := change("form"); err == nil {
 					t.Fatal("resolved form changed dismissal")
 				}
-			}
-			if accepted, err := r.RedirectDismissedQuestion(message); err != nil || accepted {
-				t.Fatal("resolved form redirected twice", accepted, err)
 			}
 			count, steers := r.SteeringPreview(1)
 			if resolution == "redirect" {

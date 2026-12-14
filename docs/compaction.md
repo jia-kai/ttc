@@ -44,12 +44,12 @@ pending input survive either handoff.
   follow the failure policy below. Empty, read-only and unusable sessions cannot
   be forced. The saved compaction boundary records whether the request was
   forced.
-- Preserve up to two latest admitted normal/queued prompts combined and up to
-  two committed steers independently, chronologically, with exact
-  text/attachments. Child tasks/asides count as normal/queued prompts.
-  Unadmitted input stays live. Store retained inputs individually with exact
-  source, timestamps, text, attachments and undo checkpoints across repeated
-  compaction and loads. Budget and deliver each contiguous group as a single
+- Preserve the latest two admitted prompts and latest two committed steers
+  independently, chronologically, with exact text/attachments. Child tasks,
+  asides and historical queued prompts count as ordinary prompts. Unadmitted
+  input stays live. Store retained inputs individually with exact source,
+  timestamps, text, attachments and undo checkpoints across repeated compaction
+  and loads. Budget and deliver each contiguous group as a single
   [user-role retained-input message](system_prompt.md#message-shapes), sorted by
   original timestamp with stable ties. Model input shows seconds before
   compaction to two decimal places; absolute UTC millisecond timestamps stay
@@ -194,6 +194,5 @@ pending input survive either handoff.
 - Delivered means admitted to a coding request, even if that request later fails
   or is interrupted; recovery does not replay those messages.
 - Loading does not restore files, jobs, children, timers or pending
-  interactions. Memory-only queued human prompts and unadmitted steering cannot
-  be recovered from a killed process. Only already committed notification bodies
-  are recovered.
+  interactions. Unadmitted human input cannot be recovered from a killed
+  process. Only already committed notification bodies are recovered.

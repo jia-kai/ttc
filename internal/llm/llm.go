@@ -192,7 +192,7 @@ type Message struct {
 	EventSeq           int64        `json:"event_seq,omitempty"`      // Source identity of an injected runtime event, never a provider wire field.
 	RequestID          int64        `json:"request_id,omitempty"`     // Durable producing request for audit/inspection.
 	Type               MessageType  `json:"type"`                     // Canonical trusted semantics; model role is derived.
-	InputSource        string       `json:"input_source,omitempty"`   // Human input source: normal (empty defaults to normal), queue, steer, task or btw.
+	InputSource        string       `json:"input_source,omitempty"`   // Human input source: normal (default), steer, task, btw or historical queue.
 	InputTimeMS        int64        `json:"input_time_ms,omitempty"`  // Original human-input commit time, in Unix milliseconds; never refreshed by compaction.
 	RetainedAtMS       int64        `json:"retained_at_ms,omitempty"` // Compaction time in Unix milliseconds; zero means this is not a retained input.
 	Phase              string       `json:"phase,omitempty"`          // Adapter-supplied assistant phase, retained if native state is compacted.

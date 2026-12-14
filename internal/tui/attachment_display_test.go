@@ -77,35 +77,26 @@ func TestAttachmentPayloadIsInspectableWithoutConversationExpansion(t *testing.T
 	}
 }
 
-func TestAttachedQueueAndSteeringShowAuthoredText(t *testing.T) {
-	u, p := gatedComposerUI(t, []llm.ScriptResponse{{Text: "First settled."}, {Text: "Steer settled."}, {Text: "Queued settled."}})
-	path := filepath.Join(u.runtime.Workspace.Root, "queued.txt")
-	const snapshot = "QUEUED ATTACHMENT PAYLOAD"
+func TestAttachedSteerShowsAuthoredText(t *testing.T) {
+	u, p := gatedComposerUI(t, []llm.ScriptResponse{{Text: "First settled."}, {Text: "Steer settled."}})
+	path := filepath.Join(u.runtime.Workspace.Root, "steer.txt")
+	const snapshot = "STEER ATTACHMENT PAYLOAD"
 	if err := os.WriteFile(path, []byte(snapshot), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for i, text := range []string{"Queue this request.", "Steer this request."} {
-		u.typeText("/attach " + path)
-		u.key(tcell.KeyEnter)
-		u.wait(t, "Attached")
-		u.typeText(text)
-		label := "Queued · "
-		if i == 0 {
-			u.screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModAlt)
-		} else {
-			u.key(tcell.KeyEnter)
-			label = "Steer · "
-		}
-		frame := u.wait(t, label+text)
-		if strings.Contains(frame, snapshot) || strings.Contains(frame, "Attachment (text):") {
-			t.Fatal("pending input expanded attachments", frame)
-		}
+	u.typeText("/attach " + path)
+	u.key(tcell.KeyEnter)
+	u.wait(t, "Attached")
+	u.typeText("Steer this request.")
+	u.key(tcell.KeyEnter)
+	frame := u.wait(t, "Steer · Steer this request.")
+	if strings.Contains(frame, snapshot) || strings.Contains(frame, "Attachment (text):") {
+		t.Fatal("pending steer expanded attachments", frame)
 	}
 	p.Responses[1].Prefix = "user: Steer this request.\n\nAttachment (text): " + path + "\n" + snapshot
-	p.Responses[2].Prefix = "user: Queue this request.\n\nAttachment (text): " + path + "\n" + snapshot
 	close(p.release)
-	frame := u.wait(t, "Queued settled.")
+	frame = u.wait(t, "Steer settled.")
 	if strings.Contains(frame, snapshot) || strings.Contains(frame, "Attachment (text):") {
-		t.Fatal("admitted queued/steered messages expanded attachments", frame)
+		t.Fatal("admitted steer expanded attachments", frame)
 	}
 }

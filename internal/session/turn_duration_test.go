@@ -8,7 +8,6 @@ import (
 	"time"
 	"ttc/internal/historytest"
 
-	contextbuild "ttc/internal/context"
 	"ttc/internal/llm"
 )
 
@@ -40,29 +39,15 @@ func TestTurnDuration(t *testing.T) {
 	}
 }
 
-func TestTurnCompletionRequiresAdmissionAndReleasesInput(t *testing.T) {
+func TestTurnCompletionRequiresAdmission(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	if completion, err := r.Run(nil); completion != nil || err == nil {
 		t.Fatalf("empty run reported an admitted turn: completion=%+v err=%v", completion, err)
 	}
-	input := r.PrepareInput(contextbuild.Input{Text: "Cancelled input"})
-	if _, err := input.Cancel(); err != nil {
-		t.Fatal(err)
-	}
-	if completion, err := r.RunInput(input); completion != nil || err != nil {
-		t.Fatalf("cancelled admission reported a turn: completion=%+v err=%v", completion, err)
-	}
 	r.Provider = &llm.Script{Responses: []llm.ScriptResponse{{Text: "Done."}}}
-	input = r.PrepareInput(contextbuild.Input{Text: "Admitted input"})
-	completion, err := r.RunInput(input)
+	completion, err := r.Run(&llm.Message{Type: llm.TypeUserInput, Content: "Admitted input"})
 	if err != nil || completion == nil {
 		t.Fatalf("admitted turn did not return completion: %+v %v", completion, err)
-	}
-	input.mu.Lock()
-	retained := input.pending || input.input.Text != "" || len(input.input.Attachments) != 0
-	input.mu.Unlock()
-	if retained {
-		t.Fatal("completion preceded input ticket cleanup")
 	}
 }
 

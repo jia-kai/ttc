@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/gdamore/tcell/v3"
 )
 
@@ -54,6 +55,29 @@ func (c *frontendController) setFullscreen(enabled bool) {
 			c.screen.EnableMouse(tcell.MouseButtonEvents)
 		}
 	}
+}
+
+// busyIndicator keeps recall discoverable even when previews have no rows.
+func busyIndicator(activity string, steers, width int, question bool) string {
+	if steers > 0 {
+		pending := fmt.Sprintf("%d pending", steers)
+		if !question {
+			const key = "Ctrl+Up"
+			const recall = key + " recall"
+			if width < len(recall) {
+				return key
+			}
+			pending += " · " + recall
+			if ansi.StringWidth(pending) > width {
+				return recall
+			}
+			if ansi.StringWidth(activity+" · "+pending) > width {
+				return pending
+			}
+		}
+		activity += " · " + pending
+	}
+	return activity + " · Esc Esc interrupt · Ctrl+C clear/exit"
 }
 
 func (c *frontendController) drawFrame() error {
@@ -138,14 +162,14 @@ func (c *frontendController) drawFrame() error {
 		}
 		var previewLimit int
 		if question != nil {
-			previewLimit = layoutQuestionInput(paneWidth, height, c.fullscreen, height).queuedRows
+			previewLimit = layoutQuestionInput(paneWidth, height, c.fullscreen, height).steerRows
 		} else {
-			previewLimit = layoutInput(&c.draft, paneWidth, height, c.fullscreen, height).queuedRows
+			previewLimit = layoutInput(&c.draft, paneWidth, height, c.fullscreen, height).steerRows
 		}
 		steerCount, steers := c.frontend.Runtime.SteeringPreview(previewLimit)
 		indicator := ""
 		if c.busy {
-			indicator = fmt.Sprintf("%s · %d queued · Esc Esc interrupt · Ctrl+C clear/exit", c.activity.indicator(time.Now(), c.started), len(c.queue)+steerCount)
+			indicator = busyIndicator(c.activity.indicator(time.Now(), c.started), steerCount, paneWidth, question != nil)
 		} else if c.notificationPaused {
 			indicator = "Auto-wake paused · prompt, /compact, /force-compact, /load or session/model change resumes"
 		}
@@ -158,7 +182,6 @@ func (c *frontendController) drawFrame() error {
 			focused:    drawFocus,
 			draft:      c.draft,
 			attached:   len(c.attachments),
-			queue:      c.queue,
 			steers:     steers,
 			indicator:  indicator,
 			window:     c.modal.window,
@@ -179,14 +202,12 @@ func (c *frontendController) drawFrame() error {
 		}
 		if !c.fullscreen {
 			c.observedOperationID = c.operationID
-			c.observedGeneration = c.queueGeneration
-			c.observedCommandBusy = c.commandBusy
+			c.observedGeneration = c.generation
 		}
 	}
 	if c.screen == nil {
 		c.observedOperationID = c.operationID
-		c.observedGeneration = c.queueGeneration
-		c.observedCommandBusy = c.commandBusy
+		c.observedGeneration = c.generation
 	}
 	c.dirty = false
 	return nil

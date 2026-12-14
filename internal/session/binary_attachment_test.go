@@ -86,7 +86,7 @@ func TestBinaryAttachmentFrozenNativeInputAndHistory(t *testing.T) {
 				check(req.Messages)
 				return script.Stream(ctx, req, emit)
 			}}
-			if _, err := r.RunInput(r.PrepareInput(input)); err != nil {
+			if _, err := r.Run(&message); err != nil {
 				t.Fatal(err)
 			}
 			original := r.Current()

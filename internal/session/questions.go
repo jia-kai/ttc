@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	contextbuild "ttc/internal/context"
 	"ttc/internal/history"
 	"ttc/internal/prompts"
 	"ttc/internal/tool"
@@ -176,7 +175,7 @@ func (r *Runtime) AnswerQuestion(id string, answers []Answer) error {
 }
 
 // DismissQuestion hides a pending form without completing its tool call. It may
-// be reopened or answered until RedirectDismissedQuestion accepts human input.
+// be reopened or answered until Steer accepts human input.
 func (r *Runtime) DismissQuestion(id string) error {
 	return r.setQuestionDismissed(id, true)
 }
@@ -199,36 +198,17 @@ func (r *Runtime) setQuestionDismissed(id string, dismissed bool) error {
 	return nil
 }
 
-// RedirectDismissedQuestion queues human input at the next main model boundary
-// and completes the dismissed form with {dismissed:true}. It returns
-// true when it accepted the message; false leaves ordinary queuing to the caller.
-// Local commands must not call this method. The publication gate makes input
-// available before a resumed main request can consume the dismissal results.
-func (r *Runtime) RedirectDismissedQuestion(input contextbuild.Input) (bool, error) {
-	r.orderMu.Lock()
-	defer r.orderMu.Unlock()
+// Called under orderMu after storing the steer, so resumed main inference
+// cannot consume a dismissal result before the redirecting instruction.
+func (r *Runtime) resolveDismissedQuestion() {
 	r.questions.mu.Lock()
 	defer r.questions.mu.Unlock()
 	form := r.questions.pending
 	if form == nil || !form.view.Dismissed || form.resolved {
-		return false, nil
+		return
 	}
-	if err := validateSteeringInput(input); err != nil {
-		return false, err
-	}
-	if err := r.checkContext(false); err != nil {
-		return false, err
-	}
-	if !r.coordinator.mainAccepting {
-		return false, errMainNotSteerable
-	}
-	if err := r.checkMainSteeringCapacityLocked([]contextbuild.Input{input}); err != nil {
-		return false, err
-	}
-	r.steers = append(r.steers, input)
 	form.resolved = true
 	form.reply <- questionReply{Dismissed: true}
-	return true, nil
 }
 
 // PendingQuestion returns nil when no unanswered form remains. The snapshot owns

@@ -9,7 +9,6 @@ import (
 
 	"github.com/gdamore/tcell/v3"
 	"ttc/internal/assets"
-	contextbuild "ttc/internal/context"
 	"ttc/internal/graphics"
 	"ttc/internal/workspace"
 )
@@ -47,7 +46,7 @@ func TestQuestionInlineGeometryBounds(t *testing.T) {
 		for width := 0; width <= 3; width++ {
 			for _, fullscreen := range []bool{false, true} {
 				g := layoutQuestionInput(width, height, fullscreen, 1000)
-				if g.bodyWidth < 0 || g.bodyHeight < 0 || g.transcriptHeight < 0 || g.queuedRows < 0 || g.headerY < g.transcriptHeight || g.bodyY < g.headerY || g.bodyY+g.bodyHeight > max(0, height-1) {
+				if g.bodyWidth < 0 || g.bodyHeight < 0 || g.transcriptHeight < 0 || g.steerRows < 0 || g.headerY < g.transcriptHeight || g.bodyY < g.headerY || g.bodyY+g.bodyHeight > max(0, height-1) {
 					t.Fatalf("size %dx%d fullscreen=%v: invalid geometry %+v", width, height, fullscreen, g)
 				}
 				if height >= 3 && g.transcriptHeight < height/2 {
@@ -76,21 +75,21 @@ func TestQuestionInlinePreservesTranscriptSidebarAndHidesDraft(t *testing.T) {
 	bar.workspace = workspace.GitInfo{Cwd: "/research/project", Repo: "/research", Branch: "main"}
 	d := questionRenderDraft("answer", 3)
 	draft := newComposer("private normal draft")
-	queue := []contextbuild.Input{{Text: "later work"}}
+	steers := []string{"next steering", "later work"}
 	paint := func() questionInputGeometry {
 		t.Helper()
 		if err := draw(s, drawState{
 			view: view, sidebar: bar, focused: -1, draft: draft, attached: 3,
-			queue: queue, steers: []string{"next steering"}, indicator: "Working", question: d,
+			steers: steers, indicator: "Working", question: d,
 		}); err != nil {
 			t.Fatal(err)
 		}
 		w, h := s.Size()
-		return layoutQuestionInput(bar.bounds(w, h, false), h, false, len(queue)+1)
+		return layoutQuestionInput(bar.bounds(w, h, false), h, false, len(steers))
 	}
 	g := paint()
 	frame := screenText(s)
-	for _, want := range []string{"context line 099", "[1] | Submit", "Text: answer", "Steer · next steering", "Queued · later work", "Ctrl+U/D context", "main"} {
+	for _, want := range []string{"context line 099", "[1] | Submit", "Text: answer", "Steer · next steering", "Steer · later work", "Ctrl+U/D context", "main"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("missing %q:\n%s", want, frame)
 		}
@@ -100,8 +99,8 @@ func TestQuestionInlinePreservesTranscriptSidebarAndHidesDraft(t *testing.T) {
 			t.Fatalf("question exposed %q:\n%s", hidden, frame)
 		}
 	}
-	if bar.width == 0 || g.queuedRows != 2 {
-		t.Fatalf("sidebar or queue lost: width=%d geometry=%+v", bar.width, g)
+	if bar.width == 0 || g.steerRows != 2 {
+		t.Fatalf("sidebar or steers lost: width=%d geometry=%+v", bar.width, g)
 	}
 	before := view.firstLine
 	view.scroll(-g.transcriptHeight/2, g.transcriptHeight)

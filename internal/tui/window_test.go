@@ -3,7 +3,6 @@ package tui
 import (
 	"strings"
 	"testing"
-	contextbuild "ttc/internal/context"
 	"ttc/internal/render"
 
 	"github.com/gdamore/tcell/v3"
@@ -123,7 +122,7 @@ func TestBorderedWindowProgressTopMiddleBottomAndResize(t *testing.T) {
 	}
 }
 
-func TestHumanBackgroundSystemColorAndQueueRows(t *testing.T) {
+func TestHumanBackgroundSystemColorAndSteerRows(t *testing.T) {
 	s := newTestScreen(t)
 	if err := s.Init(); err != nil {
 		t.Fatal(err)
@@ -131,10 +130,10 @@ func TestHumanBackgroundSystemColorAndQueueRows(t *testing.T) {
 	defer s.Fini()
 	s.SetSize(60, 12)
 	lines := []line{{text: "user instructions", id: 1, human: true}, {text: "System prompt · inspect", id: 2, system: true}}
-	queue := []contextbuild.Input{{Text: "first queued\nsecond part"}, {Text: strings.Repeat("long queued ", 20)}}
+	steers := []string{"first steer\nsecond part", strings.Repeat("long steer ", 20)}
 	view := transcriptOf(lines)
 	draw(s, drawState{
-		view: view, sidebar: newSidebar(), focused: -1, draft: newComposer("draft"), queue: queue, indicator: "Working · 0s",
+		view: view, sidebar: newSidebar(), focused: -1, draft: newComposer("draft"), steers: steers, indicator: "Working · 0s",
 	})
 	_, style, _ := s.Get(1, 0)
 	bg := style.GetBackground()
@@ -154,13 +153,13 @@ func TestHumanBackgroundSystemColorAndQueueRows(t *testing.T) {
 		}
 		return out.String()
 	}
-	if !strings.Contains(row(7), "Working") || !strings.Contains(row(8), "Queued · first queued second part") || !strings.Contains(row(9), "Queued · long queued") || !strings.Contains(row(10), "> draft") {
+	if !strings.Contains(row(7), "Working") || !strings.Contains(row(8), "Steer · first steer second part") || !strings.Contains(row(9), "Steer · long steer") || !strings.Contains(row(10), "> draft") {
 		t.Fatal(row(7), row(8), row(9), row(10))
 	}
 	if id := view.entryAt(1); id != 2 {
-		t.Fatal("queue shifted inspector hit test", id)
+		t.Fatal("steer shifted inspector hit test", id)
 	}
 	if id := view.entryAt(8); id != 0 {
-		t.Fatal("queue row opened a conversation message", id)
+		t.Fatal("steer row opened a conversation message", id)
 	}
 }

@@ -12,10 +12,11 @@ import (
 
 func TestHelpSendShortcuts(t *testing.T) {
 	for _, want := range []string{
-		"Keyboard shortcuts apply to the TUI; plain-mode messages queue while busy.",
+		"Plain-mode messages also steer active main work.",
 		"**Enter / Alt+Enter while idle** — Start a normal turn.",
-		"**Enter while busy** — Steer the active main turn",
-		"**Alt+Enter while busy** — Queue a new turn FIFO.",
+		"**Enter / Alt+Enter while busy** — Steer the active main turn",
+		"**Ctrl+Up** or **/cancel-steer**",
+		"**Up / Down** — Select command or path suggestions",
 		"**Foreground shells** — Delay steer delivery",
 	} {
 		if !strings.Contains(helpMarkdown, want) {

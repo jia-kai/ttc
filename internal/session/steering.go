@@ -2,58 +2,53 @@ package session
 
 import (
 	"errors"
+	"unicode/utf8"
+
 	contextbuild "ttc/internal/context"
 	"ttc/internal/llm"
-	"unicode/utf8"
 )
 
-var errMainNotSteerable = errors.New("main turn is not ready for steering; send or queue an ordinary message")
+var errMainCompleted = errors.New("main turn has completed")
 
-// Steer queues a human instruction for the next settled main request boundary.
+// Steer accepts a human instruction for the next settled main request boundary,
+// resolving any dismissed question only after the instruction has been accepted.
 // It creates no durable position or undo checkpoint until request admission.
 func (r *Runtime) Steer(input contextbuild.Input) error {
-	return r.SteerInputs([]contextbuild.Input{input})
-}
-
-// SteerInputs atomically queues an ordered batch of original human inputs.
-// Either every input is accepted, preserving individual units and attachments,
-// or none is accepted. One wake signal follows publication of the entire batch.
-func (r *Runtime) SteerInputs(inputs []contextbuild.Input) error {
-	if len(inputs) == 0 {
-		return nil
-	}
-	for _, input := range inputs {
-		if err := validateSteeringInput(input); err != nil {
-			return err
-		}
+	if err := validateHumanInput(input); err != nil {
+		return err
 	}
 	r.orderMu.Lock()
 	defer r.orderMu.Unlock()
+	switch r.coordinator.mainAdmission {
+	case mainPreparing:
+		return errors.New("observed turn is still preparing; input was restored, not steered")
+	case mainCompleted:
+		return errMainCompleted
+	case mainClosed:
+		return errors.New("main turn is not accepting steering; input was not submitted")
+	}
 	r.mu.Lock()
-	active := r.activeTurn != "" && r.activeCancel != nil
 	fatal := r.fatalCompaction
 	r.mu.Unlock()
-	if !active || !r.coordinator.mainAccepting {
-		return errMainNotSteerable
-	}
 	if fatal != "" {
 		return errors.New("session unusable after compaction; start or load another session")
 	}
-	if err := r.checkMainSteeringCapacityLocked(inputs); err != nil {
+	if err := r.checkMainSteeringCapacityLocked(input); err != nil {
 		return err
 	}
-	r.steers = append(r.steers, inputs...)
+	r.steers = append(r.steers, input)
+	r.resolveDismissedQuestion()
 	r.signalActorLocked("main")
 	return nil
 }
 
-func validateSteeringInput(input contextbuild.Input) error {
+func validateHumanInput(input contextbuild.Input) error {
 	if !utf8.ValidString(input.Text) || input.Text == "" && len(input.Attachments) == 0 {
-		return errors.New("steering requires a human UTF-8 user instruction or attachment")
+		return errors.New("input requires a UTF-8 instruction or attachment")
 	}
 	for _, attachment := range input.Attachments {
 		if !utf8.ValidString(attachment.Path) || attachment.File == nil && (!utf8.ValidString(attachment.Kind) || !utf8.ValidString(attachment.Text)) {
-			return errors.New("steering attachment must contain valid UTF-8")
+			return errors.New("attachment must contain valid UTF-8")
 		}
 	}
 	return nil

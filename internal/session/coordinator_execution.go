@@ -110,12 +110,6 @@ func (r *executionRegistry) actorID(actor string) uint64 {
 	return r.actors[actor]
 }
 
-func (r *executionRegistry) phase(id uint64) string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.active[id].Phase
-}
-
 func (r *executionRegistry) setPhase(id uint64, phase string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
