@@ -178,7 +178,7 @@ func (a *AgentRunner) run(ctx context.Context) (result agentResult, err error) {
 				return result, err
 			}
 			if a.output.showReply {
-				r.emit(Event{Kind: "assistant", Actor: a.actor, Text: reply.Content, EntryID: entry, RequestID: request.id})
+				r.emit(Event{Kind: "assistant", Actor: a.actor, Text: reply.Content, EntryID: entry, RequestID: request.id, OutputItems: history.OutputItems(entry, a.actor, reply.State)})
 			}
 		}
 		a.context.append(reply)

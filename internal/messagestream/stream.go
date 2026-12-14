@@ -6,10 +6,17 @@ import (
 	"encoding/hex"
 )
 
+// ReasoningBlock contains only displayable parts of a completed provider item.
+type ReasoningBlock struct {
+	Summary, Content []string // Provider parts, without presentation separators.
+	EncryptedBytes   int      // Encoded payload length, not a plaintext or token estimate.
+}
+
 // Action is an explicit frontend operation on an immutable history target.
 type Action struct {
 	Kind   string `json:"kind"`
 	Target int64  `json:"target"`
+	Part   int    `json:"part,omitempty"` // One-based saved output item; zero inspects the whole entry.
 }
 
 const (

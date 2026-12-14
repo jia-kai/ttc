@@ -14,8 +14,6 @@ container.
   original PNG/JPEG/single-frame GIF inputs and provider-supported documents.
 - Inspect saved request and tool details; in the tool inspector, press `M` for
   the exact text delivered to the model.
-- Ask how much [subscription quota](docs/tools.md#subscription_quota) remains
-  with the active provider.
 - Reads `AGENTS.md` and `.agents/skills`; bundles planning, tmux, LSP and
   configuration [skills](docs/tools.md#skill). No MCP, plugins or plan mode.
 
@@ -195,10 +193,10 @@ boundaries, see [rail layering](docs/design.md#rail-layering).
 
 Use `/help` for the full keyboard and command guide.
 
-- **Enter** or **Alt+Enter** sends while idle or steers the active main turn
-  after the current response and foreground tool batch. Neither steers children.
-  After dismissing a question, the next message redirects the current main turn.
-  To start a separate turn, wait until the agent is idle.
+- **Enter** sends while idle or steers the active main turn after the current
+  response and foreground tool batch. It does not steer children. After
+  dismissing a question, the next message redirects the current main turn. To
+  start a separate turn, wait until the agent is idle.
 - **Ctrl+Up** or **`/cancel-steer`** restores the newest pending steer and its
   attachment snapshots to an empty composer. Once the steer has been included in
   a model request, it can no longer be recalled. In plain mode, `/cancel-steer`
@@ -235,8 +233,6 @@ Use `/help` for the full keyboard and command guide.
   deadline; foreground calls still running after 10 seconds become background
   jobs without restarting or extending that deadline. Compaction preserves live
   jobs, subagents and timers; switching sessions or exiting cancels them.
-  [Job reads](docs/tools.md#job_read) can tail both streams at once. Completion
-  previews can reference output the agent already saw instead of repeating it.
 - **Compaction:** use `/compact [focus]` while idle for the same handoff as
   automatic compaction. Main and coding-child compaction are cancelable, with a
   10-minute deadline; `/btw` does not compact. Failed or interrupted main turns

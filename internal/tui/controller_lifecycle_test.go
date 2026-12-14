@@ -166,11 +166,9 @@ func TestControllerComposerSubmissionSnapshotsDisplayedOperation(t *testing.T) {
 		name              string
 		busy, command     bool
 		observedOperation uint64
-		modifiers         tcell.ModMask
 	}{
 		{name: "idle"},
 		{name: "steer", busy: true, observedOperation: 1},
-		{name: "alt enter", busy: true, observedOperation: 1, modifiers: tcell.ModAlt},
 		{name: "history command", busy: true, command: true, observedOperation: 1},
 		{name: "unrendered new turn", busy: true},
 		{name: "unrendered completion", observedOperation: 1},
@@ -178,7 +176,7 @@ func TestControllerComposerSubmissionSnapshotsDisplayedOperation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &frontendController{draft: newComposer("  preserved input  "), view: newTranscript(), busy: tc.busy, commandBusy: tc.command}
 			c.observedOperationID, c.observedGeneration = tc.observedOperation, 17
-			got := c.handleComposerKey(tcell.NewEventKey(tcell.KeyEnter, "", tc.modifiers))
+			got := c.handleComposerKey(tcell.NewEventKey(tcell.KeyEnter, "", 0))
 			if !got.ready || got.text != "  preserved input  " || got.operationID != tc.observedOperation || got.generation != 17 {
 				t.Fatalf("submission snapshot = %+v", got)
 			}

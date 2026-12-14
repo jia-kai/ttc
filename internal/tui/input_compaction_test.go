@@ -146,7 +146,7 @@ func TestAutomaticCompactionRetainsSteeredAttachmentSnapshots(t *testing.T) {
 	if frame := u.wait(t, "> "+texts[2]); !strings.Contains(frame, "1 attachments") {
 		t.Fatal("post-handoff cancellation did not restore the attachment", frame)
 	}
-	u.screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModAlt)
+	u.key(tcell.KeyEnter)
 	u.wait(t, "Steer · "+texts[2])
 	close(p.finishContinuation)
 	u.wait(t, "Input compaction response 2.")

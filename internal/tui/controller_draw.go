@@ -25,7 +25,7 @@ func (c *frontendController) setFullscreen(enabled bool) {
 		if c.copyView.anchor < len(c.copyView.blocks) {
 			block := c.copyView.blocks[c.copyView.anchor]
 			owner := block.owner
-			if owner < len(c.view.lines) && owner < len(c.copyView.lines) && c.view.lines[owner].id == c.copyView.lines[owner].id {
+			if owner < len(c.view.lines) && owner < len(c.copyView.lines) && c.view.lines[owner].sameSource(c.copyView.lines[owner]) {
 				source := c.copyView.anchorSource
 				for n := c.copyView.anchor - 1; n >= 0 && c.copyView.blocks[n].owner == owner; n-- {
 					source += len(c.copyView.blocks[n].text)

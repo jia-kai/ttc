@@ -13,8 +13,8 @@ import (
 func TestHelpSendShortcuts(t *testing.T) {
 	for _, want := range []string{
 		"Plain-mode messages also steer active main work.",
-		"**Enter / Alt+Enter while idle** — Start a normal turn.",
-		"**Enter / Alt+Enter while busy** — Steer the active main turn",
+		"**Enter while idle** — Start a normal turn.",
+		"**Enter while busy** — Steer the active main turn",
 		"**Ctrl+Up** or **/cancel-steer**",
 		"**Up / Down** — Select command or path suggestions",
 		"**Foreground shells** — Delay steer delivery",

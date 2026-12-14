@@ -22,6 +22,101 @@ import (
 	"ttc/internal/workspace"
 )
 
+func TestReasoningRowsLiveReplayAndClick(t *testing.T) {
+	state := &llm.ReplayState{Provider: "openai", Version: 1, Items: []json.RawMessage{
+		json.RawMessage(`{"type":"message","content":[{"type":"output_text","text":"answer"}]}`),
+		json.RawMessage(`{"type":"reasoning","summary":[{"type":"summary_text","text":"Checking\ninputs"},{"type":"summary_text","text":"More details"}],"encrypted_content":"opaque","content":[{"type":"reasoning_text","text":"hidden"}]}`),
+		json.RawMessage(`{"type":"reasoning","content":[{"type":"reasoning_text","text":"a"},{"type":"reasoning_text","text":"界"}]}`),
+	}}
+	message := &llm.Message{Type: llm.TypeAssistant, RequestID: 5, Content: "answer", State: state}
+	store, err := history.Open(filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	sid := history.NewID("session")
+	turn, _, err := store.StartSession(sid, t.TempDir(), llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}, llm.Message{Type: llm.TypeUserInput, Content: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.Append(sid, turn, "main", "message", "assistant", true, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := inspectionController(&replayHistory{historyReader: store, replay: history.Replay{Rows: []history.ReplayRow{{ID: id, Actor: "main", Message: message}}}})
+	c.sidebar = newSidebar()
+	c.screen = newTestScreen(t)
+	if err := c.screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer c.screen.Fini()
+	event := session.Event{Kind: "assistant", Actor: "main", RequestID: 5, EntryID: id, Text: "answer", OutputItems: history.OutputItems(id, "main", state)}
+	if err := c.handleRuntimeEvent(event); err != nil {
+		t.Fatal(err)
+	}
+	live := append([]line(nil), c.view.lines...)
+	var output bytes.Buffer
+	c.frontend.Plain, c.frontend.Output = true, &output
+	c.replay(id)
+	if output.Len() != 0 {
+		t.Fatalf("plain replay printed %q", output.String())
+	}
+	c.frontend.Plain = false
+	if err := c.handleRuntimeEvent(event); err != nil {
+		t.Fatal(err)
+	}
+	if len(live) != 3 || !reflect.DeepEqual(c.view.lines, live) {
+		t.Fatalf("live=%+v replay=%+v", live, c.view.lines)
+	}
+	if !strings.Contains(live[1].text, "encrypted · 6 B · Checking inputs") || !strings.Contains(live[2].text, "2 chars") {
+		t.Fatalf("unexpected previews: %+v", live)
+	}
+	for _, width := range []int{14, 80} {
+		var found int
+		for y, row := range c.view.viewport(width, 25) {
+			if row.action != actionInspect {
+				continue
+			}
+			if found >= 2 || row.inspectID != id || row.inspectPart != found+2 || row.detail != "" {
+				t.Fatalf("incorrect saved target: %+v", row)
+			}
+			c.handleTranscriptMouse(tcell.NewEventMouse(1, y, tcell.Button1, 0))
+			want := []string{"More details", "a\n\n界"}[found]
+			if w := c.modal.window; w == nil || w.SourceAgent != "Main agent" || !strings.Contains(w.Text, want) || strings.Contains(w.Text, "opaque") || strings.Contains(w.Text, "hidden") {
+				t.Fatalf("bad reasoning inspector: %+v", w)
+			}
+			c.modal.clear()
+			found++
+		}
+		if found != 2 {
+			t.Fatalf("width %d: got %d reasoning rows", width, found)
+		}
+	}
+	c.focused = 1
+	c.handleComposerKey(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModAlt))
+	if err := draw(c.screen, drawState{view: c.view, sidebar: c.sidebar, focused: c.focused, fullscreen: true}); err != nil {
+		t.Fatal(err)
+	}
+	for y, row := range c.view.visible {
+		_, style, _ := c.screen.Get(0, y)
+		if style.HasReverse() != (row.inspectPart == 3) {
+			t.Fatalf("incorrect focus on row %d: %+v", y, row)
+		}
+	}
+	c.handleComposerKey(tcell.NewEventKey(tcell.KeyTab, "", 0))
+	if w := c.modal.window; w == nil || w.Text != "Content\na\n\n界" {
+		t.Fatalf("Tab opened wrong item: %+v", w)
+	}
+}
+
+func TestProjectedInspectionPages(t *testing.T) {
+	body := strings.Repeat("界", history.InspectionPageChars)
+	w := inspectionWindow(history.Inspection{Title: "Reasoning", Text: body + "tail"})
+	if w.pages == nil || w.Text != body || !w.movePage(true) || w.Text != "tail" || !w.movePage(false) || w.Text != body {
+		t.Fatal("incorrect projected inspection pages")
+	}
+}
+
 func TestPlainRequestRowIsOneLine(t *testing.T) {
 	c := inspectionController(nil)
 	var output bytes.Buffer

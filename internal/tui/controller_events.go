@@ -369,7 +369,10 @@ func (c *frontendController) handleRuntimeEvent(event session.Event) error {
 		item := c.attribute(directMessageLine(line{id: event.EntryID}, llm.Message{Type: llm.TypeAssistant, Content: event.Text, RequestID: event.RequestID}, nil), event.Actor)
 		index, streamed := c.view.requests[event.RequestID]
 		streamed = streamed && !c.view.lines[index].complete
-		if c.view.publish(item, "", false) && c.frontend.Plain {
+		if !c.view.publish(item, "", false) {
+			break
+		}
+		if c.frontend.Plain {
 			if item.compactResponse {
 				fmt.Fprintln(c.frontend.Output, render.SubagentResponse(event.Actor, c.nameForActor(event.Actor), item.speaker, event.Text, 500, false))
 			} else if streamed {
@@ -377,6 +380,9 @@ func (c *frontendController) handleRuntimeEvent(event session.Event) error {
 			} else {
 				fmt.Fprintln(c.frontend.Output, c.plainActor(event.Actor, item.speaker+" · "+event.Text))
 			}
+		}
+		for _, output := range event.OutputItems {
+			c.addActor(streamLine(output), output.Actor)
 		}
 		if c.graphicsWarning != "" {
 			hasMath := false

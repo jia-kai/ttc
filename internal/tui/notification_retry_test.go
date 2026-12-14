@@ -256,7 +256,7 @@ func TestNotificationCompactionInterruptionPausesUntilExplicitPrompt(t *testing.
 	assertNotificationRetryPaused(t, u, p, 2)
 	const retry = "Retry after interruption"
 	u.typeText(retry)
-	u.screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModAlt)
+	u.key(tcell.KeyEnter)
 	u.wait(t, "Pending notices delivered.")
 	u.wait(t, "Turn complete")
 	requests := p.snapshot()

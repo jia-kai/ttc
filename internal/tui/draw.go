@@ -109,7 +109,7 @@ func draw(s tcell.Screen, frame drawState) error {
 		if all[i].system {
 			st = st.Foreground(tcell.GetColor(render.LavenderColor))
 		}
-		if frame.focused >= 0 && frame.focused < len(frame.view.lines) && all[i].id != 0 && all[i].id == frame.view.lines[frame.focused].id {
+		if frame.focused >= 0 && frame.focused < len(frame.view.lines) && all[i].id != 0 && all[i].sameSource(frame.view.lines[frame.focused]) {
 			st = st.Reverse(true)
 		}
 		if strings.ContainsRune(all[i].text, '\U0010eeee') {

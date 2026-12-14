@@ -20,6 +20,31 @@ type inspectionFence struct {
 	midRow, plain bool
 }
 
+// inspectionWindow indexes already projected text once. Only the active page
+// is wrapped; changing pages never reloads or decodes the provider item.
+func inspectionWindow(in history.Inspection) *Window {
+	const limit = history.InspectionPageChars
+	if len(in.Text) > limit {
+		var starts []int
+		total := 0
+		for i := range in.Text {
+			if total%limit == 0 {
+				starts = append(starts, i)
+			}
+			total++
+		}
+		if len(starts) > 1 {
+			starts = append(starts, len(in.Text))
+			page := func(offset int) history.InspectionPage {
+				i := offset / limit
+				return history.InspectionPage{ID: in.ID, Actor: in.Actor, Kind: in.Kind, Type: in.Type, Title: in.Title, System: in.System, Markdown: in.Markdown, Structured: in.Structured, Supported: true, Offset: offset, Limit: limit, Total: total, Text: in.Text[starts[i]:starts[i+1]]}
+			}
+			return NewPagedWindow(page(0), func(offset int) (history.InspectionPage, error) { return page(offset), nil })
+		}
+	}
+	return &Window{Title: in.Title, Text: in.Text, System: in.System, Markdown: in.Markdown, Structured: in.Structured}
+}
+
 // NewPagedWindow displays retained history without loading or wrapping the whole
 // record. Load returns one bounded Unicode-character page at the given offset.
 func NewPagedWindow(page history.InspectionPage, load func(int) (history.InspectionPage, error)) *Window {

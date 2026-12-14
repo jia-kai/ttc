@@ -7,9 +7,10 @@ import (
 
 	"ttc/internal/llm"
 	"ttc/internal/prompts"
+	"ttc/internal/providers/openai/replay"
 )
 
-const replayVersion = 1
+const replayVersion = replay.Version
 
 // replayItems validates the native output against canonical history before
 // replaying it. Assistant phases, reasoning and original item IDs stay intact.

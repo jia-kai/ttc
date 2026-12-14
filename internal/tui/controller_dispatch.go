@@ -44,6 +44,11 @@ func (c *frontendController) handleKey(ev *tcell.EventKey) (next frontendSubmiss
 		}
 		c.flushPaste() // Ctrl+C observes the partially pasted draft, just like typing.
 	}
+	// Ignore Alt+Enter before any focused component can treat it as
+	// confirmation. Bracketed paste above still preserves literal newlines.
+	if ev.Key() == tcell.KeyEnter && ev.Modifiers()&tcell.ModAlt != 0 {
+		return next
+	}
 	if result, handled := c.handleGlobalKey(ev); handled {
 		return result
 	}

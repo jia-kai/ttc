@@ -21,6 +21,7 @@ type line struct {
 	revision            int64     // Latest source revision for a grouped request row.
 	action              rowAction // Explicit interaction; a saved identity alone never grants inspection.
 	inspectID           int64     // Inspection target, independent of the row's correlation identity.
+	inspectPart         int       // One-based output item within inspectID, or zero for the whole entry.
 	rawID               int64     // Optional separate exact-wire action for boundary rows.
 	human               bool
 	turnTime            string // Local HH:MM for an idle-submitted user input; empty for in-turn inputs.
@@ -39,6 +40,11 @@ type line struct {
 	image               *session.ImageSnapshot
 	assets              []placedImage
 }
+
+func (l line) sameSource(other line) bool {
+	return l.id == other.id && l.inspectPart == other.inspectPart
+}
+
 type input struct{ text string }
 type operationResult struct {
 	completion *session.TurnCompletion // Terminal row returned by a settled main turn; nil before admission.

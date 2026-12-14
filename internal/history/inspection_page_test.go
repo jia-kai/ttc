@@ -11,6 +11,33 @@ import (
 	"ttc/internal/render"
 )
 
+func TestOutputInspectionTargetsOnlySelectedItem(t *testing.T) {
+	s, v, turn, req := historyFixture(t)
+	text := strings.Repeat("界", InspectionPageChars) + "end"
+	state := &llm.ReplayState{Provider: "openai", Version: 1, Items: []json.RawMessage{
+		json.RawMessage(`{"type":"message"}`),
+		json.RawMessage(`{"type":"reasoning","summary":[{"type":"summary_text","text":"` + text + `"}],"encrypted_content":"opaque"}`),
+	}}
+	id, _, err := s.Assistant(v.ID, turn, "main", req, llm.Message{Type: llm.TypeAssistant, Content: "unrelated reply", State: state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := OutputItems(id, "main", state)
+	if len(rows) != 1 || len(rows[0].Title) > 1024 || len(rows[0].Actions) != 1 || rows[0].Actions[0].Part != 2 {
+		t.Fatal("expected one bounded row targeting the second output")
+	}
+	ctx := context.Background()
+	inspection, err := s.ReadOutputInspection(ctx, id, 2)
+	if err != nil || inspection.Actor != "main" || inspection.Text != "Summary\n"+text {
+		t.Fatal("incorrect output inspection", err)
+	}
+	for _, part := range []int{0, 1, 3} {
+		if _, err := s.ReadOutputInspection(ctx, id, part); err == nil {
+			t.Errorf("invalid part %d fell back to full inspection", part)
+		}
+	}
+}
+
 func TestInspectionPagesBoundLargeToolAndMessageBodies(t *testing.T) {
 	s, v, turn, req := historyFixture(t)
 	call := llm.ToolCall{ID: "large", Name: "read", Arguments: json.RawMessage(`{"path":"fixture.txt"}`)}

@@ -105,8 +105,8 @@
 - Parent/child requests may overlap without cycle limits. Require
   [tool batch ordering](tools.md#common-contracts); dependencies need later
   responses.
-- **Enter / Alt+Enter:** idle starts a normal turn; busy steers active main work
-  after response/tools settle, retaining the TTC turn. No native streaming/child
+- **Enter:** idle starts a normal turn; busy steers active main work after
+  response/tools settle, retaining the TTC turn. No native streaming/child
   steering. Recall the newest unadmitted steer with its attachment snapshots
   only into an empty composer.
 - **Esc, Esc:** interrupt request/foreground tools, leaving independent jobs
@@ -252,9 +252,9 @@
   past newest. Alt+Up/Down focuses conversation; dialogs own arrows.
 - Ctrl+U/D scroll half viewport. Ctrl+D never exits; at bottom it resumes
   follow. Scrolling anchors message/source offset through streams/resize.
-  Reaching bottom alone does not follow. Enter/Alt+Enter/prompt-submitting
-  commands follow again. Ctrl+C clears the draft and attachments, or exits and
-  cancels work if both are empty. Inspectors handle their own Ctrl+U/D.
+  Reaching bottom alone does not follow. Enter and prompt-submitting commands
+  follow again. Ctrl+C clears the draft and attachments, or exits and cancels
+  work if both are empty. Inspectors handle their own Ctrl+U/D.
 - Require a frozen fullscreen copy view while runtime continues, with preserved
   reading anchor and live-view restoration.
   [Terminal rendering ownership](design.md#terminal-rendering-ownership) defines
@@ -281,7 +281,7 @@
 
 | Action                   | Key / command              |
 | ------------------------ | -------------------------- |
-| Send idle / steer busy   | Enter or Alt+Enter         |
+| Send idle / steer busy   | Enter                      |
 | Recall pending steer     | Ctrl+Up or `/cancel-steer` |
 | Newline                  | Shift+Enter                |
 | Scroll input down / up   | Ctrl+J / Ctrl+K            |

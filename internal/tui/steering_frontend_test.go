@@ -9,19 +9,30 @@ import (
 	"ttc/internal/llm"
 )
 
-func TestEnterAndAltEnterSendWhenIdleAndSteerWhenBusy(t *testing.T) {
+func TestAltEnterDoesNotSubmit(t *testing.T) {
+	for _, ev := range []*tcell.EventKey{
+		tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModAlt),
+		tcell.NewEventKey(tcell.KeyRune, "m", tcell.ModAlt|tcell.ModCtrl),
+		tcell.NewEventKey(tcell.KeyRune, "j", tcell.ModAlt|tcell.ModCtrl),
+	} {
+		c := pasteTestController()
+		c.draft.set("draft")
+		for _, busy := range []bool{false, true} {
+			c.busy = busy
+			if next := c.handleKey(ev); next.ready || c.draft.text != "draft" {
+				t.Fatalf("%v changed or submitted draft (busy=%v)", ev, busy)
+			}
+		}
+	}
+}
+
+func TestEnterSendsWhenIdleAndSteersWhenBusy(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		key   tcell.Key
-		text  string
-		mods  tcell.ModMask
 		await bool
 	}{
-		{"enter", tcell.KeyEnter, "", 0, false},
-		{"modified_enter", tcell.KeyEnter, "", tcell.ModAlt, false},
-		{"before_indefinite_await", tcell.KeyEnter, "", tcell.ModAlt, true},
-		{"legacy_cr", tcell.KeyRune, "m", tcell.ModAlt | tcell.ModCtrl, false},
-		{"legacy_lf", tcell.KeyRune, "j", tcell.ModAlt | tcell.ModCtrl, false},
+		{"enter", false},
+		{"before_indefinite_await", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			first := llm.ScriptResponse{Prefix: "user: start", Text: "First boundary settles"}
@@ -36,14 +47,14 @@ func TestEnterAndAltEnterSendWhenIdleAndSteerWhenBusy(t *testing.T) {
 			}}, ready: make(chan struct{}), release: make(chan struct{})}
 			u := newQuestionTestUI(t, p)
 			u.typeText("start")
-			u.screen.EventQ() <- tcell.NewEventKey(tc.key, tc.text, tc.mods)
+			u.key(tcell.KeyEnter)
 			select {
 			case <-p.ready:
 			case <-time.After(3 * time.Second):
 				t.Fatal("request did not start")
 			}
 			u.typeText("first steer")
-			u.screen.EventQ() <- tcell.NewEventKey(tc.key, tc.text, tc.mods)
+			u.key(tcell.KeyEnter)
 			u.wait(t, "Steer · first steer")
 			u.typeText("change direction")
 			u.key(tcell.KeyEnter)

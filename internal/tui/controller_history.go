@@ -76,10 +76,14 @@ func (c *frontendController) addActor(item line, actor string) {
 
 // inspectionShowsSource applies the same provenance policy to small and paged records.
 func inspectionShowsSource(kind, eventType string) bool {
-	return kind == "tool_call" || kind == "tool_result" || eventType == "job_completion" || eventType == "presentation_stream"
+	return kind == "tool_call" || kind == "tool_result" || eventType == "job_completion" || eventType == "presentation_stream" || eventType == "output_item"
 }
 
 func (c *frontendController) inspectSaved(id int64) {
+	c.inspectTarget(id, 0)
+}
+
+func (c *frontendController) inspectTarget(id int64, part int) {
 	c.esc, c.viewChord = false, false
 	historyView := c.modal.history
 	c.modal.clear()
@@ -89,7 +93,7 @@ func (c *frontendController) inspectSaved(id int64) {
 		c.add("Inspection failed: entry ID must be positive", 0)
 		return
 	}
-	if !c.frontend.Plain {
+	if !c.frontend.Plain && part == 0 {
 		page, err := c.history.InspectPage(c.ctx, id, 0, history.InspectionPageChars)
 		if err != nil {
 			c.add("Inspection failed: "+err.Error(), 0)
@@ -108,7 +112,7 @@ func (c *frontendController) inspectSaved(id int64) {
 			return
 		}
 	}
-	if c.renderer != nil {
+	if c.renderer != nil && part == 0 {
 		snapshot, err := c.frontend.Runtime.ImageForEntry(id)
 		if err == nil && snapshot != nil {
 			load, err := c.renderer.loadSource(imageSource{id: snapshot.ID, path: snapshot.Path, file: snapshot.Snapshot})
@@ -122,7 +126,13 @@ func (c *frontendController) inspectSaved(id int64) {
 			return
 		}
 	}
-	inspection, err := c.history.ReadInspection(c.ctx, id)
+	var inspection history.Inspection
+	var err error
+	if part != 0 {
+		inspection, err = c.history.ReadOutputInspection(c.ctx, id, part)
+	} else {
+		inspection, err = c.history.ReadInspection(c.ctx, id)
+	}
 	if err != nil {
 		c.add("Error: "+err.Error(), 0)
 		return
@@ -130,7 +140,7 @@ func (c *frontendController) inspectSaved(id int64) {
 	if c.frontend.Plain {
 		fmt.Fprintln(c.frontend.Output, render.Clean(inspection.Text))
 	} else {
-		c.modal.window = &Window{Title: inspection.Title, Text: inspection.Text, System: inspection.System, Markdown: inspection.Markdown, Structured: inspection.Structured}
+		c.modal.window = inspectionWindow(inspection)
 		if inspectionShowsSource(inspection.Kind, inspection.Type) {
 			c.sourceWindow(c.modal.window, inspection.Actor)
 		} else {
@@ -277,8 +287,10 @@ func (c *frontendController) openRow(item line) {
 	case actionAnswer:
 		c.inspect(item.inspectID)
 	case actionInspect:
-		c.inspectSaved(item.inspectID)
-		c.modal.requestHeader = item.id
+		c.inspectTarget(item.inspectID, item.inspectPart)
+		if item.revision > 0 {
+			c.modal.requestHeader = item.id
+		}
 		if c.modal.window != nil && item.rawID > 0 {
 			c.modal.window.Title = requestWindowTitle(c.modal.window.Title)
 			c.modal.window.boundaryRaw = item.rawID
@@ -465,6 +477,11 @@ func (c *frontendController) replay(tip int64) {
 			}
 		}
 		c.view.append(item)
+		if row.Message != nil {
+			for _, output := range history.OutputItems(row.ID, row.Actor, row.Message.State) {
+				c.view.append(c.attribute(streamLine(output), output.Actor))
+			}
+		}
 	}
 	if c.renderer != nil {
 		cards, err := c.frontend.Runtime.PendingImages()

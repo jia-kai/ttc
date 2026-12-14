@@ -303,7 +303,9 @@ path.write_text('Edited in external editor.\\nsecond line  \\n\\n \\t')
         send(b'/attach fixture file.txt\r')
         expect_screen('1 attachments')
         attachment.write_text('replaced on disk')
-        send(b'second steer\x1b\r')  # Alt+Enter
+        send(b'second\x1b\r steer')  # Legacy Alt+Enter must not submit the draft.
+        expect_screen('> second steer', '1 attachments')
+        send(b'\r')
         expect_screen('Steer · first steer', 'Steer · second steer')
         # Ctrl+Up must preserve a nonempty draft, then recall the newest
         # steer and its original snapshot once the composer is clear.
@@ -311,11 +313,11 @@ path.write_text('Edited in external editor.\\nsecond line  \\n\\n \\t')
         expect_screen('> draft!', 'Steer · second steer')
         send(b'\x03\x1b[1;5A')
         expect_screen('Steer · first steer', '> second steer', '1 attachments')
-        send(b' revised\x1b\r')
+        send(b' revised\r')
         expect_screen('Steer · second steer revised')
         send(b'/cancel-steer\r')
         expect_screen('Steer · first steer', '> second steer revised', '1 attachments')
-        send(b'\x1b\r')
+        send(b'\r')
         expect_screen('Steer · second steer revised')
         send(b'\x02')  # Ctrl+B releases the foreground tool without canceling its process.
         expect('Steering and promotion verified.')

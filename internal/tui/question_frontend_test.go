@@ -173,56 +173,54 @@ func TestQuestionFreeTextEnterAdvancesInFrontend(t *testing.T) {
 }
 
 func TestDismissedQuestionNormalInputRedirectsWithoutAnotherTurn(t *testing.T) {
-	for _, modifier := range []tcell.ModMask{0, tcell.ModAlt} {
-		t.Run(fmt.Sprint(modifier), func(t *testing.T) {
-			responses := questionScript()
-			responses[1] = llm.ScriptResponse{Prefix: "user: Do something else", Text: "Redirect received."}
-			u := newQuestionTestUI(t, &llm.Script{Responses: responses})
-			u.typeText("ask")
-			u.key(tcell.KeyEnter)
-			u.wait(t, "Choose a method?")
-			u.key(tcell.KeyEscape)
-			frame := u.wait(t, "What would you like to do instead?")
-			if strings.Contains(frame, "Waiting for answer") {
-				t.Fatal("stale question wait after dismissal", frame)
+	responses := questionScript()
+	responses[1] = llm.ScriptResponse{Prefix: "user: Do something else", Text: "Redirect received."}
+	u := newQuestionTestUI(t, &llm.Script{Responses: responses})
+	u.typeText("ask")
+	u.key(tcell.KeyEnter)
+	u.wait(t, "Choose a method?")
+	u.key(tcell.KeyEscape)
+	frame := u.wait(t, "What would you like to do instead?")
+	if strings.Contains(frame, "Waiting for answer") {
+		t.Fatal("stale question wait after dismissal", frame)
+	}
+	form := u.runtime.PendingQuestion()
+	if form == nil || !form.Dismissed {
+		t.Fatal(form)
+	}
+	// Local inspection must leave the form reopenable and not resume inference.
+	u.typeText("/jobs")
+	u.key(tcell.KeyEnter)
+	u.wait(t, "jobs · Esc closes")
+	if u.runtime.PendingQuestion() == nil {
+		t.Fatal("local command settled the question")
+	}
+	u.key(tcell.KeyEscape)
+	u.typeText("Do something")
+	u.screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModAlt)
+	u.typeText(" else")
+	u.key(tcell.KeyEnter)
+	u.wait(t, "Redirect received.")
+	u.wait(t, "Turn complete")
+	messages, err := u.runtime.Store.Messages(u.runtime.Current())
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirects, resultAt, inputAt := 0, -1, -1
+	for i, m := range messages {
+		if m.Type == llm.TypeToolResult && m.CallID == "q" {
+			if m.Content != "dismissed: true" {
+				t.Fatal("wrong question result", m.Content)
 			}
-			form := u.runtime.PendingQuestion()
-			if form == nil || !form.Dismissed {
-				t.Fatal(form)
-			}
-			// Local inspection must leave the form reopenable and not resume inference.
-			u.typeText("/jobs")
-			u.key(tcell.KeyEnter)
-			u.wait(t, "jobs · Esc closes")
-			if u.runtime.PendingQuestion() == nil {
-				t.Fatal("local command settled the question")
-			}
-			u.key(tcell.KeyEscape)
-			u.typeText("Do something else")
-			u.screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", modifier)
-			u.wait(t, "Redirect received.")
-			u.wait(t, "Turn complete")
-			messages, err := u.runtime.Store.Messages(u.runtime.Current())
-			if err != nil {
-				t.Fatal(err)
-			}
-			redirects, resultAt, inputAt := 0, -1, -1
-			for i, m := range messages {
-				if m.Type == llm.TypeToolResult && m.CallID == "q" {
-					if m.Content != "dismissed: true" {
-						t.Fatal("wrong question result", m.Content)
-					}
-					resultAt = i
-				}
-				if m.Type == llm.TypeUserInput && m.Content == "Do something else" {
-					redirects++
-					inputAt = i
-				}
-			}
-			if redirects != 1 || resultAt < 0 || inputAt <= resultAt || u.runtime.PendingQuestion() != nil {
-				t.Fatal("redirect lost/duplicated or out of order", messages)
-			}
-		})
+			resultAt = i
+		}
+		if m.Type == llm.TypeUserInput && m.Content == "Do something else" {
+			redirects++
+			inputAt = i
+		}
+	}
+	if redirects != 1 || resultAt < 0 || inputAt <= resultAt || u.runtime.PendingQuestion() != nil {
+		t.Fatal("redirect lost/duplicated or out of order", messages)
 	}
 }
 

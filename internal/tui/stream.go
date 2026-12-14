@@ -25,7 +25,7 @@ func streamLine(item messagestream.Item) line {
 		}
 		switch action.Kind {
 		case messagestream.Inspect:
-			row.action, row.inspectID = actionInspect, action.Target
+			row.action, row.inspectID, row.inspectPart = actionInspect, action.Target, action.Part
 		default:
 			continue
 		}

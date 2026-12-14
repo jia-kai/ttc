@@ -46,6 +46,7 @@ type Event struct {
 	Question        *QuestionForm                        // Snapshot for question lifecycle events; never persisted as a live handle.
 	Retry           *llm.Retry                           // Foreground retry backoff metadata; nil for background session naming.
 	StreamItem      *messagestream.Item                  // Provider-boundary presentation item; never model context.
+	OutputItems     []messagestream.Item                 // Inspectable parts of a committed assistant reply.
 	ChildCompletion *history.ChildCompletionPresentation // Source-backed human presentation, separate from canonical Text.
 }
 

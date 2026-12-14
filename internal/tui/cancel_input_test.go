@@ -206,7 +206,7 @@ func TestCancelSteerRestoresFullTextAndAttachmentSnapshots(t *testing.T) {
 			const suffix = "\n\tλ final line  "
 			original := "  original " + strings.Repeat("long text ", 24) + suffix
 			pasteCancelInput(u, original)
-			u.screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModAlt)
+			u.key(tcell.KeyEnter)
 			u.wait(t, "Steer · original")
 			for _, path := range []string{textPath, dirPath, imagePath} {
 				if err := os.RemoveAll(path); err != nil {

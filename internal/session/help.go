@@ -10,8 +10,8 @@ Keyboard shortcuts apply to the TUI. Plain-mode messages also steer active main 
 
 ## Send and stop
 
-- **Enter / Alt+Enter while idle** — Start a normal turn.
-- **Enter / Alt+Enter while busy** — Steer the active main turn after the LLM response and foreground tool batch finish; child agents are not steered.
+- **Enter while idle** — Start a normal turn.
+- **Enter while busy** — Steer the active main turn after the LLM response and foreground tool batch finish; child agents are not steered.
 - **Foreground shells** — Delay steer delivery until they finish or move to the background.
 - **Ctrl+Up** or **/cancel-steer** — Restore the newest pending steer and its attachment snapshots to an empty composer. Older steers stay pending. A steer already included in a model request cannot be recalled. In plain mode, /cancel-steer prints the returned text and paths to reattach.
 - **Shift+Enter** — Insert a newline if the terminal reports it distinctly from Enter; otherwise paste multiline text or use the external editor.
