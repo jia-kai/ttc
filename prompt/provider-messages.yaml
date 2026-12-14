@@ -1,5 +1,8 @@
 # Authored OpenAI inference diagnostics, including credential refresh failures.
 # Preserve exact printf slots, whitespace, wrapping, and safe diagnostic fragments.
+OpenAIQuotaRemaining: "%d%% %s left"
+OpenAIQuotaWeekly: weekly
+OpenAIQuotaDaily: daily
 OpenAIConflictingInputHandles: OpenAI request has both prefix and prepared input
 OpenAIForeignPreparedInput: OpenAI request has a foreign prepared input
 OpenAIChangedPreparedInput: OpenAI request input changed after preparation

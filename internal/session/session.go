@@ -85,6 +85,7 @@ type Runtime struct {
 	Tools             *tool.Registry       // Lifecycle-owned; not a frontend API. Configure fixtures before work.
 	defaultTools      []llm.ToolDefinition // Owned immutable default schemas for this runtime config; never aliases Tools.
 	searchConfig      tool.WebSearchConfig // Operator settings, excluded from model context/history.
+	subscriptionQuota func(context.Context) (string, error)
 	jobManager        atomic.Pointer[jobs.Manager]
 	coordinator       *SessionCoordinator // Owns live admission, publication and execution identities.
 	Emit              func(Event)         // Optional observer, configured before work. Coordinator dispatch invokes it outside shared locks.
@@ -136,9 +137,10 @@ type Runtime struct {
 // StartupOptions configures a runtime before any work starts. Without a
 // session ID, the runtime starts with an in-memory blank conversation.
 type StartupOptions struct {
-	AttachSession   string // Attach to a persisted session without forking it.
-	LoadSession     string // Open a persisted session as /load would; mutually exclusive with AttachSession.
-	DisableAutoName bool   // Do not automatically name new conversations.
+	SubscriptionQuota func(context.Context) (string, error) // Optional provider lookup, independent of inference.
+	AttachSession     string                                // Attach to a persisted session without forking it.
+	LoadSession       string                                // Open a persisted session as /load would; mutually exclusive with AttachSession.
+	DisableAutoName   bool                                  // Do not automatically name new conversations.
 }
 
 // New constructs a runtime. Loaded compaction-boundary notifications are queued
@@ -150,6 +152,7 @@ func New(ctx context.Context, store *history.Store, w *workspace.Manager, p Infe
 	ctx, cancel := context.WithCancel(ctx)
 	r := &Runtime{Store: store, Workspace: w, Provider: p, selection: selection, providerID: selection.Provider, Skills: catalog, searchConfig: search, Emit: emit, ctx: ctx, cancel: cancel, current: history.NewID("session"), autoName: !setup.DisableAutoName}
 	r.coordinator = newSessionCoordinator(r)
+	r.subscriptionQuota = setup.SubscriptionQuota
 	r.replaceAccounting(preparedAccounting{})
 	r.resetLiveWork()
 	if setup.AttachSession != "" {
@@ -239,6 +242,7 @@ func (r *Runtime) resetLiveWork() {
 	tool.AddTmuxRunStop(r.Tools, r.Workspace)
 	tool.AddWeb(r.Tools, httpClient(), r.searchConfig)
 	tool.AddSkills(r.Tools, r.Skills)
+	tool.AddSubscriptionQuota(r.Tools, r.subscriptionQuota)
 	r.addWakeupTools()
 	r.addAwaitTool()
 	r.addImageTool()

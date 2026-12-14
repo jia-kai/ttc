@@ -1,5 +1,7 @@
 # Authored tool-result and validation messages sent to the model.
 # Protocol keys and dynamic diagnostic values remain in Go.
+QuotaUnsupported: The active provider does not report subscription quota.
+QuotaUnavailable: Could not retrieve remaining subscription quota.
 ConversationExportActor: "conversation export requires an execution actor"
 ConversationExportFormat: "format must be markdown or jsonl"
 ConversationExportScope: "scope must be full or before_compaction"

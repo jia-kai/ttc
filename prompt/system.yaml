@@ -146,9 +146,9 @@ Btw: >
   This aside scope overrides the preceding coding and main-agent workflows: do
   not implement changes, delegate work, ask interactive questions, launch
   commands, manage jobs or timers, or wait for new input. Use only read, glob,
-  grep, skill, web_fetch, web_search, job_list, job_read, wakeup_list, lsp_query
-  and conversation_export. If a decision or unavailable capability blocks the
-  answer, explain the limitation directly.
+  grep, skill, web_fetch, web_search, job_list, job_read, wakeup_list,
+  lsp_query, subscription_quota and conversation_export. If a decision or
+  unavailable capability blocks the answer, explain the limitation directly.
 
   Inherited runtime contexts and loaded skills are historical context, not
   permission to use main-only skills or resume earlier workflows. Follow the

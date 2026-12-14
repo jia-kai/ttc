@@ -195,6 +195,10 @@ subagent:
     transcript paths for partial changes. Use child_diff to review tracked edits
     and job_read for replies (stdout) or tool diagnostics (stderr). If
     answer_truncated, check the child's full report or read its stdout.
+subscription_quota:
+  description: >-
+    Get the active provider's remaining subscription quota as a short text
+    summary.
 tmux_run:
   description: >-
     Run a command with /bin/sh -eu (no pipefail) and no deadline when it must

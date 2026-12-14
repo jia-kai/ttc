@@ -74,7 +74,7 @@ This reference records tool behavior, limits, and runtime boundaries. See
   skips unstarted calls and joins foreground workers. The next response receives
   all results by call ID. Turns/children have no cycle limit. Read-only calls
   are `read`, `glob`, `grep`, `skill`, `web_fetch`, `web_search`, `job_list`,
-  `job_read`, `wakeup_list` and `lsp_query`.
+  `job_read`, `wakeup_list`, `subscription_quota` and `lsp_query`.
 
 ## Saved presentation and live updates
 
@@ -800,6 +800,15 @@ return actionable errors without reviving old jobs.
 - The job's `workdir` is the workspace root. Queries use current disk contents,
   not unsaved editor buffers. A timeout cancels the request, not the server;
   server exit returns `job_not_running`.
+
+## Provider
+
+### `subscription_quota`
+
+Takes no arguments. Queries the active provider on demand and returns a short
+summary such as `75% 5h left, 90% weekly left`. OpenAI reports the primary and
+secondary subscription windows when available. Unsupported providers and failed
+lookups return errors rather than estimates.
 
 ## Web, images, and user input
 

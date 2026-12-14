@@ -36,7 +36,8 @@ func Module() providers.Module {
 			owner.Client = client
 			transport := NewAdapter(Config{Client: client, BaseURL: *endpoint, TokenSource: owner.AccessTokens, ResolveBinary: env.ResolveBinary})
 			components := providers.Components{
-				Inference: transport,
+				Inference:         transport,
+				SubscriptionQuota: transport.SubscriptionQuota,
 				Catalog: &providers.Catalog{Bind: func(ctx context.Context) (catalog.Binding, error) {
 					return bindCatalog(ctx, owner, transport)
 				}, CachePath: filepath.Join(env.DataDir, "openai-models.json")},

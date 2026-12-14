@@ -21,7 +21,7 @@ func readOnlyTool(name string) bool {
 	switch name {
 	case "tmux_run":
 		return false // Launch is ordered control work, never a concurrent read.
-	case "read", "glob", "grep", "skill", "web_fetch", "web_search", "job_list", "job_read", "wakeup_list", "lsp_query", "conversation_export", "child_diff":
+	case "read", "glob", "grep", "skill", "web_fetch", "web_search", "job_list", "job_read", "wakeup_list", "lsp_query", "conversation_export", "child_diff", "subscription_quota":
 		return true
 	}
 	return false

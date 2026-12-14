@@ -334,7 +334,7 @@ func runAgent(parent context.Context, opts launchOptions, factory providers.Fact
 			startupEasy = &easy
 		}
 	}
-	setup := session.StartupOptions{LoadSession: opts.load, DisableAutoName: opts.script != ""}
+	setup := session.StartupOptions{LoadSession: opts.load, DisableAutoName: opts.script != "", SubscriptionQuota: components.SubscriptionQuota}
 	runtime, e := session.New(ctx, store, w, p, selection, setup, catalog, searchConfig, nil)
 	if e != nil {
 		return e

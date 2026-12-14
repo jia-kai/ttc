@@ -14,6 +14,8 @@ container.
   original PNG/JPEG/single-frame GIF inputs and provider-supported documents.
 - Inspect saved request and tool details; in the tool inspector, press `M` for
   the exact text delivered to the model.
+- Ask how much [subscription quota](docs/tools.md#subscription_quota) remains
+  with the active provider.
 - Reads `AGENTS.md` and `.agents/skills`; bundles planning, tmux, LSP and
   configuration [skills](docs/tools.md#skill). No MCP, plugins or plan mode.
 

@@ -35,13 +35,16 @@ type Environment struct {
 }
 
 // Components separates operational dependencies. Inference is required;
-// Catalog and Authorize are optional. Notice is a non-secret startup message.
+// Catalog, Authorize and SubscriptionQuota are optional. Notice is a non-secret
+// startup message.
 type Components struct {
 	Inference Inference
-	Catalog   *Catalog
-	Authorize func(context.Context, auth.UI) error
+	// SubscriptionQuota returns one short, model-safe line of remaining quota.
+	SubscriptionQuota func(context.Context) (string, error)
+	Catalog           *Catalog
+	Authorize         func(context.Context, auth.UI) error
 	// Connections owns the provider-wide transport lifetime across inference,
-	// authorization and catalog requests. Nil means no managed connections.
+	// authorization, quota and catalog requests. Nil means no managed connections.
 	// The application must Close it after stopping provider operations.
 	Connections Connections
 	Notice      string
