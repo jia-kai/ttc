@@ -14,7 +14,7 @@ import (
 )
 
 // CurrentVersion is the schema version produced by Apply.
-const CurrentVersion = 16
+const CurrentVersion = 17
 
 // legacyMarker is the fixed schema-5 storage signature, not live model guidance.
 const legacyMarker = `The following user message is an original human input retained across compaction,
@@ -57,6 +57,7 @@ var upgrades = [...]struct {
 	{13, upgrade13},
 	{14, upgrade14},
 	{15, upgrade15},
+	{16, upgrade16},
 }
 
 // Apply runs ordered upgrades from MinimumVersion to CurrentVersion inside tx.

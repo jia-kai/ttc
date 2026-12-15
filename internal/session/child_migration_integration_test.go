@@ -95,6 +95,7 @@ func TestSchema7ChildCompletionMigrationThroughSessionAdmission(t *testing.T) {
 			// its version, so later migrations build their indexes from scratch.
 			if _, err := historytest.DB(t, r.Store).Exec(`ALTER TABLE sessions DROP COLUMN base_entry_id;
 				ALTER TABLE sessions DROP COLUMN base_session_id;
+				DROP TABLE request_audit_links;
 				DROP TABLE request_observations;
 				ALTER TABLE model_requests DROP COLUMN admission_entry_id;
 				ALTER TABLE model_requests DROP COLUMN system_prompt_entry_id;

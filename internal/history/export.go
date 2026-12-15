@@ -291,11 +291,21 @@ func snapshotDimensions(path string) imageDimensions {
 // separately delivered results and exact model text, including instruction text
 // and opaque provider state, through the selected cut. Overflow references are
 // kept as metadata without embedding disposable scratch contents.
+// Linked request captures are included without expanding summarized messages.
 // Pending calls never acquire a result committed after that cut.
 func (s *Store) TranscriptJSONL(session string, tip int64) ([]byte, error) {
 	entries, err := s.Branch(session, tip)
 	if err != nil {
 		return nil, err
+	}
+	// Linked captures predate the continuation's root. The physical branch
+	// already includes every newer capture, including any after the handoff.
+	if len(entries) != 0 && entries[0].Kind == "summary" {
+		audit, err := transcriptRows(s.db, transcriptAuditQuery+` AND selected.id<? ORDER BY e.id`, entries[len(entries)-1].ID, entries[0].ID)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(audit, entries...)
 	}
 	return s.transcriptJSONLEntries(entries)
 }
@@ -388,7 +398,7 @@ func (s *Store) ArchiveActorTranscript(session, actor string, pending *llm.Messa
 	if err != nil {
 		return "", err
 	}
-	entries, err := selectedActorEntries(context.Background(), s.db, session, actor, v.EntryTip)
+	entries, err := selectedActorEntries(context.Background(), s.db, session, actor, v.EntryTip, true)
 	if err != nil {
 		return "", err
 	}
@@ -419,14 +429,19 @@ func (s *Store) ArchiveActorTranscript(session, actor string, pending *llm.Messa
 	return s.writeArchive(session, text, exact)
 }
 
-const actorBranchQuery = `WITH RECURSIVE ancestry(id,parent_id) AS (
-		SELECT id,parent_id FROM entries WHERE id=?
-		UNION ALL
-		SELECT e.id,e.parent_id FROM ancestry a CROSS JOIN entries e WHERE e.id=a.parent_id AND e.id<a.id
-	) SELECT e.id,coalesce(e.parent_id,0),coalesce(e.source_id,0),coalesce(e.file_tip_id,0),e.session_id,coalesce(e.turn_id,''),e.actor_id,e.kind,coalesce(e.role,''),e.model_visible,e.content_json,e.created_ms,coalesce(e.main_turn_id,''),coalesce(e.undo_owner_turn_id,'')
+const transcriptOrigins = `SELECT e.id,coalesce(e.parent_id,0),coalesce(e.source_id,0),coalesce(e.file_tip_id,0),e.session_id,coalesce(e.turn_id,''),e.actor_id,e.kind,coalesce(e.role,''),e.model_visible,e.content_json,e.created_ms,coalesce(e.main_turn_id,''),coalesce(e.undo_owner_turn_id,'')
 	FROM ancestry a CROSS JOIN entries selected CROSS JOIN entries e
-	WHERE selected.id=a.id AND e.id=coalesce(selected.source_id,selected.id)
-	AND (e.actor_id=? OR e.kind='summary') AND (?=0 OR e.kind='summary' OR (e.kind='status' AND json_extract(e.content_json,'$.type')='actor_compacted'))`
+	WHERE selected.id=a.id AND e.id=coalesce(selected.source_id,selected.id) `
+
+// Capture selection belongs to the frozen audit cut, never a summary's
+// predecessor cut: the latter can both miss late revisions and cross undo.
+const transcriptAuditQuery = boundaryAncestry + transcriptOrigins + `
+	AND e.kind='status' AND json_extract(e.content_json,'$.type')='presentation_stream'`
+
+const actorBranchQuery = selectedAncestry + transcriptOrigins + `
+	AND (e.actor_id=? OR e.kind='summary')
+	AND (?=0 OR e.kind='summary' OR (e.kind='status' AND json_extract(e.content_json,'$.type')='actor_compacted'))
+	AND (e.kind<>'status' OR json_extract(e.content_json,'$.type') IS NOT 'presentation_stream')`
 
 func actorBranchWith(q historyReader, session string, tip int64, actor string, boundariesOnly bool) ([]Entry, error) {
 	if err := validateHistoryTip(q, session, tip); err != nil {
@@ -437,7 +452,11 @@ func actorBranchWith(q historyReader, session string, tip int64, actor string, b
 	// work table so unrelated messages and opaque state are never materialized.
 	// CROSS JOIN pins ancestry -> selected -> canonical origin PK acquisition;
 	// statistics must not make SQLite scan the shared entry_source index first.
-	rows, err := q.Query(actorBranchQuery, tip, actor, boundariesOnly)
+	return transcriptRows(q, actorBranchQuery, tip, actor, boundariesOnly)
+}
+
+func transcriptRows(q historyReader, query string, args ...any) ([]Entry, error) {
+	rows, err := q.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

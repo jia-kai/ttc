@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-
 	"sort"
 	"strings"
 
@@ -53,7 +52,7 @@ func (s *Store) recordActorBoundary(session, turn, actor, sourceSession string, 
 			return errors.New(prompts.HistoryTranscriptTip)
 		}
 		if kind == "actor_compacted" {
-			entries, err := selectedActorEntries(context.Background(), tx, sourceSession, actor, sourceTip)
+			entries, err := selectedActorEntries(context.Background(), tx, sourceSession, actor, sourceTip, false)
 			if err != nil {
 				return err
 			}
@@ -74,18 +73,18 @@ func (s *Store) recordActorBoundary(session, turn, actor, sourceSession string, 
 	})
 }
 
-// selectedActorEntries follows only selected parent chains and summary cuts.
-// Summary source identity preserves ancestry through legacy copies and shared
-// bases; no session-wide source scan can admit abandoned sibling branches.
-func selectedActorEntries(ctx context.Context, q historyReader, session, actor string, tip int64) ([]Entry, error) {
+// selectedActorEntries follows selected parent chains and summary cuts. Exact
+// exports also follow audit ancestry once per actor or frozen aside prefix.
+func selectedActorEntries(ctx context.Context, q historyReader, session, actor string, tip int64, exact bool) ([]Entry, error) {
 	if strings.TrimSpace(actor) == "" {
 		return nil, errors.New(prompts.HistoryTranscriptActor)
 	}
 	type cut struct {
 		session, actor string
 		tip            int64
+		audit          bool
 	}
-	queue := []cut{{session, actor, tip}}
+	queue := []cut{{session, actor, tip, exact}}
 	seen := map[cut]bool{}
 	unique := map[int64]Entry{}
 	for len(queue) > 0 {
@@ -102,6 +101,15 @@ func selectedActorEntries(ctx context.Context, q historyReader, session, actor s
 		if err != nil {
 			return nil, err
 		}
+		if c.audit {
+			captures, err := transcriptRows(q, transcriptAuditQuery+` AND e.actor_id=?`, c.tip, c.actor)
+			if err != nil {
+				return nil, err
+			}
+			for _, e := range captures {
+				unique[e.EventSeq()] = e
+			}
+		}
 		for _, e := range branch {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -114,7 +122,7 @@ func selectedActorEntries(ctx context.Context, q historyReader, session, actor s
 					return nil, err
 				}
 				if err == nil {
-					queue = append(queue, cut{previous, c.actor, sourceTip})
+					queue = append(queue, cut{previous, c.actor, sourceTip, false})
 				}
 			}
 			if e.Actor != c.actor {
@@ -126,7 +134,7 @@ func selectedActorEntries(ctx context.Context, q historyReader, session, actor s
 					return nil, err
 				}
 				if boundary.Type == "actor_context_prefix" {
-					queue = append(queue, cut{boundary.Session, "main", boundary.Tip})
+					queue = append(queue, cut{boundary.Session, "main", boundary.Tip, exact})
 				}
 			}
 			unique[e.EventSeq()] = e
@@ -184,7 +192,7 @@ func (s *Store) WriteActorTranscript(ctx context.Context, w io.Writer, session, 
 		return err
 	}
 	defer closeSnapshot()
-	entries, err := selectedActorEntries(ctx, q, session, actor, tip)
+	entries, err := selectedActorEntries(ctx, q, session, actor, tip, format == "jsonl")
 	if err != nil {
 		return err
 	}

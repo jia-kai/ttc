@@ -277,7 +277,7 @@ func TestSchema11IncompleteAndNegativeUsageUnavailableWithoutChangingAudit(t *te
 	}
 }
 
-func TestSchema12FreshMigrationParity(t *testing.T) {
+func TestRequestSchemaFreshMigrationParity(t *testing.T) {
 	migrated := observationFixture(t)
 	applyCurrent(t, migrated)
 	fresh, err := sql.Open("sqlite", ":memory:")
@@ -299,6 +299,7 @@ func TestSchema12FreshMigrationParity(t *testing.T) {
 		`SELECT json_group_array(json_array("table","from","to",on_update,on_delete)) FROM (SELECT * FROM pragma_foreign_key_list('request_observations') ORDER BY "from")`,
 		`SELECT json_group_array(json_array(name,"unique",partial)) FROM (SELECT * FROM pragma_index_list('request_observations') ORDER BY name)`,
 		`SELECT json_group_array(name) FROM pragma_index_info('request_observation_request')`,
+		`SELECT sql FROM sqlite_schema WHERE name='request_audit_links'`,
 		`PRAGMA user_version`,
 	} {
 		if a, b := scalar(t, migrated, query), scalar(t, fresh, query); a != b {

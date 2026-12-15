@@ -53,7 +53,7 @@ func TestAutomaticCompactionPreservesLiveStateAndContinuesBeforeRequest(t *testi
 				r.routeMu.RUnlock()
 			}
 			saved, err := r.CurrentSession()
-			if err != nil || event.Continuation == nil || event.Continuation.EntryTip != saved.EntryTip {
+			if err != nil || event.Continuation == nil || event.Continuation.Source != saved.ReplaySource() {
 				t.Errorf("handoff event did not freeze the committed continuation: event=%+v saved=%+v err=%v", event, saved, err)
 			}
 		}

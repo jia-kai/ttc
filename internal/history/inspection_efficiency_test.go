@@ -12,7 +12,7 @@ import (
 
 func TestBoundaryCapturesQueryUsesAncestryLookups(t *testing.T) {
 	s, _, _, _ := historyFixture(t)
-	rows, err := s.db.QueryContext(context.Background(), "EXPLAIN QUERY PLAN "+boundaryCapturesQuery, 1, 1, 0, 1, 1, 1)
+	rows, err := s.db.QueryContext(context.Background(), "EXPLAIN QUERY PLAN "+boundaryCapturesQuery, 1, 1, 0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

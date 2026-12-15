@@ -202,7 +202,7 @@ func TestSchema13LegacyManualCopyMigratesAndForksWithoutHistoricalCopies(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(schema15ToolCalls + `ALTER TABLE sessions DROP COLUMN base_entry_id;
+	if _, err := db.Exec(resetToSchema15 + `ALTER TABLE sessions DROP COLUMN base_entry_id;
 		ALTER TABLE sessions DROP COLUMN base_session_id;
 		PRAGMA user_version=13;`); err != nil {
 		db.Close()
@@ -303,7 +303,7 @@ func TestSchema13LegacyManualCopyMigratesAndForksWithoutHistoricalCopies(t *test
 	if exported := transcriptEventIDs(t, exact); !reflect.DeepEqual(exported, sourceEvents) {
 		t.Fatal("legacy actor export lost/doubled original source identities", exported, sourceEvents)
 	}
-	replay, err := migrated.ReadReplay(ctx, legacy.ID, 0)
+	replay, err := migrated.savedReplay(ctx, legacy.ID, 0)
 	if err != nil || len(replay.Rows) == 0 {
 		t.Fatal("migrated manual copy replay failed", err)
 	}
@@ -324,7 +324,7 @@ func TestSchema13LegacyManualCopyMigratesAndForksWithoutHistoricalCopies(t *test
 	if err != nil || !reflect.DeepEqual(sharedContext, projected) {
 		t.Fatal("fork of migrated legacy copy changed input/accounting", err)
 	}
-	sharedReplay, err := migrated.ReadReplay(ctx, shared.ID, 0)
+	sharedReplay, err := migrated.savedReplay(ctx, shared.ID, 0)
 	if err != nil || !reflect.DeepEqual(sharedReplay, replay) {
 		t.Fatal("fork of migrated legacy copy changed replay", err)
 	}

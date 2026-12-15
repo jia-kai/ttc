@@ -45,14 +45,35 @@ func (s *Store) BoundaryCaptures(ctx context.Context, id int64) ([]BoundaryCaptu
 // Keep the bounded ancestry outermost. An ordinary JOIN lets SQLite scan every
 // entry in ID order to avoid a small sort, making one inspection depend on the
 // entire database size rather than the selected attempt.
-const boundaryCapturesQuery = boundaryAttemptAncestry + `SELECT e.id,e.content_json
- FROM ancestry a CROSS JOIN entries e ON e.id=a.id
+const attemptEvents = ` FROM ancestry a CROSS JOIN entries e ON e.id=a.id
  WHERE e.kind='status' AND json_extract(e.content_json,'$.type')='presentation_stream'
- AND json_extract(e.content_json,'$.request')=? AND json_extract(e.content_json,'$.attempt')=?
- AND json_extract(e.content_json,'$.direction') IN ('request','response','outcome') ORDER BY e.id`
+ AND json_extract(e.content_json,'$.request')=(SELECT request FROM target)
+ AND json_extract(e.content_json,'$.attempt')=(SELECT attempt FROM target)
+ AND json_extract(e.content_json,'$.direction') IN ('request','response','outcome')`
+
+const boundaryCapturesQuery = boundaryAttemptAncestry + `SELECT e.id,e.content_json` + attemptEvents + ` ORDER BY e.id`
+
+// LatestBoundaryRevision returns the newest capture for header through the
+// frozen audit cut at tip. A sibling branch's attempt is never a match.
+func (s *Store) LatestBoundaryRevision(ctx context.Context, tip, header int64) (int64, error) {
+	if header <= 0 || tip < header {
+		return 0, ErrNotFound
+	}
+	record, err := s.boundaryTarget(ctx, header)
+	if err != nil {
+		return 0, intentError("read request header", err)
+	}
+	if record.Direction != "request" {
+		return 0, ErrNotFound
+	}
+	var revision int64
+	err = s.db.QueryRowContext(ctx, boundaryAttemptAncestry+`SELECT max(e.id)`+attemptEvents+
+		` HAVING max(CASE WHEN a.header THEN e.id END)=?`, record.Request, record.Attempt, header-1, tip, header).Scan(&revision)
+	return revision, intentError("read latest request revision", err)
+}
 
 func (s *Store) boundaryCapturesAt(ctx context.Context, record boundaryRecord, tip int64) ([]BoundaryCapture, error) {
-	rows, err := s.db.QueryContext(ctx, boundaryCapturesQuery, record.Request, record.Attempt, 0, tip, record.Request, record.Attempt)
+	rows, err := s.db.QueryContext(ctx, boundaryCapturesQuery, record.Request, record.Attempt, 0, tip)
 	if err != nil {
 		return nil, err
 	}
@@ -268,11 +289,8 @@ func buildBoundaryLayout(ctx context.Context, sources []boundaryReadableSource, 
 	return layout, nil
 }
 
-// boundaryGroupPage pages compact readable capture artifacts. Only requested
-// chunks are loaded and authenticated, independently of cached layout metadata.
-func (s *Store) boundaryGroupPage(ctx context.Context, id int64, offset, limit int) (string, int, error) {
-	return s.boundaryReadablePage(ctx, id, offset, limit, false)
-}
+// Only requested chunks are loaded and authenticated, independently of cached
+// layout metadata.
 func (s *Store) boundaryReadablePage(ctx context.Context, id int64, offset, limit int, expanded bool) (string, int, error) {
 	layout, err := s.boundaryGroupLayout(ctx, id, expanded)
 	if err != nil {
@@ -307,15 +325,24 @@ func (layout *boundaryLayout) page(ctx context.Context, offset, limit int) (stri
 // JSON documents. Old captures lacking expanded/JSON artifacts use their saved
 // readable artifact and an explicit unavailable-JSON notice.
 func (s *Store) BoundaryExpandedPage(ctx context.Context, id int64, offset, limit int) (InspectionPage, error) {
-	page := InspectionPage{ID: id, Offset: offset, Limit: limit, Supported: true, LargeEnvelope: true, Kind: "status", Type: "presentation_stream"}
+	page := InspectionPage{ID: id, Offset: offset, Limit: limit, Kind: "status", Type: "presentation_stream"}
 	if id <= 0 || offset < 0 || limit < 1 || limit > InspectionPageChars {
 		return page, errors.New("invalid expanded boundary page")
 	}
-	if err := s.db.QueryRowContext(ctx, `SELECT actor_id,json_extract(content_json,'$.item.title'),coalesce(json_extract(content_json,'$.readable_version'),0)>0 FROM entries WHERE id=? AND kind='status' AND json_extract(content_json,'$.type')='presentation_stream'`, id).Scan(&page.Actor, &page.Title, &page.Structured); err != nil {
+	return s.boundaryInspectionPage(ctx, page, true)
+}
+
+func (s *Store) boundaryInspectionPage(ctx context.Context, page InspectionPage, expanded bool) (InspectionPage, error) {
+	const query = `SELECT actor_id,json_extract(content_json,'$.item.title'),
+ coalesce(json_extract(content_json,'$.readable_version'),0)>0,
+ json_extract(content_json,'$.direction')='outcome'
+ FROM entries WHERE id=? AND kind='status' AND json_extract(content_json,'$.type')='presentation_stream'`
+	if err := s.db.QueryRowContext(ctx, query, page.ID).Scan(&page.Actor, &page.Title, &page.Structured, &page.BoundaryTerminal); err != nil {
 		return page, err
 	}
-	text, total, err := s.boundaryReadablePage(ctx, id, offset, limit, true)
-	page.Text, page.Total = text, total
+	text, total, err := s.boundaryReadablePage(ctx, page.ID, page.Offset, page.Limit, expanded)
+	page.Text, page.Total, page.Supported, page.Markdown, page.JSON = text, total, true, false, false
+	page.LargeEnvelope = true // Never fall back to loading the full artifact.
 	return page, err
 }
 

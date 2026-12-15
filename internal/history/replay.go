@@ -4,13 +4,27 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"ttc/internal/llm"
 	"ttc/internal/messagestream"
+	"ttc/internal/render"
 )
 
-// Replay is a selected conversation's presentation, ordered for display. Name is
-// the session name at acquisition; Rows contain no storage ancestry or envelopes.
+// ReplaySource fixes a session's display name and selected entry tip together.
+// A zero Tip means an empty transcript, even for an unsaved session.
+type ReplaySource struct {
+	SessionID, Name string
+	Tip             int64
+}
+
+// ReplaySource snapshots the transcript selected by this session.
+func (s Session) ReplaySource() ReplaySource {
+	return ReplaySource{SessionID: s.ID, Name: s.Name, Tip: s.EntryTip}
+}
+
+// Replay is a selected conversation's presentation, ordered for display.
+// Rows contain no storage ancestry or envelopes.
 type Replay struct {
 	Name string
 	Rows []ReplayRow
@@ -32,88 +46,146 @@ type ReplayRow struct {
 	Message         *llm.Message
 	ChildCompletion *ChildCompletionPresentation
 	Stream          *messagestream.Item
+	Brief           bool // Display Label on one line.
 }
 
-// ReadReplay acquires presentation rows through one immutable selected cut.
-// A zero tip snapshots the current session tip exactly once (including an empty
-// session); an explicit tip excludes later tool results and stream revisions.
-// Tool details, instruction files, and native request payloads are not loaded.
-func (s *Store) ReadReplay(ctx context.Context, session string, explicitTip int64) (replay Replay, err error) {
-	defer func() { err = intentError(fmt.Sprintf("read session %s replay", session), err) }()
-	q := contextHistoryReader{ctx, s.db}
-	var current int64
-	if err := q.QueryRow("SELECT name,coalesce(active_entry_id,0) FROM sessions WHERE id=?", session).Scan(&replay.Name, &current); err != nil {
-		return Replay{}, err
-	}
-	tip := explicitTip
-	if tip == 0 {
-		tip = current
-	}
+const replayPreviewLimit = 4
+
+// Only events predating the root summary are previews: manual forks can
+// also preserve source identities. Fetch just the prefix read by ResponsePrefix
+// for previews, but keep tool references to pair calls across the handoff.
+const replayBranchQuery = selectedAncestry + `, handoff(seq) AS (
+	SELECT coalesce(max(coalesce(root.source_id,root.id)),0) FROM ancestry a CROSS JOIN entries root
+	WHERE a.parent_id IS NULL AND root.id=a.id AND root.kind='summary'
+) SELECT e.id,e.session_id,e.actor_id,e.kind,coalesce(e.role,''),e.created_ms,coalesce(e.source_id,0),coalesce(e.source_id < handoff.seq,0),
+	CASE WHEN e.kind IN ('tool_call','tool_result') THEN e.content_json
+		WHEN e.source_id < handoff.seq THEN NULL
+		WHEN e.kind='status' AND json_extract(e.content_json,'$.type') IN ('request_message','system_prompt','tool_stream') THEN NULL
+		ELSE e.content_json END,
+	CASE WHEN e.source_id < handoff.seq AND e.actor_id='main' THEN
+		CASE WHEN e.kind='message' AND json_extract(e.content_json,'$.type') IN ('user_input','assistant')
+			THEN substr(coalesce(json_extract(e.content_json,'$.user_text'),json_extract(e.content_json,'$.content')),1,256)
+		WHEN e.kind='status' AND json_extract(e.content_json,'$.type')='turn_end'
+			THEN substr(json_extract(e.content_json,'$.text'),1,256) END
+	END
+	FROM handoff CROSS JOIN ancestry a CROSS JOIN entries e WHERE e.id=a.id ORDER BY e.id DESC`
+
+type replayEntry struct {
+	Entry
+	callID string
+}
+
+// Scan newest first so only the latest selected result supersedes a tool
+// intent, and blank previews never displace a readable one. Both groups then
+// play forward: previews, followed by the summary and any subsequent work.
+func selectReplay(q historyReader, session string, tip int64) ([]ReplayRow, []replayEntry, error) {
 	if err := validateHistoryTip(q, session, tip); err != nil {
-		return Replay{}, err
+		return nil, nil, err
 	}
-	if tip == 0 {
+	rows, err := q.Query(replayBranchQuery, tip)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var previews []ReplayRow
+	var entries []replayEntry
+	completed := make(map[string]bool)
+	for rows.Next() {
+		var e replayEntry
+		var retained bool
+		var content, prefix []byte
+		if err := rows.Scan(&e.ID, &e.SessionID, &e.Actor, &e.Kind, &e.Role, &e.CreatedMS, &e.Source, &retained, &content, &prefix); err != nil {
+			return nil, nil, err
+		}
+		if content == nil {
+			if len(previews) == replayPreviewLimit || len(prefix) == 0 {
+				continue
+			}
+			label := render.ResponsePrefix(string(prefix))
+			if label == "" {
+				continue
+			}
+			if e.Kind == "message" {
+				label = e.Role + " · " + label
+			}
+			previews = append(previews, ReplayRow{ID: e.ID, Actor: e.Actor, Label: label, System: true, Brief: true})
+			continue
+		}
+		e.Content = content
+		if e.Kind == "tool_call" || e.Kind == "tool_result" {
+			var ref struct {
+				CallID string `json:"call_id"`
+			}
+			if err := json.Unmarshal(content, &ref); err != nil || ref.CallID == "" {
+				return nil, nil, fmt.Errorf("invalid tool reference in entry %d", e.ID)
+			}
+			e.callID = ref.CallID
+			if completed[e.callID] {
+				continue
+			}
+			if e.Kind == "tool_result" {
+				completed[e.callID] = true
+				if retained {
+					continue // Retained results close calls but don't replay them.
+				}
+			}
+		}
+		entries = append(entries, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	slices.Reverse(previews)
+	slices.Reverse(entries)
+	return previews, entries, nil
+}
+
+// ReplayAt projects one immutable cut, excluding later tool results and stream
+// revisions. A zero tip returns an empty replay without accessing storage.
+// Tool details, instruction files, and native request payloads are not loaded.
+func (s *Store) ReplayAt(ctx context.Context, source ReplaySource) (replay Replay, err error) {
+	defer func() { err = intentError(fmt.Sprintf("read session %s replay", source.SessionID), err) }()
+	replay.Name = source.Name
+	if source.Tip == 0 {
 		return replay, ctx.Err()
 	}
-	entries, err := branchWith(q, session, tip, false)
+	q := contextHistoryReader{ctx, s.db}
+	previews, entries, err := selectReplay(q, source.SessionID, source.Tip)
 	if err != nil {
 		return Replay{}, err
 	}
-	callIDs, results, err := replayToolResults(entries)
-	if err != nil {
-		return Replay{}, err
-	}
-	stream, err := s.StreamItems(ctx, tip)
-	if err != nil {
-		return Replay{}, err
-	}
-	for i, item := range stream {
-		if item.ID <= 0 || i > 0 && item.ID <= stream[i-1].ID {
-			return Replay{}, fmt.Errorf("stream items must have increasing saved entry IDs")
-		}
-	}
-	nextStream := 0
-	appendStream := func() {
-		item := stream[nextStream]
-		replay.Rows = append(replay.Rows, ReplayRow{ID: item.ID, Actor: item.Actor, Stream: &item})
-		nextStream++
-	}
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return Replay{}, err
-		}
-		for nextStream < len(stream) && stream[nextStream].ID < entry.ID {
-			appendStream()
-		}
-		if nextStream < len(stream) && stream[nextStream].ID == entry.ID {
-			appendStream()
-			continue
-		}
-		if entry.InternalEvent() {
-			continue
-		}
-		callID := callIDs[entry.ID]
-		if entry.Kind == "tool_call" && results[callID] != 0 || entry.Kind == "tool_result" && results[callID] != entry.ID {
-			continue
-		}
+	replay.Rows = previews
+	streams := streamGroups{}
+	for _, selected := range entries {
+		entry := selected.Entry
 		data, completion, err := loadViewPresentation(ctx, q, entry)
 		if err != nil {
 			return Replay{}, err
 		}
-		if data.Status.Type == "system_prompt" || data.Status.Type == "request_message" || data.Status.Type == "tool_stream" {
+		if data.Status.Type == "presentation_stream" {
+			item, fresh, err := streams.add(entry.ID, entry.Actor, entry.Content)
+			if err != nil {
+				return Replay{}, err
+			}
+			if fresh {
+				replay.Rows = append(replay.Rows, ReplayRow{ID: item.ID, Actor: item.Actor, Stream: item})
+			}
 			continue
 		}
+		if internalStatus(data.Status.Type) {
+			continue
+		}
+		execution := selected.callID != "" || data.Status.Type == "job_completion"
 		row := ReplayRow{
 			ID: entry.ID, Actor: entry.Actor,
-			System:     entry.Kind == "status" || entry.Role == "system",
-			Execution:  entry.Kind == "tool_call" || entry.Kind == "tool_result" || data.Status.Type == "job_completion",
-			ToolCallID: callID, ToolComplete: entry.Kind == "tool_result",
+			System:    !execution && (entry.Kind == "status" || entry.Role == "system"),
+			Execution: execution, Brief: execution,
+			ToolCallID: selected.callID, ToolComplete: entry.Kind == "tool_result",
 		}
 		if (entry.Kind == "message" || entry.Kind == "summary") && data.Message != nil {
 			message := *data.Message
-			switch message.Type {
-			case llm.TypeRuntimeContext, llm.TypeCompactionContext, llm.TypeSystemInstruction, llm.TypeDeveloperInstruction:
-				continue // Model-input snapshots are presented at request boundaries.
+			if entry.Kind == "message" && message.Type.IsContextSnapshot() {
+				continue
 			}
 			if entry.Kind == "message" && message.Type == llm.TypeUserInput {
 				message.InputTimeMS = entry.CreatedMS
@@ -129,31 +201,5 @@ func (s *Store) ReadReplay(ctx context.Context, session string, explicitTip int6
 		}
 		replay.Rows = append(replay.Rows, row)
 	}
-	for nextStream < len(stream) {
-		appendStream()
-	}
 	return replay, ctx.Err()
-}
-
-// Only selected results supersede an intent; the latest stored tool result may
-// belong to a later cut or an abandoned branch.
-func replayToolResults(entries []Entry) (map[int64]string, map[string]int64, error) {
-	results := make(map[string]int64)
-	callIDs := make(map[int64]string)
-	for _, entry := range entries {
-		if entry.Kind != "tool_call" && entry.Kind != "tool_result" {
-			continue
-		}
-		var ref struct {
-			CallID string `json:"call_id"`
-		}
-		if err := json.Unmarshal(entry.Content, &ref); err != nil || ref.CallID == "" {
-			return nil, nil, fmt.Errorf("invalid tool reference in entry %d", entry.ID)
-		}
-		callIDs[entry.ID] = ref.CallID
-		if entry.Kind == "tool_result" {
-			results[ref.CallID] = entry.ID
-		}
-	}
-	return callIDs, results, nil
 }

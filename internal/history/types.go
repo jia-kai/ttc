@@ -45,8 +45,12 @@ func (e Entry) InternalEvent() bool {
 	if json.Unmarshal(e.Content, &status) != nil {
 		return false
 	}
-	switch status.Type {
-	case "presentation_stream", "request_admitted", "request_finished", "job_state", "timer_state", "child_state", "turn_finished", "runtime_event", "compaction_started", "compaction_recovery", "file_changed":
+	return internalStatus(status.Type)
+}
+
+func internalStatus(typ string) bool {
+	switch typ {
+	case "presentation_stream", "request_audit_checkpoint", "request_admitted", "request_finished", "job_state", "timer_state", "child_state", "turn_finished", "runtime_event", "compaction_started", "compaction_recovery", "file_changed":
 		return true
 	}
 	return false

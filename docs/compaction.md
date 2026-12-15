@@ -133,6 +133,12 @@ pending input survive either handoff.
   Summary-first input is a projection, not global event order. Retained
   checkpoints stay undoable; pre-cut edits establish the continuation floor.
   Restoring just before a retained input uses its original checkpoint.
+- Interactive scrollback restarts at the latest main handoff, including on
+  reload. Up to four one-line previews of retained main prompts, replies and
+  turn endings precede the inspectable **Compaction context** row. Earlier
+  requests stay in the [audit history](design.md#inspectable-request-messages),
+  not scrollback. A request still in flight reappears on its next update. Use
+  `conversation_export` for earlier history.
 - Child handoff preserves ID/read-only policy, leaving main session/file
   tip/undo untouched. Validate pending guidance and the next runtime-notice
   batch under the publication gate without consuming either. Commit one

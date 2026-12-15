@@ -86,14 +86,25 @@ func TestAutomaticCompactionRefreshesConversationWithoutPopupAndPreservesDraft(t
 	u.wait(t, "> pending draft")
 	close(p.release)
 	frame := u.wait(t, "Continued after automatic compaction.")
-	if strings.Contains(frame, "Command result") || strings.Contains(frame, "older evidence") || !strings.Contains(frame, "> pending draft") {
-		t.Fatal("compaction failed to replace history or preserve the draft", frame)
+	if strings.Contains(frame, "Command result") || !strings.Contains(frame, "Compaction context") || !strings.Contains(frame, "> pending draft") {
+		t.Fatal("compaction failed to show the handoff or preserve the draft", frame)
 	}
 	if strings.Count(frame, "Continued after automatic compaction.") != 1 {
 		t.Fatal("continuation assistant rendered twice", frame)
 	}
-	u.wait(t, "Turn complete")
+	frame = u.wait(t, "Turn complete")
+	if strings.Count(frame, "older evidence") > 5 || strings.Contains(frame, "Initial task complete.") {
+		t.Fatal("compaction retained old scrollback", frame)
+	}
 	if u.runtime.Current() == before {
 		t.Fatal("UI did not use continuation")
 	}
+	for y, row := range strings.Split(frame, "\n") {
+		if strings.Contains(row, "Compaction context") {
+			u.screen.EventQ() <- tcell.NewEventMouse(3, y, tcell.Button1, 0)
+			u.wait(t, "Older notes summarized.")
+			return
+		}
+	}
+	t.Fatal("missing compaction row", frame)
 }

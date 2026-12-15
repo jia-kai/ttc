@@ -221,13 +221,17 @@ func (c *frontendController) handleOperationResult(result operationResult) error
 			return err
 		}
 	}
+	compaction := result.command == "/compact" || result.command == "/force-compact"
 	if result.err != nil {
 		c.add("Error: "+result.err.Error(), 0)
-		if result.command == "" || result.command == "/compact" || result.command == "/force-compact" {
+		if result.command == "" || compaction {
 			c.add("Auto-wake paused after failure/interruption; pending notifications remain queued. Send a prompt, successfully /compact, /force-compact or /load, or change session/model to resume.", 0)
 		}
 	} else if result.command != "" {
-		c.replay(0)
+		// Compaction already replayed its frozen cut in publication order.
+		if !compaction {
+			c.replayCurrent()
+		}
 		switch result.command {
 		case "/new", "/clear", "/load", "/branch", "/undo", "/redo":
 			c.syncFrame = true
@@ -265,15 +269,11 @@ func (c *frontendController) handleRuntimeEvent(event session.Event) error {
 	case "continuation":
 		// Rebuild the committed history before rendering subsequent coding
 		// events. Compaction keeps drafts, pending steers and live dialogs.
-		following, firstLine := c.view.followTail, c.view.firstLine
-		if event.Continuation == nil || event.Continuation.EntryTip <= 0 {
-			return fmt.Errorf("continuation event is missing its saved handoff tip")
+		if event.Continuation == nil || event.Continuation.Source.Tip <= 0 || event.Continuation.Source.SessionID != event.SessionID {
+			return fmt.Errorf("invalid continuation replay source")
 		}
-		c.replay(event.Continuation.EntryTip)
-		if !following {
-			c.view.followTail, c.view.firstLine = false, firstLine
-		}
-		if c.frontend.Plain {
+		c.replay(event.Continuation.Source)
+		if c.frontend.Plain && !event.Continuation.Manual {
 			fmt.Fprintln(c.frontend.Output, render.Clean(event.Continuation.Text))
 		}
 	case "btw_result":
@@ -420,7 +420,7 @@ func (c *frontendController) handleRuntimeEvent(event session.Event) error {
 	case "status", "wake", "resumed":
 		c.addActor(line{text: event.Text, id: event.EntryID, system: true}, event.Actor)
 	default:
-		if event.Kind == "message" && (event.MessageType == llm.TypeSystemInstruction || event.MessageType == llm.TypeDeveloperInstruction || event.MessageType == llm.TypeRuntimeContext || event.MessageType == llm.TypeCompactionContext) {
+		if event.Kind == "message" && event.MessageType.IsContextSnapshot() {
 			return nil
 		}
 		item := line{text: event.Text, id: event.EntryID, actor: event.Actor}

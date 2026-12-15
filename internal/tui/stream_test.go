@@ -57,7 +57,7 @@ func TestReasoningRowsLiveReplayAndClick(t *testing.T) {
 	live := append([]line(nil), c.view.lines...)
 	var output bytes.Buffer
 	c.frontend.Plain, c.frontend.Output = true, &output
-	c.replay(id)
+	c.replay(history.ReplaySource{SessionID: sid, Tip: id})
 	if output.Len() != 0 {
 		t.Fatalf("plain replay printed %q", output.String())
 	}
@@ -268,7 +268,7 @@ func TestUnifiedStreamLiveReloadAndReadableRawActions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	reload.replay(0)
+	reload.replayCurrent()
 	boundaryRows := func(c *frontendController) []line {
 		var rows []line
 		for _, row := range c.view.lines {

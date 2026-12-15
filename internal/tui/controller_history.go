@@ -1,12 +1,12 @@
 package tui
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 	"ttc/internal/history"
 	"ttc/internal/render"
+	"ttc/internal/session"
 )
 
 func (c *frontendController) add(text string, id int64) {
@@ -288,7 +288,7 @@ func (c *frontendController) openRow(item line) {
 		c.inspect(item.inspectID)
 	case actionInspect:
 		c.inspectTarget(item.inspectID, item.inspectPart)
-		if item.revision > 0 {
+		if c.modal.window != nil && item.revision > 0 {
 			c.modal.requestHeader = item.id
 		}
 		if c.modal.window != nil && item.rawID > 0 {
@@ -314,11 +314,21 @@ func (c *frontendController) inspectExecution(id int64) {
 	}
 }
 
+// A terminal outcome closes the attempt; retries have a new header. Raw
+// captures stay pinned even while the readable request is still running.
+func (c *frontendController) followingRequest() int64 {
+	w := c.modal.window
+	if w == nil || c.modal.raw != nil || w.pages == nil || w.pages.page.BoundaryTerminal {
+		return 0
+	}
+	return c.modal.requestHeader
+}
+
 // refreshRequestInspection keeps an open readable request in sync as native
 // response items complete. Raw captures are immutable and are not refreshed.
 func (c *frontendController) refreshRequestInspection(header, target int64) {
 	w := c.modal.window
-	if w == nil || c.modal.requestHeader != header || c.modal.raw != nil || w.pages == nil || target <= 0 {
+	if header <= 0 || c.followingRequest() != header || target <= 0 || target == w.pages.page.ID {
 		return
 	}
 	expanded := c.modal.expanded
@@ -429,41 +439,63 @@ func (c *frontendController) navigateBoundaryRaw(delta int) {
 	c.sourceWindow(c.modal.window, page.Actor)
 }
 
-// replay rebuilds entries and grouped stream revisions through one immutable
-// tip. Zero snapshots the current selected tip; continuation supplies its saved
-// handoff tip so queued later publications remain live, not prematurely replayed.
-func (c *frontendController) replay(tip int64) {
-	c.view.reset()
-	c.streamRows = map[int64]int{}
-	loaded, err := c.history.SubagentNames(c.ctx, c.frontend.Runtime.Current())
+func (c *frontendController) replayCurrent() {
+	saved, err := c.frontend.Runtime.CurrentSession()
 	if err != nil {
-		c.add("Subagent names failed: "+err.Error(), 0)
+		c.add("Session metadata failed: "+err.Error(), 0)
 		return
 	}
-	c.names = loaded
-	replay, err := c.history.ReadReplay(c.ctx, c.frontend.Runtime.Current(), tip)
-	if errors.Is(err, history.ErrNotFound) && tip == 0 {
-		// A blank runtime conversation has a stable identity but no history
-		// row until its first input. Runtime owns that lifecycle distinction.
-		if saved, metadataErr := c.frontend.Runtime.CurrentSession(); metadataErr == nil && saved.EntryTip == 0 {
-			replay, err = history.Replay{Name: saved.Name}, nil
-		}
-	}
+	// A session switch can change the actor namespace. Compaction preserves it.
+	c.names = map[string]string{}
+	c.replay(saved.ReplaySource())
+}
+
+// replay rebuilds the transcript at one frozen cut. Later publications stay live.
+func (c *frontendController) replay(source history.ReplaySource) {
+	c.view.reset()
+	c.streamRows = map[int64]int{}
+	tip := source.Tip
+	replay, err := c.history.ReplayAt(c.ctx, source)
 	if err != nil {
 		c.add("History presentation failed: "+err.Error(), 0)
 		return
 	}
 	c.sidebar.sessionName = replay.Name
+	// A final update queued on the predecessor may have been superseded by
+	// this handoff. Refresh only the open inspector, not the scrollback.
+	if header := c.followingRequest(); tip > 0 && header > 0 {
+		revision, err := c.history.LatestBoundaryRevision(c.ctx, tip, header)
+		if err != nil {
+			c.add("Inspection refresh failed: "+err.Error(), 0)
+		} else {
+			c.refreshRequestInspection(header, revision)
+		}
+	}
+	// Pin outstanding interactions once at the tail, even if the original
+	// tool rows are no longer in scrollback.
+	var cards []session.ImageCard
+	pinned := make(map[string]bool)
+	if c.renderer != nil {
+		cards, err = c.frontend.Runtime.PendingImages()
+		if err != nil {
+			c.add("Pending image display failed: "+err.Error(), 0)
+		}
+		for _, card := range cards {
+			pinned[card.Snapshot.ID] = true
+		}
+	}
 	for _, row := range replay.Rows {
+		if pinned[row.ToolCallID] {
+			continue
+		}
 		if row.Stream != nil {
 			c.streamRows[row.ID] = len(c.view.lines)
 			c.view.append(c.attribute(streamLine(*row.Stream), row.Actor))
 			continue
 		}
-		item := c.attribute(line{text: strings.TrimSuffix(row.Label, " · inspect"), id: row.ID, system: row.System}, row.Actor)
+		item := c.attribute(line{text: row.Label, id: row.ID, system: row.System, brief: row.Brief}, row.Actor)
 		if row.Execution {
-			item.action, item.inspectID = actionExecution, row.ID
-			item.markdown, item.brief, item.system = true, true, false
+			item.action, item.inspectID, item.markdown = actionExecution, row.ID, true
 		}
 		item.callID, item.complete = row.ToolCallID, row.ToolComplete
 		if row.Message != nil {
@@ -483,29 +515,8 @@ func (c *frontendController) replay(tip int64) {
 			}
 		}
 	}
-	if c.renderer != nil {
-		cards, err := c.frontend.Runtime.PendingImages()
-		if err != nil {
-			c.add("Pending image display failed: "+err.Error(), 0)
-		}
-		for _, card := range cards {
-			present := false
-			for i, item := range c.view.lines {
-				if item.image != nil && item.image.ID == card.Snapshot.ID {
-					present = true
-					break
-				}
-				if item.id == card.EntryID {
-					item = c.attribute(line{text: "**image_show** · " + render.Inline(card.Snapshot.Path), id: card.EntryID, action: actionExecution, inspectID: card.EntryID, callID: card.Snapshot.ID, markdown: true, brief: true, image: &card.Snapshot}, card.Snapshot.Actor)
-					c.view.replace(i, item)
-					present = true
-					break
-				}
-			}
-			if !present {
-				c.view.append(c.attribute(line{text: "**image_show** · " + render.Inline(card.Snapshot.Path), id: card.EntryID, action: actionExecution, inspectID: card.EntryID, callID: card.Snapshot.ID, markdown: true, brief: true, image: &card.Snapshot}, card.Snapshot.Actor))
-			}
-		}
+	for _, card := range cards {
+		c.view.append(c.attribute(line{text: "**image_show** · " + render.Inline(card.Snapshot.Path), id: card.EntryID, action: actionExecution, inspectID: card.EntryID, callID: card.Snapshot.ID, markdown: true, brief: true, image: &card.Snapshot}, card.Snapshot.Actor))
 	}
 	c.focused = len(c.view.lines) - 1
 	c.view.followTail = true

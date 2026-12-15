@@ -234,9 +234,11 @@ Use `/help` for the full keyboard and command guide.
   jobs without restarting or extending that deadline. Compaction preserves live
   jobs, subagents and timers; switching sessions or exiting cancels them.
 - **Compaction:** use `/compact [focus]` while idle for the same handoff as
-  automatic compaction. Main and coding-child compaction are cancelable, with a
-  10-minute deadline; `/btw` does not compact. Failed or interrupted main turns
-  pause automatic notification turns; see
+  automatic compaction. After a main handoff, interactive scrollback restarts
+  with up to four one-line previews. Open **Compaction context** to inspect the
+  summary. Main and coding-child compaction are cancelable, with a 10-minute
+  deadline; `/btw` does not compact. Failed or interrupted main turns pause
+  automatic notification turns; see
   [how to resume](docs/compaction.md#failure-policy).
 
 View a file directly without starting an agent session:

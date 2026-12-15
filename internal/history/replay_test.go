@@ -7,11 +7,159 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"ttc/internal/llm"
 	"ttc/internal/messagestream"
 	"ttc/internal/render"
 )
+
+func (s *Store) savedReplay(ctx context.Context, id string, tip int64) (Replay, error) {
+	saved, err := s.Session(id)
+	if err != nil {
+		return Replay{}, err
+	}
+	if tip != 0 {
+		saved.EntryTip = tip
+	}
+	return s.ReplayAt(ctx, saved.ReplaySource())
+}
+
+func TestReplayResetsAtLatestCompaction(t *testing.T) {
+	s, session, turn, _ := historyFixture(t)
+	recordStream(t, s, session, turn, "main", "context", `{}`)
+	appendAnswer := func(session Session, actor, text string) int64 {
+		t.Helper()
+		id, err := s.Append(session.ID, turn, actor, "message", "assistant", true, llm.Message{Type: llm.TypeAssistant, Content: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	appendAnswer(session, "main", "old answer")
+	cut := appendAnswer(session, "main/child_fixture", "child answer")
+	recordStream(t, s, session, turn, "main", "context", `{}`)
+	appendAnswer(session, "main", "tail")
+	first, err := s.continueFixture(session.ID, llm.NewCompactionContext("first summary"), cut, cut, []int64{session.EntryTip}, time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := appendAnswer(first, "main", "oldest preview")
+	for _, text := range []string{"one", "two", "three"} {
+		appendAnswer(first, "main", text)
+	}
+	end := appendAnswer(first, "main", strings.Repeat("large answer\n", 5000))
+	second, err := s.continueFixture(first.ID, llm.NewCompactionContext("second summary"), end, start, nil, time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordStream(t, s, second, turn, "main", "fresh", `{}`)
+	second.EntryTip = appendAnswer(second, "main", "new answer")
+	loaded, err := s.Load(second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, saved := range []Session{second, loaded} {
+		replay, err := s.savedReplay(t.Context(), saved.ID, saved.EntryTip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, row := range replay.Rows {
+			if row.Brief {
+				if !row.System || len(row.Label) > 280 || row.Message != nil || strings.Contains(row.Label, "\n") {
+					t.Fatal("invalid preview")
+				}
+				got = append(got, strings.Fields(row.Label)[2])
+			} else if row.Stream != nil {
+				got = append(got, "request")
+				if row.ID <= end {
+					t.Fatalf("stale stream identity: %+v", row.Stream)
+				}
+			} else if row.Message != nil {
+				got = append(got, row.Message.Content)
+			}
+		}
+		want := []string{"one", "two", "three", "large", "second summary", "request", "new answer"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		inspection, err := s.ReadInspection(t.Context(), replay.Rows[4].ID)
+		if err != nil || !strings.Contains(inspection.Text, "second summary") {
+			t.Fatalf("summary is not inspectable: %+v err=%v", inspection, err)
+		}
+	}
+}
+
+func TestReplayAtUsesFrozenSourceIncludingEmpty(t *testing.T) {
+	ctx := t.Context()
+	var store Store // No database, as for an unsaved session.
+	if replay, err := store.ReplayAt(ctx, ReplaySource{Name: "draft"}); err != nil || replay.Name != "draft" || len(replay.Rows) != 0 {
+		t.Fatal(replay, err)
+	}
+	s, session, _, _ := historyFixture(t)
+	source := ReplaySource{SessionID: session.ID, Name: "before", Tip: session.EntryTip}
+	if err := s.RenameSession(session.ID, "after"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Append(session.ID, "", "main", "status", "", false, map[string]string{"type": "turn_end", "text": "later"}); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := s.ReplayAt(ctx, source)
+	if err != nil || replay.Name != source.Name || len(replay.Rows) != 1 || replay.Rows[0].ID != source.Tip {
+		t.Fatal(replay, err)
+	}
+	source.Tip = 0
+	if replay, err := s.ReplayAt(ctx, source); err != nil || len(replay.Rows) != 0 {
+		t.Fatal("empty cut followed the live tip", replay, err)
+	}
+	if replay, err := s.savedReplay(ctx, session.ID, 0); err != nil || replay.Name != "after" || len(replay.Rows) != 2 {
+		t.Fatal("failed to snapshot live session", replay, err)
+	}
+}
+
+func TestReplayRetainedPreviewsUseAuthoredTextAndSkipAudit(t *testing.T) {
+	s, fixture, _, _ := historyFixture(t)
+	session := NewID("session")
+	authored := "question\n" + strings.Repeat("文", 500)
+	turn, start, err := s.StartSession(session, t.TempDir(), fixture.Model, llm.Message{
+		Type: llm.TypeUserInput, UserText: &authored, Content: strings.Repeat("attachment", 10000),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []string{"main", "main/child_fixture"} {
+		if _, err := s.Append(session, turn, actor, "status", "", false, map[string]string{"type": "turn_end", "text": actor + "\nfinished"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	end, err := s.Append(session, turn, "main", "message", "assistant", true, llm.Message{Type: llm.TypeAssistant, Content: " \n\t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	continued, err := s.continueFixture(session, llm.NewCompactionContext("summary"), end, start, nil, time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A legacy source-linked stream must not even reach stream decoding.
+	legacy, err := s.Append(continued.ID, turn, "main", "status", "", false, map[string]string{"type": "presentation_stream", "item": "not an item"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE entries SET source_id=? WHERE id=?", end, legacy); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := s.savedReplay(t.Context(), continued.ID, 0)
+	if err != nil || len(replay.Rows) != 3 || replay.Rows[2].Message == nil || replay.Rows[2].Message.Type != llm.TypeCompactionContext {
+		t.Fatal(replay, err)
+	}
+	for i, want := range []string{"user · " + render.ResponsePrefix(authored), "main finished"} {
+		row := replay.Rows[i]
+		if !row.Brief || !row.System || row.Label != want || row.Message != nil {
+			t.Fatalf("preview %d: got %+v, want %q", i, row, want)
+		}
+	}
+}
 
 func TestReadReplayDoesNotDuplicateMessageBodiesInLabels(t *testing.T) {
 	s, session, turn, _ := historyFixture(t)
@@ -32,7 +180,7 @@ func TestReadReplayDoesNotDuplicateMessageBodiesInLabels(t *testing.T) {
 		}
 		want[id] = message
 	}
-	replay, err := s.ReadReplay(context.Background(), session.ID, 0)
+	replay, err := s.savedReplay(context.Background(), session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +208,7 @@ func TestReadReplayToolSupersessionStaysWithinCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	cut := streamTip(t, s, session.ID)
-	before, err := s.ReadReplay(ctx, session.ID, 0)
+	before, err := s.savedReplay(ctx, session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +217,7 @@ func TestReadReplayToolSupersessionStaysWithinCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	frozen, err := s.ReadReplay(ctx, session.ID, cut)
+	frozen, err := s.savedReplay(ctx, session.ID, cut)
 	if err != nil || !reflect.DeepEqual(frozen, before) {
 		t.Fatalf("later stored result changed frozen pending presentation: before=%+v frozen=%+v err=%v", before, frozen, err)
 	}
@@ -83,15 +231,15 @@ func TestReadReplayToolSupersessionStaysWithinCut(t *testing.T) {
 		return out
 	}
 	pending := findTools(frozen)
-	if len(pending) != 1 || pending[0].ID != cut || pending[0].ToolCallID != call || pending[0].ToolComplete || !pending[0].Execution || !strings.Contains(pending[0].Label, "read") || strings.Contains(pending[0].Label, "tool_call") {
+	if len(pending) != 1 || pending[0].ID != cut || pending[0].ToolCallID != call || pending[0].ToolComplete || !pending[0].Execution || !pending[0].Brief || pending[0].System || !strings.Contains(pending[0].Label, "read") || strings.Contains(pending[0].Label, "tool_call") {
 		t.Fatalf("pending tool lacks typed presentation: %+v", pending)
 	}
-	current, err := s.ReadReplay(ctx, session.ID, 0)
+	current, err := s.savedReplay(ctx, session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	completed := findTools(current)
-	if len(completed) != 1 || completed[0].ID != result || completed[0].ToolCallID != call || !completed[0].ToolComplete || !completed[0].Execution || completed[0].Label != md.Summary {
+	if len(completed) != 1 || completed[0].ID != result || completed[0].ToolCallID != call || !completed[0].ToolComplete || !completed[0].Execution || !completed[0].Brief || completed[0].System || completed[0].Label != md.Summary {
 		t.Fatalf("selected result did not supersede intent: %+v", completed)
 	}
 }
@@ -116,7 +264,7 @@ func TestReadReplayOrdersStreamsAndFreezesGroupedRevisions(t *testing.T) {
 	}
 	response := save("response")
 	recordStream(t, s, session, turn, "main", "later", `{}`)
-	frozen, err := s.ReadReplay(ctx, session.ID, cut)
+	frozen, err := s.savedReplay(ctx, session.ID, cut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +280,7 @@ func TestReadReplayOrdersStreamsAndFreezesGroupedRevisions(t *testing.T) {
 	if !reflect.DeepEqual(streams, []messagestream.Item{header}) {
 		t.Fatalf("replay admitted a later header or revision: %+v", streams)
 	}
-	current, err := s.ReadReplay(ctx, session.ID, 0)
+	current, err := s.savedReplay(ctx, session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,11 +316,11 @@ func TestReadReplayFiltersStorageRecordsAndNormalizesInputTime(t *testing.T) {
 	if _, err := s.RecordSystemPrompt(session.ID, turn, "main", request, "not a transcript row"); err != nil {
 		t.Fatal(err)
 	}
-	job, err := s.Append(session.ID, turn, "main", "status", "", false, map[string]any{"type": "job_completion", "markdown": render.Markdown{Revision: 1, Summary: "Job done", Detail: "not loaded"}})
+	job, err := s.Append(session.ID, turn, "main", "status", "", false, map[string]any{"type": "job_completion", "markdown": render.Markdown{Revision: 1, Summary: "Job done · inspect", Detail: "not loaded"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	replay, err := s.ReadReplay(ctx, session.ID, 0)
+	replay, err := s.savedReplay(ctx, session.ID, 0)
 	if err != nil || replay.Name != "Replay fixture" || len(replay.Rows) != 2 {
 		t.Fatalf("unexpected replay rows: %+v err=%v", replay, err)
 	}
@@ -181,7 +329,7 @@ func TestReadReplayFiltersStorageRecordsAndNormalizesInputTime(t *testing.T) {
 	if err != nil || input.Message == nil || input.Message.Type != llm.TypeUserInput || input.Message.InputTimeMS != entry.CreatedMS {
 		t.Fatalf("input admission timestamp lost: %+v err=%v", input, err)
 	}
-	if completion.ID != job || completion.Label != "Job done" || !completion.Execution || completion.ToolCallID != "" {
+	if completion.ID != job || completion.Label != "Job done · inspect" || !completion.Execution || !completion.Brief || completion.System || completion.ToolCallID != "" {
 		t.Fatalf("job completion metadata lost: %+v", completion)
 	}
 }
@@ -194,41 +342,64 @@ func TestReadReplayRejectsInvalidCutsAndHandlesEmptySession(t *testing.T) {
 		session string
 		tip     int64
 	}{{session.ID, -1}, {session.ID, other.EntryTip}, {"missing", 0}, {session.ID, 1 << 50}} {
-		if _, err := s.ReadReplay(ctx, tc.session, tc.tip); err == nil {
+		if _, err := s.savedReplay(ctx, tc.session, tc.tip); err == nil {
 			t.Fatalf("invalid replay cut accepted: %+v", tc)
 		}
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := s.ReadReplay(canceled, session.ID, 0); !errors.Is(err, context.Canceled) {
+	if _, err := s.savedReplay(canceled, session.ID, 0); !errors.Is(err, context.Canceled) {
 		t.Fatalf("replay ignored cancellation: %v", err)
 	}
 	if _, err := s.db.Exec("UPDATE sessions SET active_entry_id=NULL WHERE id=?", session.ID); err != nil {
 		t.Fatal(err)
 	}
-	replay, err := s.ReadReplay(ctx, session.ID, 0)
+	replay, err := s.savedReplay(ctx, session.ID, 0)
 	if err != nil || len(replay.Rows) != 0 {
 		t.Fatalf("empty session replayed old entries: %+v err=%v", replay, err)
 	}
 }
 
-func TestReplayToolResultsSelectsOnlyLatestSelectedResult(t *testing.T) {
-	entries := []Entry{
-		{ID: 1, Kind: "tool_call", Content: []byte(`{"call_id":"call"}`)},
-		{ID: 2, Kind: "tool_result", Content: []byte(`{"call_id":"call"}`)},
-		{ID: 3, Kind: "tool_result", Content: []byte(`{"call_id":"call"}`)},
+func TestReplayRetainedToolSupersession(t *testing.T) {
+	s, session, turn, request := historyFixture(t)
+	call, err := s.CallIntent(session.ID, turn, "main", request, llm.ToolCall{ID: "provider", Name: "read", Arguments: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
 	}
-	ids, results, err := replayToolResults(entries[:1])
-	if err != nil || ids[1] != "call" || results["call"] != 0 {
-		t.Fatalf("result beyond selected cut superseded intent: %v %v %v", ids, results, err)
-	}
-	_, results, err = replayToolResults(entries)
-	if err != nil || results["call"] != 3 {
-		t.Fatalf("latest selected result not chosen: %v %v", results, err)
-	}
-	for _, content := range []string{`{`, `{}`, `{"call_id":""}`} {
-		if _, _, err := replayToolResults([]Entry{{ID: 4, Kind: "tool_call", Content: []byte(content)}}); err == nil {
-			t.Fatalf("invalid tool reference accepted: %s", content)
+	intent := streamTip(t, s, session.ID)
+	complete := func(session Session) int64 {
+		t.Helper()
+		id, err := s.CallResult(session.ID, turn, "main", call, json.RawMessage(`{}`), nil, nil, render.Markdown{Revision: 1, Summary: "done"}, true)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return id
+	}
+	result := complete(session)
+	continued, err := s.continueFixture(session.ID, llm.NewCompactionContext("summary"), result, intent, nil, time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := s.Branch(continued.ID, 0)
+	if err != nil || len(entries) != 3 {
+		t.Fatal(entries, err)
+	}
+	complete(continued)
+	latest := complete(continued)
+	for _, tc := range []struct{ tip, tool int64 }{{entries[1].ID, entries[1].ID}, {entries[2].ID, 0}, {latest, latest}} {
+		replay, err := s.savedReplay(t.Context(), continued.ID, tc.tip)
+		if err != nil || len(replay.Rows) == 0 || replay.Rows[0].ID != entries[0].ID {
+			t.Fatal(replay, err)
+		}
+		tools := replay.Rows[1:]
+		if tc.tool == 0 && len(tools) != 0 || tc.tool != 0 && (len(tools) != 1 || tools[0].ID != tc.tool || tools[0].ToolCallID != call) {
+			t.Fatalf("cut %d: expected only tool #%d, got %+v", tc.tip, tc.tool, tools)
+		}
+	}
+	if _, err := s.Append(continued.ID, turn, "main", "tool_call", "", false, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.savedReplay(t.Context(), continued.ID, 0); err == nil {
+		t.Fatal("invalid tool reference accepted")
 	}
 }

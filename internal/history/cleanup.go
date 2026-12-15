@@ -167,6 +167,7 @@ func deleteLineage(ctx context.Context, tx *sql.Tx, id string) (int64, error) {
 	const sessions = "SELECT id FROM sessions WHERE lineage_id=?"
 	queries := []string{
 		"DELETE FROM compactions WHERE continuation_id IN (" + sessions + ")",
+		"DELETE FROM request_audit_links WHERE entry_id IN (SELECT id FROM entries WHERE session_id IN (" + sessions + "))",
 		"DELETE FROM request_observations WHERE request_id IN (SELECT id FROM model_requests WHERE session_id IN (" + sessions + "))",
 		"DELETE FROM tool_records WHERE entry_id IN (SELECT id FROM entries WHERE session_id IN (" + sessions + "))",
 		"DELETE FROM file_changes WHERE session_id IN (" + sessions + ")",
@@ -217,6 +218,7 @@ var cleanupReferenceIndexes = [...]struct{ name, table, column string }{
 	{"cleanup_request_prompt", "model_requests", "system_prompt_entry_id"},
 	{"cleanup_observation_admission", "request_observations", "admission_entry_id"},
 	{"cleanup_observation_prompt", "request_observations", "system_prompt_entry_id"},
+	{"cleanup_request_audit_tip", "request_audit_links", "audit_tip_id"},
 }
 
 func indexCleanupReferences(ctx context.Context, tx *sql.Tx) error {

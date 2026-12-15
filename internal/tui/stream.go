@@ -45,15 +45,15 @@ func (c *frontendController) publishStream(item messagestream.Item) {
 			return
 		}
 		c.view.replace(index, row)
-		c.refreshRequestInspection(item.ID, row.inspectID)
-		return
+	} else {
+		c.streamRows[item.ID] = len(c.view.lines)
+		c.addActor(row, item.Actor)
 	}
-	c.streamRows[item.ID] = len(c.view.lines)
-	c.addActor(row, item.Actor)
+	c.refreshRequestInspection(item.ID, row.inspectID)
 }
 
-// directMessageLine preserves readable runtime text and offers inspection only
-// for persisted runtime notifications, independently of boundary captures.
+// directMessageLine offers inspection for saved notifications and compaction
+// summaries, independently of provider boundary captures.
 // A separately acquired child completion supplies human preview data; it never
 // replaces the canonical message or becomes model input.
 func directMessageLine(item line, message llm.Message, completion *history.ChildCompletionPresentation) line {
@@ -65,11 +65,12 @@ func directMessageLine(item line, message llm.Message, completion *history.Child
 		item.system, item.brief = false, false
 	}
 	item.action, item.inspectID = actionNone, 0
-	if message.Type == llm.TypeRuntimeNotification && item.id > 0 {
+	if (message.Type == llm.TypeRuntimeNotification || message.Type == llm.TypeCompactionContext) && item.id > 0 {
 		item.action, item.inspectID = actionInspect, item.id
 		if item.compactResponse {
 			item.action = actionAnswer
 		}
+		return item
 	}
 	switch message.Type.Presentation() {
 	case llm.PresentationInstruction, llm.PresentationContext:

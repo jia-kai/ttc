@@ -108,10 +108,23 @@ func TestRetainedInputsRepeatedCompactionUndoRedoBaseline(t *testing.T) {
 			t.Fatal("filesystem crossed the summarized baseline", string(got), want, err)
 		}
 	}
-	// Co-admitted steers share a restore boundary, as do ordinary checkpoints
-	// whose intervening work entered the summary. Exercise both reachable
-	// boundaries; all four retained entries above must still use the cut tip.
-	for checkpoint := range 2 {
+	// Each input has a distinct restore position at the same file baseline.
+	for checkpoint, text := range []string{"Second committed steer", "First committed steer", "Second ordinary prompt", "First ordinary prompt"} {
+		entries, err := r.Store.Branch(r.Current(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var latest int64
+		for _, entry := range entries {
+			for _, id := range originals {
+				if entry.EventSeq() == id {
+					latest = id
+				}
+			}
+		}
+		if latest != originals[text] {
+			t.Fatalf("expected to undo %q, got input %d", text, latest)
+		}
 		if _, err := r.Command("/undo"); err != nil {
 			t.Fatalf("checkpoint %d: %v", checkpoint, err)
 		}

@@ -263,6 +263,37 @@ func TestBoundaryAuditSurvivesCompaction(t *testing.T) {
 		t.Fatal(replay, err)
 	}
 }
+
+func TestReplayResumesCrossHandoffRequestOnFirstFreshRevision(t *testing.T) {
+	s, session, turn, request := historyFixture(t)
+	save := func(direction string) messagestream.Item {
+		t.Helper()
+		items, err := s.RecordBoundary(session.ID, turn, "main", request, "context", llm.BoundaryEvent{
+			Direction: direction, Attempt: 1, Payload: json.RawMessage(`{}`), Inspection: testInspection(direction),
+		})
+		if err != nil || len(items) != 1 {
+			t.Fatal(items, err)
+		}
+		return items[0]
+	}
+	header := save("request")
+	cut := streamTip(t, s, session.ID)
+	continued, err := s.continueFixture(session.ID, llm.NewCompactionContext("summary"), cut, cut+1, nil, time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session = continued
+	response, outcome := save("response"), save("outcome")
+	if header.ID != response.ID {
+		t.Fatal(header, response)
+	}
+	for _, want := range []messagestream.Item{response, outcome} {
+		replay, err := s.ReplayAt(t.Context(), ReplaySource{SessionID: session.ID, Tip: want.Revision})
+		if err != nil || len(replay.Rows) != 2 || !reflect.DeepEqual(replay.Rows[1].Stream, &want) {
+			t.Fatal(replay, err)
+		}
+	}
+}
 func TestBoundaryOwnershipAndValidation(t *testing.T) {
 	s, session, turn, request := historyFixture(t)
 	for _, event := range []llm.BoundaryEvent{{Attempt: 1, Direction: "invalid", Payload: json.RawMessage(`{}`)}, {Direction: "request", Payload: json.RawMessage(`{}`)}} {

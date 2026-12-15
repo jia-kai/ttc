@@ -1,4 +1,4 @@
-PRAGMA user_version = 16;
+PRAGMA user_version = 17;
 
 CREATE TABLE workspaces (
     id TEXT PRIMARY KEY NOT NULL,
@@ -91,6 +91,11 @@ CREATE TABLE request_observations (
     checkpoint_json TEXT CHECK (checkpoint_json IS NULL OR json_valid(checkpoint_json))
 );
 CREATE INDEX request_observation_request ON request_observations(request_id, completion_entry_id);
+CREATE TABLE request_audit_links (
+    entry_id INTEGER PRIMARY KEY REFERENCES entries(id),
+    audit_tip_id INTEGER NOT NULL REFERENCES entries(id),
+    CHECK (audit_tip_id < entry_id)
+);
 CREATE TABLE tool_calls (
     id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL REFERENCES sessions(id),

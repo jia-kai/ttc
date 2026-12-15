@@ -180,18 +180,16 @@ func (r *Runtime) compact(focus string, force bool) (string, error) {
 	return result.Text, nil
 }
 
-// Continuation presents a committed compaction handoff. EntryTip freezes both
-// history entries and grouped stream revisions in the event's SessionID before
-// any subsequent coding response or foreground terminal status is committed.
+// Continuation presents the committed handoff before any later actor updates.
 type Continuation struct {
-	EntryTip int64
-	Text     string
+	Source history.ReplaySource
+	Text   string
+	Manual bool // The command result owns summary presentation.
 }
 
 // compactContext shares the manual and automatic handoff. The main loop is
 // paused, but live children/jobs can append a tail until routeMu locks commit.
-// An active main turn publishes its continuation before releasing that lock;
-// idle manual compaction instead presents history through its command result.
+// Both paths publish the frozen continuation before releasing that lock.
 // pending is a persisted recovery warning required until coding succeeds.
 // force is a manual override of summary input-size preflight only.
 func (r *Runtime) compactContext(ctx context.Context, focus string, selection llm.Selection, pending *llm.Message, force bool) (result *Continuation, err error) {
@@ -243,7 +241,6 @@ func (r *Runtime) compactContext(ctx context.Context, focus string, selection ll
 		return nil, err
 	}
 	result = &Continuation{}
-	var automatic bool
 	e = r.Workspace.Admit(ctx, func() error {
 		r.orderMu.Lock()
 		defer r.orderMu.Unlock()
@@ -279,14 +276,14 @@ func (r *Runtime) compactContext(ctx context.Context, focus string, selection ll
 			return e
 		}
 		r.current = v.ID
-		automatic = r.activeTurn != ""
+		result.Manual = r.activeTurn == ""
 		r.mainContext = contextCursor{}
 		r.mainOutput = deliveredOutput{}
 		r.mainPrefix.Reset()
 		r.usage = usageFromEstimate(selection, estimate)
 		// CommitCompaction returns the committed tip while routing remains locked. No
 		// later coding, child or stream revision may extend this replay cut.
-		result.EntryTip = v.EntryTip
+		result.Source = v.ReplaySource()
 		result.Text = "## Compacted · " + v.Name + "\n\n" + compacted.summary
 		return nil
 	})
@@ -294,12 +291,9 @@ func (r *Runtime) compactContext(ctx context.Context, focus string, selection ll
 		return nil, e
 	}
 	r.emitReserved(publications, Event{Kind: "usage"})
-	if automatic {
-		// Fence post-handoff child publications as well as later main work.
-		// Publishing after routeMu unlock would allow a later event to appear
-		// before this replay, which would then erase its already-consumed row.
-		r.emitReserved(publications, Event{Kind: "continuation", Continuation: result})
-	}
+	// Waiting for command settlement or routeMu unlock could put a child
+	// update before this replay, erasing its already-consumed row.
+	r.emitReserved(publications, Event{Kind: "continuation", Continuation: result})
 	return result, nil
 }
 

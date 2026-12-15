@@ -27,12 +27,18 @@ type inspectorHistory struct {
 
 type replayHistory struct {
 	historyReader
-	replay history.Replay
-	tip    int64
+	replay                          history.Replay
+	source                          history.ReplaySource
+	queryTip, queryHeader, revision int64
 }
 
-func (h *replayHistory) ReadReplay(_ context.Context, _ string, tip int64) (history.Replay, error) {
-	h.tip = tip
+func (h *replayHistory) LatestBoundaryRevision(_ context.Context, tip, header int64) (int64, error) {
+	h.queryTip, h.queryHeader = tip, header
+	return h.revision, nil
+}
+
+func (h *replayHistory) ReplayAt(_ context.Context, source history.ReplaySource) (history.Replay, error) {
+	h.source = source
 	return h.replay, nil
 }
 
@@ -44,13 +50,15 @@ func TestReplayConsumesTypedRowsAndForwardsFrozenCut(t *testing.T) {
 	h := &replayHistory{replay: history.Replay{Name: "Typed replay", Rows: []history.ReplayRow{
 		{ID: 1, Actor: "main", Message: &llm.Message{Type: llm.TypeUserInput, Content: "Input", InputTimeMS: 123}},
 		{ID: 2, Actor: "main", Stream: &messagestream.Item{ID: 2, Actor: "main", Revision: 7, Title: "Saved request", Actions: []messagestream.Action{{Kind: messagestream.Inspect, Target: 7}}}},
-		{ID: 3, Actor: "main/child_fixture", Label: "Saved tool · inspect", Execution: true, ToolCallID: "call"},
+		{ID: 3, Actor: "main/child_fixture", Label: "Saved tool", Execution: true, Brief: true, ToolCallID: "call"},
+		{ID: 4, Actor: "main", Label: "Preview · inspect", Brief: true, System: true},
 	}}}
-	c := inspectionController(h)
-	c.sidebar = newSidebar()
-	c.replay(8)
-	if h.tip != 8 || c.sidebar.sessionName != h.replay.Name || len(c.view.lines) != 3 {
-		t.Fatalf("typed replay boundary not used: tip=%d name=%s rows=%+v", h.tip, c.sidebar.sessionName, c.view.lines)
+	c := newAsyncTestController(t, nil, nil)
+	c.history = h
+	want := history.ReplaySource{SessionID: c.frontend.Runtime.Current(), Name: "New session", Tip: 8}
+	c.replay(want)
+	if h.source != want || c.sidebar.sessionName != h.replay.Name || len(c.view.lines) != 4 {
+		t.Fatalf("typed replay boundary not used: source=%+v name=%s rows=%+v", h.source, c.sidebar.sessionName, c.view.lines)
 	}
 	stream, tool := c.view.lines[1], c.view.lines[2]
 	if c.streamRows[2] != 1 || stream.revision != 7 || stream.inspectID != 7 || stream.action != actionInspect {
@@ -59,17 +67,65 @@ func TestReplayConsumesTypedRowsAndForwardsFrozenCut(t *testing.T) {
 	if tool.text != "Saved tool" || tool.callID != "call" || tool.complete || tool.action != actionExecution || !tool.markdown || !tool.brief || tool.system || tool.subagentName != "Fixture" {
 		t.Fatalf("tool display metadata lost: %+v", tool)
 	}
-	c.replay(0)
-	if h.tip != 0 {
-		t.Fatalf("frontend resolved current tip outside history: %d", h.tip)
+	if preview := c.view.lines[3]; preview.text != "Preview · inspect" || !preview.brief || !preview.system || preview.action != actionNone {
+		t.Fatalf("preview metadata lost: %+v", preview)
+	}
+	c.replayCurrent()
+	want.Tip = 0
+	if h.source != want {
+		t.Fatalf("blank runtime source not forwarded: %+v", h.source)
 	}
 }
 
 func TestReplayPreservesUnpersistedConversation(t *testing.T) {
 	c := newAsyncTestController(t, nil, nil)
-	c.replay(0)
+	c.replayCurrent()
 	if len(c.view.lines) != 0 || c.sidebar.sessionName != "New session" {
 		t.Fatalf("blank conversation replay changed: name=%s rows=%+v", c.sidebar.sessionName, c.view.lines)
+	}
+}
+
+func TestOpenRequestFollowsContinuationRevisions(t *testing.T) {
+	pages := &inspectorHistory{page: history.InspectionPage{Supported: true, LargeEnvelope: true, Text: "running"}}
+	h := &replayHistory{historyReader: pages, revision: 5}
+	c := inspectionController(h)
+	c.sidebar = newSidebar()
+	request := func(header, revision int64) messagestream.Item {
+		return messagestream.Item{ID: header, Revision: revision, Actor: "main", Actions: []messagestream.Action{{Kind: messagestream.Inspect, Target: revision}}}
+	}
+	c.publishStream(request(1, 2))
+	c.openRow(c.view.lines[0])
+	pages.page.Text = "at handoff"
+	c.replay(history.ReplaySource{Tip: 6})
+	if h.queryTip != 6 || h.queryHeader != 1 || len(c.view.lines) != 0 || pages.page.ID != 5 || c.modal.window.Text != "at handoff" {
+		t.Fatal("handoff did not refresh the inspector independently of scrollback")
+	}
+	c.publishStream(request(7, 8))
+	if pages.page.ID != 5 {
+		t.Fatal("unrelated request refreshed the inspector")
+	}
+	pages.page.Text = "completed"
+	c.publishStream(request(1, 9))
+	if pages.page.ID != 9 || c.modal.window.Text != "completed" || len(c.view.lines) != 2 {
+		t.Fatal("open request did not follow live revision")
+	}
+}
+
+func TestRequestHandoffSkipsRedundantReads(t *testing.T) {
+	for _, tc := range []struct {
+		terminal   bool
+		wantHeader int64
+	}{{false, 1}, {true, 0}} {
+		pages := &inspectorHistory{page: history.InspectionPage{Supported: true, LargeEnvelope: true, BoundaryTerminal: tc.terminal, Text: "snapshot"}}
+		h := &replayHistory{historyReader: pages, revision: 5}
+		c := inspectionController(h)
+		c.sidebar = newSidebar()
+		c.publishStream(messagestream.Item{ID: 1, Revision: 5, Actor: "main", Actions: []messagestream.Action{{Kind: messagestream.Inspect, Target: 5}}})
+		c.openRow(c.view.lines[0])
+		c.replay(history.ReplaySource{Tip: 6})
+		if h.queryHeader != tc.wantHeader || len(pages.reads) != 1 || c.modal.window.Text != "snapshot" {
+			t.Fatalf("terminal=%v: queried header=%d reads=%v", tc.terminal, h.queryHeader, pages.reads)
+		}
 	}
 }
 
@@ -84,7 +140,7 @@ func TestReplayRetainsPendingToolAndReplacesWithResult(t *testing.T) {
 	c := inspectionController(u.runtime.Store)
 	c.frontend.Runtime = u.runtime
 	c.sidebar = newSidebar()
-	c.replay(0)
+	c.replayCurrent()
 	var pending line
 	for _, item := range c.view.lines {
 		if item.callID != "" {
@@ -110,7 +166,7 @@ func TestReplayRetainsPendingToolAndReplacesWithResult(t *testing.T) {
 	u.wait(t, "[Submit]")
 	u.key(tcell.KeyEnter)
 	u.wait(t, "Turn complete")
-	c.replay(0)
+	c.replayCurrent()
 	var completed []line
 	for _, item := range c.view.lines {
 		if item.callID == pending.callID {

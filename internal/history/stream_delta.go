@@ -117,8 +117,10 @@ func (s *Store) composeBoundary(lineage string, prefix string, parts []rawManife
 // boundaryNearestBase stops recursion at the first matching header, without
 // sorting or walking the prefix before that request. No admission cutoff applies.
 const boundaryNearestBase = `WITH RECURSIVE scope(actor,purpose) AS (VALUES(?,?)), ancestry(id,parent_id,matched) AS (
- SELECT e.id,e.parent_id,CASE WHEN e.kind='status' AND e.actor_id=(SELECT actor FROM scope) THEN coalesce(json_extract(e.content_json,'$.type')='presentation_stream' AND json_extract(e.content_json,'$.direction')='request' AND json_extract(e.content_json,'$.purpose')=(SELECT purpose FROM scope),0) ELSE 0 END FROM entries e WHERE e.id=?
- UNION ALL SELECT e.id,e.parent_id,CASE WHEN e.kind='status' AND e.actor_id=(SELECT actor FROM scope) THEN coalesce(json_extract(e.content_json,'$.type')='presentation_stream' AND json_extract(e.content_json,'$.direction')='request' AND json_extract(e.content_json,'$.purpose')=(SELECT purpose FROM scope),0) ELSE 0 END FROM entries e JOIN ancestry a ON e.id=a.parent_id WHERE NOT a.matched) `
+ SELECT e.id,` + auditParent + `,` + baseHeaderMatch + ` FROM entries e WHERE e.id=?
+ UNION ALL SELECT e.id,` + auditParent + `,` + baseHeaderMatch + ` FROM entries e JOIN ancestry a ON e.id=a.parent_id WHERE NOT a.matched) `
+
+const baseHeaderMatch = `CASE WHEN e.kind='status' AND e.actor_id=(SELECT actor FROM scope) THEN coalesce(json_extract(e.content_json,'$.type')='presentation_stream' AND json_extract(e.content_json,'$.direction')='request' AND json_extract(e.content_json,'$.purpose')=(SELECT purpose FROM scope),0) ELSE 0 END`
 
 func (s *Store) prepareRequestDelta(tip int64, p *PreparedBoundary) error {
 	var baseJSON []byte

@@ -86,8 +86,10 @@ runtime services or UI code.
   through the coordinator.
 - Runtime updates and settled results share an ordered, bounded event stream.
   Reserve space before routing commits and backpressure outside shared locks.
-  Shut down publication before joining producers. Continuation replay pins
-  entries and stream revisions to the handoff cut, not the latest storage state.
+  Shut down publication before joining producers. Startup, reload and handoff
+  project the same transcript from a session name and frozen history tip. A zero
+  tip is empty, including an unsaved session. Manual and automatic compaction
+  publish their committed tip before later updates can arrive.
 
 ## Rail layering
 
@@ -247,16 +249,19 @@ reconnect, retry eligibility and backoff.
   credentials, and don't synthesize native items from interrupted deltas. Raw
   and readable artifacts are each capped at 256 MiB; failed capture or
   persistence stops inference. Canonical history is independent of captures.
-- Each attempt has a stable row with immutable revision targets shared by live
-  inspection and replay. Default detail diffs ordered items against the
-  preceding same-actor/purpose request on selected ancestry, even across cache
-  identities. Bounded matching preserves duplicate occurrences; missing prior
-  item indexes or exhausted diff budgets give an explicit full baseline. Corrupt
-  referenced artifacts fail, rather than becoming an empty baseline. Readable
-  details show native items in neutral structured form with delta JSON; `E`
-  expands ordinary containers, `R` opens exact raw data, and `N`/`P` move among
-  the request, responses and outcome. Opaque values remain summarized outside
-  raw captures.
+- Each attempt has one stable header and immutable revisions. Compaction links
+  retained checkpoints to the latest preceding capture instead of copying
+  captures. Only audit reads follow these links, so undo and forks select the
+  right revisions without expanding scrollback or model input. At handoff, an
+  open readable inspector refreshes only its attempt; raw views stay pinned.
+- Default detail diffs ordered items against the preceding same-actor/purpose
+  request on selected ancestry, even across cache identities. Bounded matching
+  preserves duplicate occurrences; missing prior item indexes or exhausted diff
+  budgets give an explicit full baseline. Corrupt referenced artifacts fail,
+  rather than becoming an empty baseline. Readable details show native items in
+  neutral structured form with delta JSON; `E` expands ordinary containers, `R`
+  opens exact raw data, and `N`/`P` move among the request, responses and
+  outcome. Opaque values remain summarized outside raw captures.
 - Ordinary authored rows don't expose payload inspection. Runtime notices open
   saved details; child preview rows open the validated full answer and
   assignment metadata. Job inspectors expose bounded presentation snapshots,

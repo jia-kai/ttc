@@ -149,7 +149,7 @@ func readForkViewSnapshot(t *testing.T, s *Store, session string) forkViewSnapsh
 	if err != nil {
 		t.Fatal("fork context", err)
 	}
-	view.replay, err = s.ReadReplay(ctx, session, 0)
+	view.replay, err = s.savedReplay(ctx, session, 0)
 	if err != nil {
 		t.Fatal("fork replay", err)
 	}
@@ -401,7 +401,7 @@ func TestForkViewsMaskInheritedRuntimeButKeepForkLocalRuntime(t *testing.T) {
 			t.Fatalf("nested fork inherited a parent's runtime input: %s", message.Type)
 		}
 	}
-	replay, err := s.ReadReplay(context.Background(), nested.ID, 0)
+	replay, err := s.savedReplay(context.Background(), nested.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +480,7 @@ func TestForkViewsAcceptInheritedTipsAndRejectUnsharedSiblingTips(t *testing.T) 
 			name string
 			call func(int64) error
 		}{
-			{"replay", func(tip int64) error { _, err := s.ReadReplay(ctx, target.ID, tip); return err }},
+			{"replay", func(tip int64) error { _, err := s.savedReplay(ctx, target.ID, tip); return err }},
 			{"messages", func(tip int64) error { _, err := s.MessagesAt(target.ID, tip); return err }},
 			{"transcript", func(tip int64) error { _, err := s.Transcript(target.ID, tip); return err }},
 			{"actor export", func(tip int64) error { _, err := s.ActorTranscript(target.ID, "main", tip); return err }},

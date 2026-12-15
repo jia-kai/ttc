@@ -107,6 +107,7 @@ func TestProviderBoundaryStreamLiveReplayAndContextIsolation(t *testing.T) {
 func TestProviderBoundaryObservationFollowsWritableContinuation(t *testing.T) {
 	r, events := runtimeFixture(t, nil)
 	seedRuntime(t, r, "Original task")
+	predecessor := r.Current()
 	actor := "main/child_boundary"
 	request, err := r.Store.StartRequest(r.Current(), "", actor, "coding", r.CurrentSelection())
 	if err != nil {
@@ -151,7 +152,14 @@ func TestProviderBoundaryObservationFollowsWritableContinuation(t *testing.T) {
 		if event.Kind != "stream_item" || event.SessionID != continued.ID {
 			continue
 		}
-		entry, err := r.Store.Entry(event.EntryID)
+		if event.StreamItem == nil || event.StreamItem.ID != event.EntryID {
+			t.Fatal("missing request identity", event)
+		}
+		header, err := r.Store.Entry(event.EntryID)
+		if err != nil || header.SessionID != predecessor {
+			t.Fatal("request header moved", header, err)
+		}
+		entry, err := r.Store.Entry(event.StreamItem.Revision)
 		if err != nil || entry.SessionID != continued.ID || event.RequestID != request || event.Actor != actor {
 			t.Fatalf("continuation routing lost: event=%+v entry=%+v err=%v", event, entry, err)
 		}

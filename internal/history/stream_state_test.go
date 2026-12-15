@@ -9,6 +9,22 @@ import (
 	"ttc/internal/llm"
 )
 
+func TestReadableBoundaryPageTerminalMetadata(t *testing.T) {
+	s, session, turn, request := historyFixture(t)
+	for _, direction := range []string{"request", "response", "outcome"} {
+		items, err := s.RecordBoundary(session.ID, turn, "main", request, "context", llm.BoundaryEvent{Attempt: 1, Direction: direction, Payload: json.RawMessage(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for mode, load := range map[string]func(context.Context, int64, int, int) (InspectionPage, error){"compact": s.InspectPage, "expanded": s.BoundaryExpandedPage} {
+			page, err := load(context.Background(), items[0].Revision, 1, 3)
+			if err != nil || page.BoundaryTerminal != (direction == "outcome") {
+				t.Fatalf("%s %s: terminal=%v, err=%v", mode, direction, page.BoundaryTerminal, err)
+			}
+		}
+	}
+}
+
 func TestRequestOutcomeUsesProviderNeutralState(t *testing.T) {
 	for _, state := range []string{"completed", "failed", "interrupted"} {
 		t.Run(state, func(t *testing.T) {

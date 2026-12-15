@@ -132,34 +132,38 @@ func TestLoadRejectsMalformedCanonicalMessage(t *testing.T) {
 	}
 }
 
-func TestStreamItemsUsesAncestryPrimaryKeyLookups(t *testing.T) {
+func TestReplayUsesAncestryPrimaryKeyLookups(t *testing.T) {
 	s, v, _, _ := historyFixture(t)
-	rows, err := s.db.Query("EXPLAIN QUERY PLAN "+streamItemsSQL, v.EntryTip)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var plan []string
-	indexed := false
-	for rows.Next() {
-		var id, parent, unused int
-		var detail string
-		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-			t.Fatal(err)
-		}
-		plan = append(plan, detail)
-		indexed = indexed || strings.Contains(detail, "SEARCH e USING INTEGER PRIMARY KEY")
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	for _, detail := range plan {
-		if strings.Contains(detail, "SCAN e") || strings.Contains(detail, "AUTOMATIC") {
-			t.Fatalf("stream replay must seek ancestry IDs, not scan unrelated entries:\n%s", strings.Join(plan, "\n"))
-		}
-	}
-	if !indexed {
-		t.Fatalf("no entry primary-key acquisition:\n%s", strings.Join(plan, "\n"))
+	for name, query := range map[string]string{"audit": streamItemsSQL, "transcript": replayBranchQuery} {
+		t.Run(name, func(t *testing.T) {
+			rows, err := s.db.Query("EXPLAIN QUERY PLAN "+query, v.EntryTip)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var plan []string
+			indexed := false
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+					t.Fatal(err)
+				}
+				plan = append(plan, detail)
+				indexed = indexed || strings.Contains(detail, "SEARCH e USING INTEGER PRIMARY KEY")
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			for _, detail := range plan {
+				if strings.Contains(detail, "SCAN e") || strings.Contains(detail, "AUTOMATIC") {
+					t.Fatalf("stream replay must seek ancestry IDs, not scan unrelated entries:\n%s", strings.Join(plan, "\n"))
+				}
+			}
+			if !indexed {
+				t.Fatalf("no entry primary-key acquisition:\n%s", strings.Join(plan, "\n"))
+			}
+		})
 	}
 }
 

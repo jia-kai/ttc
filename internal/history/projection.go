@@ -204,7 +204,7 @@ func projectLabel(data entryPresentation) string {
 		if x.Text != "" {
 			return render.Clean(x.Text)
 		}
-		if v.InternalEvent() {
+		if internalStatus(x.Type) {
 			return render.Clean(x.Type)
 		}
 	}
@@ -315,7 +315,7 @@ func projectInspectionText(data entryPresentation) (string, error) {
 // model. Reuse that projection in inspection rather than showing storage JSON;
 // ordinary authored text and native tool/replay inspectors keep their own views.
 func inspectModelText(typ llm.MessageType, inputSource string) bool {
-	return typ.IsRuntime() || typ == llm.TypeCompactionContext || typ == llm.TypeUserInput && inputSource == "steer"
+	return typ.IsRuntime() || typ == llm.TypeUserInput && inputSource == "steer"
 }
 
 func projectExportText(data entryPresentation) (string, error) {
@@ -328,7 +328,7 @@ func projectExportText(data entryPresentation) (string, error) {
 	}
 	if entry.Kind == "message" || entry.Kind == "summary" {
 		message := data.Message
-		if message.Type == llm.TypeRuntimeContext || message.Type == llm.TypeCompactionContext || message.Type == llm.TypeSystemInstruction || message.Type == llm.TypeDeveloperInstruction {
+		if message.Type.IsContextSnapshot() {
 			return "", nil
 		}
 		if message.Type == llm.TypeRuntimeNotification {

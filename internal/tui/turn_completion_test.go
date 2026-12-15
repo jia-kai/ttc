@@ -319,19 +319,19 @@ func TestTurnCompletionAutomaticContinuationUsesFrozenReplayCut(t *testing.T) {
 						t.Fatal("continuation turn did not settle")
 					}
 				}
-				if continuation.Continuation == nil || continuation.SessionID != r.Current() || continuation.Continuation.EntryTip <= 0 || continuation.Continuation.EntryTip >= end.EntryID {
+				if continuation.Continuation == nil || continuation.SessionID != r.Current() || continuation.Continuation.Source.Tip <= 0 || continuation.Continuation.Source.Tip >= end.EntryID {
 					t.Fatalf("handoff did not freeze pre-completion cut: %+v", continuation)
 				}
 				snapshot := &frontendController{frontend: &Frontend{Runtime: r, Output: io.Discard}, ctx: ctx, history: store, view: newTranscript(), sidebar: newSidebar()}
 				for range 2 {
-					snapshot.replay(continuation.Continuation.EntryTip)
+					snapshot.replay(continuation.Continuation.Source)
 				}
 				priorCompletions := 0
 				for _, row := range snapshot.view.lines {
 					if strings.HasPrefix(row.text, "Turn complete") {
 						priorCompletions++
 					}
-					if row.id > continuation.Continuation.EntryTip || strings.Contains(row.text, steer) || strings.Contains(row.text, "Input compaction response 2.") {
+					if row.id > continuation.Continuation.Source.Tip || strings.Contains(row.text, steer) || strings.Contains(row.text, "Input compaction response 2.") {
 						t.Fatalf("post-cut publication leaked into handoff replay: %+v", row)
 					}
 				}

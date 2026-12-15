@@ -9,7 +9,7 @@ import (
 // resetSchema9 restores the previous index boundary without changing evidence.
 func resetSchema9(t *testing.T, db *sql.DB) {
 	t.Helper()
-	resetSchema15ToolCalls(t, db)
+	resetSchema15(t, db)
 	exec(t, db, "ALTER TABLE sessions DROP COLUMN base_entry_id")
 	exec(t, db, "ALTER TABLE sessions DROP COLUMN base_session_id")
 	// Restore the table boundary too; changing user_version alone does not

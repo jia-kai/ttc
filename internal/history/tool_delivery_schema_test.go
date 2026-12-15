@@ -1,7 +1,8 @@
 package history
 
-// schema15ToolCalls restores the old tool_calls layout for downgrade fixtures.
-const schema15ToolCalls = `
+// resetToSchema15 restores the pre-delivery layout for downgrade fixtures.
+const resetToSchema15 = `
+ DROP TABLE request_audit_links;
  DROP TRIGGER immutable_result;
  ALTER TABLE tool_calls DROP COLUMN delivery_json;
  CREATE TRIGGER immutable_result BEFORE UPDATE OF result_json ON tool_calls

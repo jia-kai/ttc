@@ -75,6 +75,12 @@ func TestCleanupDeletesWholeLineageAndPreservesUserState(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := retainedContinuation(t, s, v)
+	// Exercise both entry references independently of which continuation
+	// checkpoints currently need an explicit audit link.
+	if _, err := s.db.Exec(`INSERT INTO request_audit_links(entry_id,audit_tip_id)
+		SELECT max(id),min(id) FROM entries WHERE session_id=?`, v.ID); err != nil {
+		t.Fatal(err)
+	}
 	other, _ := startHistorySession(t, s, t.TempDir(), v.Model, "Keep recent work")
 	now := time.Now()
 	ageLineage(t, s, v.LineageID, now.Add(-lineageRetention))
@@ -94,7 +100,7 @@ func TestCleanupDeletesWholeLineageAndPreservesUserState(t *testing.T) {
 			t.Fatal("expired session survived", id, err)
 		}
 	}
-	for _, table := range []string{"tool_records", "file_changes", "tool_calls", "compactions", "request_observations"} {
+	for _, table := range []string{"tool_records", "file_changes", "tool_calls", "compactions", "request_observations", "request_audit_links"} {
 		var count int
 		if err := s.db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
 			t.Fatal(table, count, err)

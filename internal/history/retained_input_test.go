@@ -49,6 +49,10 @@ func TestRetainedInputPreInputBranchReplacementAndLoad(t *testing.T) {
 	if err := s.CommitRestore(target); err != nil {
 		t.Fatal(err)
 	}
+	replay, err := s.savedReplay(t.Context(), continued.ID, 0)
+	if err != nil || len(replay.Rows) != 1 || replay.Rows[0].ID != input.Parent {
+		t.Fatalf("replay resurrected discarded turn: %+v, %v", replay.Rows, err)
+	}
 	messages, err := s.Messages(continued.ID)
 	if err != nil || len(messages) != 1 {
 		t.Fatal(messages, err)

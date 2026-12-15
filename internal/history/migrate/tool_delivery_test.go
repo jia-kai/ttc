@@ -5,8 +5,9 @@ import (
 	"testing"
 )
 
-func resetSchema15ToolCalls(t *testing.T, db *sql.DB) {
+func resetSchema15(t *testing.T, db *sql.DB) {
 	t.Helper()
+	exec(t, db, "DROP TABLE request_audit_links")
 	exec(t, db, `DROP TRIGGER immutable_result;
  ALTER TABLE tool_calls DROP COLUMN delivery_json;
  CREATE TRIGGER immutable_result BEFORE UPDATE OF result_json ON tool_calls

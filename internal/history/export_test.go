@@ -11,12 +11,95 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ttc/internal/llm"
 	"ttc/internal/render"
 )
+
+func TestExactTranscriptSelectsLinkedCapturesAcrossSummaryCut(t *testing.T) {
+	s, v, turn, _ := historyFixture(t)
+	const child = "main/child_worker"
+	request, err := s.StartRequest(v.ID, turn, child, "coding", v.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(session, direction string) int64 {
+		t.Helper()
+		items, err := s.RecordBoundary(session, turn, child, request, "context", llm.BoundaryEvent{
+			Attempt: 1, Direction: direction, Payload: json.RawMessage(`{}`), Inspection: testInspection(direction),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return items[0].Revision
+	}
+	cut := save(v.ID, "request")
+	main := recordStream(t, s, v, turn, "main", "summary", `{}`)[0].Revision
+	response := save(v.ID, "response")
+	next, err := s.continueFixture(v.ID, llm.NewCompactionContext("summary"), cut, main, nil, time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A frozen fork must not pick up the subsequent outcome. A second
+	// handoff must not bring that outcome back through summary ancestry
+	// when selecting an earlier retained checkpoint.
+	fork, err := s.Load(next.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome := save(next.ID, "outcome")
+	again, err := s.continueFixture(next.ID, llm.NewCompactionContext("second summary"), outcome, next.EntryTip, nil, time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch, err := s.Branch(again.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		session, actor string
+		tip            int64
+		want           []int64
+	}{
+		{v.ID, child, cut, []int64{cut}},
+		{next.ID, child, next.EntryTip, []int64{cut, response}},
+		{fork.ID, child, fork.EntryTip, []int64{cut, response}},
+		{next.ID, "main", next.EntryTip, []int64{main}},
+		{next.ID, "", next.EntryTip, []int64{cut, main, response}},
+		{next.ID, "", 0, []int64{cut, main, response, outcome}},
+		{again.ID, child, branch[0].ID, nil},
+		{again.ID, child, again.EntryTip, []int64{cut, response, outcome}},
+	} {
+		var data []byte
+		if tc.actor == "" {
+			data, err = s.TranscriptJSONL(tc.session, tc.tip)
+		} else {
+			data, err = s.ActorTranscriptJSONL(tc.session, tc.actor, tc.tip)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int64
+		dec := json.NewDecoder(bytes.NewReader(data))
+		for dec.More() {
+			var row struct{ Entry Entry }
+			if err := dec.Decode(&row); err != nil {
+				t.Fatal(err)
+			}
+			var record struct{ Type string }
+			if row.Entry.Kind == "status" && json.Unmarshal(row.Entry.Content, &record) == nil && record.Type == "presentation_stream" {
+				got = append(got, row.Entry.ID)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("actor %q tip %d: got captures %v, want %v", tc.actor, tc.tip, got, tc.want)
+		}
+	}
+}
 
 func TestTranscriptSubagentLaunchAndCompletion(t *testing.T) {
 	s, v, turn, request := historyFixture(t)

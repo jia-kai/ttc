@@ -99,7 +99,7 @@ func testOpenWaitsForLifetimeReader(t *testing.T, oldVersion int) {
 	defer db.Close()
 	fixture := schema5Fixture
 	if oldVersion == 10 {
-		fixture = schema + schema15ToolCalls + `
+		fixture = schema + resetToSchema15 + `
 		ALTER TABLE sessions DROP COLUMN base_entry_id;
 		ALTER TABLE sessions DROP COLUMN base_session_id;
 		DROP TABLE request_observations;

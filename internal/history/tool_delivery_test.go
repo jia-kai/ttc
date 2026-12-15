@@ -124,7 +124,7 @@ func TestLegacyToolDeliveryRemainsVerbatimAfterUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.db.Exec(schema15ToolCalls + "PRAGMA user_version=15"); err != nil {
+	if _, err := s.db.Exec(resetToSchema15 + "PRAGMA user_version=15"); err != nil {
 		t.Fatal(err)
 	}
 	root := s.Root

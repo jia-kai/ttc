@@ -11,7 +11,8 @@ import (
 // persisted JSON envelopes. InspectPage must precede a full ReadInspection.
 type historyReader interface {
 	PromptHistory(context.Context) ([]string, error)
-	ReadReplay(context.Context, string, int64) (history.Replay, error)
+	ReplayAt(context.Context, history.ReplaySource) (history.Replay, error)
+	LatestBoundaryRevision(ctx context.Context, tip, header int64) (int64, error)
 	BoundaryRawPage(context.Context, int64, int, int) (history.InspectionPage, error)
 	BoundaryCaptures(context.Context, int64) ([]history.BoundaryCapture, error)
 	BoundaryExpandedPage(context.Context, int64, int, int) (history.InspectionPage, error)

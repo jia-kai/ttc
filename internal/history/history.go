@@ -491,6 +491,13 @@ func (s *Store) Branch(session string, tip int64) ([]Entry, error) {
 	return branchWith(s.db, session, tip, false)
 }
 
+// selectedAncestry follows only physical parents, including a fork's frozen
+// base. Always filter actors or presentation rows after selecting the branch.
+const selectedAncestry = `WITH RECURSIVE ancestry(id,parent_id) AS (
+	SELECT id,parent_id FROM entries WHERE id=?
+	UNION ALL SELECT e.id,e.parent_id FROM ancestry a CROSS JOIN entries e WHERE e.id=a.parent_id AND e.id<a.id
+) `
+
 // branchWith traverses lightweight ancestry links before acquiring entry bodies.
 // visibleOnly filters the final acquisition, never the ancestry traversal. The
 // CROSS JOIN keeps acquisition driven by ancestry IDs, not a scan of all entries.
@@ -502,10 +509,7 @@ func branchWith(q historyReader, session string, tip int64, visibleOnly bool) ([
 	} else if err := validateHistoryTip(q, session, tip); err != nil {
 		return nil, err
 	}
-	rows, e := q.Query(`WITH RECURSIVE ancestry(id,parent_id) AS (
-		SELECT id,parent_id FROM entries WHERE id=?
-		UNION ALL SELECT e.id,e.parent_id FROM entries e JOIN ancestry a ON e.id=a.parent_id WHERE e.id<a.id
-	) SELECT e.id,coalesce(e.parent_id,0),coalesce(e.source_id,0),coalesce(e.file_tip_id,0),
+	rows, e := q.Query(selectedAncestry+`SELECT e.id,coalesce(e.parent_id,0),coalesce(e.source_id,0),coalesce(e.file_tip_id,0),
 		e.session_id,coalesce(e.turn_id,''),e.actor_id,e.kind,coalesce(e.role,''),e.model_visible,
 		CASE WHEN ?=1 AND e.session_id<>? AND e.kind='message' THEN `+forkCanonicalJSON+` ELSE e.content_json END,
 		e.created_ms,coalesce(e.main_turn_id,''),coalesce(e.undo_owner_turn_id,'')

@@ -683,7 +683,7 @@ func TestContinuationRebasesMultipleInputAndSteerCheckpoints(t *testing.T) {
 	for _, checkpoint := range []struct {
 		turn  string
 		start int64
-	}{{firstTurn, continued.UndoFloor}, {secondTurn, continued.UndoFloor}, {steer.TurnID, copied[second]}} {
+	}{{firstTurn, continued.UndoFloor}, {secondTurn, copied[first]}, {steer.TurnID, copied[second]}} {
 		var start, tip int64
 		if err := s.db.QueryRow("SELECT start_entry_id,coalesce(start_file_tip_id,0) FROM turns WHERE id=?", checkpoint.turn).Scan(&start, &tip); err != nil || start != checkpoint.start || tip != baseline {
 			t.Fatal("checkpoint not rebased to copied input baseline", checkpoint, start, tip, baseline, err)
@@ -704,7 +704,14 @@ func TestContinuationRebasesMultipleInputAndSteerCheckpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	target, err = s.PlanUndo(continued.ID)
-	if err != nil || target.after.file != baseline || target.after.entry != continued.UndoFloor {
+	if err != nil || target.after.file != baseline || target.after.entry != copied[first] {
 		t.Fatal("queued prompt undo crosses summarized file baseline", target, err)
+	}
+	if err := s.CommitRestore(target); err != nil {
+		t.Fatal(err)
+	}
+	target, err = s.PlanUndo(continued.ID)
+	if err != nil || target.after.file != baseline || target.after.entry != continued.UndoFloor {
+		t.Fatal("first retained prompt does not undo to the floor", target, err)
 	}
 }

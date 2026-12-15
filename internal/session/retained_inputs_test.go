@@ -236,9 +236,14 @@ func TestMainRetainedInputsPolicyAcrossCompactions(t *testing.T) {
 						t.Fatal("persisted replacement does not fit complete handoff budget")
 					}
 				}
+				handoffs := 0
 				r.Emit = func(event Event) {
 					if event.Kind == "continuation" {
-						var err error
+						handoffs++
+						saved, err := r.CurrentSession()
+						if err != nil || event.SessionID != saved.ID || event.Continuation == nil || event.Continuation.Source != saved.ReplaySource() || event.Continuation.Manual == automatic {
+							t.Errorf("unexpected handoff: session=%s continuation=%+v err=%v", event.SessionID, event.Continuation, err)
+						}
 						replacement, err = r.Store.Messages(r.Current())
 						if err != nil {
 							t.Error(err)
@@ -277,8 +282,6 @@ func TestMainRetainedInputsPolicyAcrossCompactions(t *testing.T) {
 					_, err = r.Run(nil)
 				} else {
 					_, err = r.Command("/compact")
-					replacement, _ = r.Store.Messages(r.Current())
-					assertImmediateOccupancy()
 					for _, text := range []string{"pending three", "pending two", "pending one"} {
 						input, cancelErr := r.CancelSteer()
 						if cancelErr != nil || input.Text != text {
@@ -286,8 +289,8 @@ func TestMainRetainedInputsPolicyAcrossCompactions(t *testing.T) {
 						}
 					}
 				}
-				if err != nil || summaries != 1 {
-					t.Fatal("compaction did not complete once", err, summaries)
+				if err != nil || summaries != 1 || handoffs != 1 {
+					t.Fatal("compaction did not complete once", err, summaries, handoffs)
 				}
 				assertRetainedProjection(t, original, replacement, selection)
 				entries, err := r.Store.Branch(r.Current(), 0)

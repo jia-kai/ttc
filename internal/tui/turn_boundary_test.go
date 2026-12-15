@@ -54,7 +54,7 @@ func TestTurnBoundaryLiveReplay(t *testing.T) {
 		}
 	}
 	c := &frontendController{frontend: &Frontend{Runtime: r, Output: io.Discard}, ctx: ctx, history: store, view: newTranscript(), sidebar: newSidebar()}
-	c.replay(0)
+	c.replayCurrent()
 	mu.Lock()
 	savedEvents := append([]session.Event(nil), events...)
 	mu.Unlock()

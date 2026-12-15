@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"time"
 	ctxmgr "ttc/internal/context"
 	"ttc/internal/llm"
@@ -112,7 +111,7 @@ func (s *Store) continueAt(session string, handoff llm.Message, sourceTip, retai
 		if e != nil {
 			return e
 		}
-		audit, e := mainCompactionMessagesWith(tx, session, retainFrom, entries[len(entries)-1].ID)
+		audit, e := continuationAudit(tx, entries, old, retainFrom, selected)
 		if e != nil {
 			return e
 		}
@@ -179,26 +178,30 @@ func (s *Store) continueAt(session string, handoff llm.Message, sourceTip, retai
 		if e != nil {
 			return e
 		}
+		// Map each restore cut to its last retained row, even when only
+		// non-visible turn metadata separates two retained inputs.
 		mapping := map[int64]int64{0: summaryID}
-		copiedIDs := []int64{0}
+		last := summaryID
 		pendingCopied := false
 		for _, entry := range entries {
-			var marker struct{ Type string }
-			stream := entry.Kind == "status" && json.Unmarshal(entry.Content, &marker) == nil && marker.Type == "presentation_stream"
-			// Presentation audit survives summarization independently of model context.
-			if !stream && ((entry.ID < retainFrom && !selected[entry.ID]) || audit[entry.ID]) {
+			keep, checkpoint := audit.advance(entry, entry.ID >= retainFrom || selected[entry.ID])
+			if !keep && !checkpoint {
+				if audit.cuts[entry.ID] {
+					mapping[entry.ID] = last
+				}
 				continue
 			}
 			fileTip := entry.FileTip
-			if selected[entry.ID] {
+			if entry.ID < retainFrom {
 				fileTip = baseline
 			}
 			if _, e = tx.Exec("UPDATE sessions SET file_tip_id=? WHERE id=?", n(fileTip), id); e != nil {
 				return e
 			}
-			source := entry.Source
-			if source == 0 {
-				source = entry.ID
+			oldID := entry.ID
+			if checkpoint {
+				// A synthetic restore position has no source event of its own.
+				entry = Entry{Actor: "main", Kind: "status", Content: json.RawMessage(`{"type":"request_audit_checkpoint"}`)}
 			}
 			content := entry.Content
 			if entry.Visible && (entry.Kind == "message" || entry.Kind == "summary") {
@@ -224,12 +227,17 @@ func (s *Store) continueAt(session string, handoff llm.Message, sourceTip, retai
 					return e
 				}
 			}
-			newid, e := appendTx(tx, id, entry.TurnID, entry.Actor, entry.Kind, entry.Role, entry.Visible, content, source)
+			newid, e := appendTx(tx, id, entry.TurnID, entry.Actor, entry.Kind, entry.Role, entry.Visible, content, entry.EventSeq())
 			if e != nil {
 				return e
 			}
-			mapping[entry.ID] = newid
-			copiedIDs = append(copiedIDs, entry.ID)
+			if e := audit.link(tx, newid); e != nil {
+				return e
+			}
+			last = newid
+			if audit.cuts[oldID] {
+				mapping[oldID] = last
+			}
 			if entry.Kind == "tool_result" {
 				_, e = tx.Exec("INSERT INTO tool_records(entry_id,call_id,version,record_json,markdown_json) SELECT ?,call_id,version,record_json,markdown_json FROM tool_records WHERE entry_id=?", newid, entry.ID)
 				if e != nil {
@@ -242,54 +250,24 @@ func (s *Store) continueAt(session string, handoff llm.Message, sourceTip, retai
 			if e != nil {
 				return e
 			}
-			source := pendingEntry.Source
-			if source == 0 {
-				source = pendingEntry.ID
-			}
-			if _, e = appendTx(tx, id, pendingEntry.TurnID, "main", "message", pending.Role(), true, data, source); e != nil {
+			if _, e = appendTx(tx, id, pendingEntry.TurnID, "main", "message", pending.Role(), true, data, pendingEntry.EventSeq()); e != nil {
 				return e
 			}
 		}
-		floor := summaryID
-		// The exact old floor can be summarized while earlier human inputs are
-		// copied separately. Keep every imported checkpoint behind the boundary.
-		for _, entry := range entries {
-			if entry.ID > old.UndoFloor {
-				break
-			}
-			if mapped, ok := mapping[entry.ID]; ok {
-				floor = mapped
-			}
+		floor, ok := mapping[old.UndoFloor]
+		if !ok {
+			return errors.New(prompts.HistoryContinuationBoundary)
 		}
 		if _, e = tx.Exec("UPDATE sessions SET file_tip_id=?,undo_floor_id=? WHERE id=?", n(old.FileTip), floor, id); e != nil {
 			return e
 		}
-		retainedTurns := map[string]bool{}
-		for _, entry := range entries {
-			if (entry.ID >= retainFrom || selected[entry.ID]) && entry.TurnID != "" {
-				retainedTurns[entry.TurnID] = true
-			}
-		}
-		for turn := range retainedTurns {
-			var start, tip int64
-			if e := tx.QueryRow("SELECT coalesce(start_entry_id,0),coalesce(start_file_tip_id,0) FROM turns WHERE id=? AND session_id=?", turn, session).Scan(&start, &tip); errors.Is(e, sql.ErrNoRows) {
-				continue
-			} else if e != nil {
-				return e
-			}
+		for turn, cursor := range audit.turns {
+			start, tip := cursor.entry, cursor.file
 			checkpoint, ok := mapping[start]
 			if !ok {
-				checkpoint = summaryID
-				// Excluded audit can be the exact old checkpoint, including a
-				// fork's undo floor. Use its nearest retained predecessor rather
-				// than moving a new human turn behind the imported boundary.
-				// Summarized checkpoints still rebase to the summary itself.
-				if start >= retainFrom {
-					index := sort.Search(len(copiedIDs), func(i int) bool { return copiedIDs[i] > start }) - 1
-					checkpoint = mapping[copiedIDs[index]]
-				}
+				return errors.New(prompts.HistoryContinuationBoundary)
 			}
-			if start < retainFrom || selected[start] {
+			if start < retainFrom {
 				tip = baseline
 			}
 			// Inherited entries retain source TurnIDs. Only turns actually owned
@@ -310,37 +288,4 @@ func (s *Store) continueAt(session string, handoff llm.Message, sourceTip, retai
 		return Session{}, e
 	}
 	return s.Session(id)
-}
-
-// mainCompactionMessagesWith acquires audit IDs only on the selected ancestry,
-// including inherited audit that remains physically owned by a manual base.
-// Unselected source branches and later source requests are never included.
-func mainCompactionMessagesWith(tx *sql.Tx, session string, from, tip int64) (map[int64]bool, error) {
-	if err := validateHistoryTip(tx, session, tip); err != nil {
-		return nil, err
-	}
-	rows, err := tx.Query(`WITH RECURSIVE ancestry(id,parent_id) AS (
-		SELECT id,parent_id FROM entries WHERE id=?
-		UNION ALL SELECT e.id,e.parent_id FROM entries e JOIN ancestry a ON e.id=a.parent_id AND e.id<a.id
-	) SELECT e.id FROM ancestry a CROSS JOIN entries e ON e.id=a.id
-		WHERE e.id BETWEEN ? AND ? AND e.kind='status'
-		AND e.model_visible=0 AND e.actor_id='main'
-		AND json_extract(e.content_json,'$.type')='request_message'
-		AND json_extract(e.content_json,'$.purpose')='compaction'`, tip, from, tip)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	audit := map[int64]bool{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		audit[id] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return audit, rows.Close()
 }

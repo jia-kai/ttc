@@ -127,7 +127,7 @@ func TestOmittedChildNoticeViewRestoresOnlyPresentation(t *testing.T) {
 			if err != nil || view.Message == nil || view.Message.Content != message.Content || view.ChildCompletion == nil || view.ChildCompletion.Answer != answer || view.ChildCompletion.ChildID != finish.ChildID {
 				t.Fatal("canonical delivery or separate source-backed preview changed", view, err)
 			}
-			replay, err := s.ReadReplay(context.Background(), v.ID, id)
+			replay, err := s.ReplayAt(context.Background(), ReplaySource{SessionID: v.ID, Tip: id})
 			if err != nil || len(replay.Rows) == 0 {
 				t.Fatal("child completion replay failed", err)
 			}

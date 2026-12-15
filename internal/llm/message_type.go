@@ -77,6 +77,12 @@ func (t MessageType) Validate() error {
 // IsInput reports whether this is an authored human input.
 func (t MessageType) IsInput() bool { return t == TypeUserInput }
 
+// IsContextSnapshot reports whether an ordinary message is request context,
+// not a conversation row. A committed summary is a separate history event.
+func (t MessageType) IsContextSnapshot() bool {
+	return t == TypeSystemInstruction || t == TypeDeveloperInstruction || t == TypeRuntimeContext || t == TypeCompactionContext
+}
+
 // IsRuntime reports whether TTC authored this message rather than a human/model.
 func (t MessageType) IsRuntime() bool {
 	return t == TypeRuntimeContext || t == TypeCompactionContext || t == TypeRuntimeNotification || t == TypeRuntimeInstruction || t == TypeChildGuidance

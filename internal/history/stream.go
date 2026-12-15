@@ -54,9 +54,13 @@ func (s *Store) RecordBoundary(session, turn, actor string, request int64, conve
 	return nil, ErrBoundaryBaseChanged
 }
 
+// Only audit readers follow these shortcuts. Ordinary history, undo, model
+// input and transcript replay always follow the physical parent.
+const auditParent = `coalesce((SELECT audit_tip_id FROM request_audit_links WHERE entry_id=e.id),e.parent_id)`
+
 const boundaryAncestry = `WITH RECURSIVE ancestry(id,parent_id) AS (
- SELECT id,parent_id FROM entries WHERE id=?
- UNION ALL SELECT e.id,e.parent_id FROM entries e JOIN ancestry a ON e.id=a.parent_id) `
+ SELECT e.id,` + auditParent + ` FROM entries e WHERE e.id=?
+ UNION ALL SELECT e.id,` + auditParent + ` FROM entries e JOIN ancestry a ON e.id=a.parent_id) `
 
 const boundaryHeaderMatch = `e.kind='status' AND json_extract(e.content_json,'$.type')='presentation_stream'
  AND json_extract(e.content_json,'$.direction')='request'
@@ -66,8 +70,8 @@ const boundaryHeaderMatch = `e.kind='status' AND json_extract(e.content_json,'$.
 // Stop as soon as the attempt's header is reached. A response immediately after
 // its header must not walk or sort the complete conversation prefix.
 const boundaryAttemptAncestry = `WITH RECURSIVE target(request,attempt,floor) AS (VALUES(?,?,?)), ancestry(id,parent_id,header) AS (
- SELECT e.id,e.parent_id,coalesce(` + boundaryHeaderMatch + `,0) FROM entries e WHERE e.id=? AND e.id>(SELECT floor FROM target)
- UNION ALL SELECT e.id,e.parent_id,coalesce(` + boundaryHeaderMatch + `,0)
+ SELECT e.id,` + auditParent + `,coalesce(` + boundaryHeaderMatch + `,0) FROM entries e WHERE e.id=? AND e.id>(SELECT floor FROM target)
+ UNION ALL SELECT e.id,` + auditParent + `,coalesce(` + boundaryHeaderMatch + `,0)
  FROM entries e JOIN ancestry a ON e.id=a.parent_id WHERE NOT a.header AND e.id>(SELECT floor FROM target)) `
 
 // RecordPreparedBoundary publishes on the selected writable continuation. Only
@@ -164,7 +168,8 @@ func boundaryActions(revision int64) []messagestream.Action {
 // scan the entire entries table to satisfy ORDER BY, including other sessions.
 const streamItemsSQL = boundaryAncestry + `SELECT e.id,e.actor_id,e.content_json FROM ancestry a CROSS JOIN entries e WHERE e.id=a.id AND e.kind='status' AND json_extract(e.content_json,'$.type')='presentation_stream' ORDER BY e.id`
 
-// StreamItems replays the latest revision per request attempt on the immutable
+// StreamItems includes the full request audit, including attempts linked across
+// compaction. It selects the latest revision per request attempt on the immutable
 // ancestry ending at tip, preserving header order. Revisions after tip are never
 // included, even for earlier headers. Zero selects an empty history; negative
 // tips are invalid. Old per-part change entries are ignored.
@@ -177,8 +182,8 @@ func (s *Store) StreamItems(ctx context.Context, tip int64) ([]messagestream.Ite
 		return nil, err
 	}
 	defer rows.Close()
-	items := []messagestream.Item{}
-	positions := map[string]int{}
+	var ordered []*messagestream.Item
+	groups := streamGroups{}
 	for rows.Next() {
 		var id int64
 		var actor string
@@ -186,34 +191,55 @@ func (s *Store) StreamItems(ctx context.Context, tip int64) ([]messagestream.Ite
 		if err := rows.Scan(&id, &actor, &raw); err != nil {
 			return nil, err
 		}
-		var r boundaryRecord
-		if err := json.Unmarshal(raw, &r); err != nil {
+		item, fresh, err := groups.add(id, actor, raw)
+		if err != nil {
 			return nil, err
 		}
-		if r.Direction == "change" {
-			continue
+		if fresh {
+			ordered = append(ordered, item)
 		}
-		key := fmt.Sprintf("%d/%d", r.Request, r.Attempt)
-		pos, exists := positions[key]
-		if r.Direction == "request" {
-			if exists {
-				continue
-			}
-			pos = len(items)
-			positions[key] = pos
-			items = append(items, r.Item)
-			items[pos].ID = id
-		} else if !exists {
-			continue
-		}
-		header := items[pos].ID
-		items[pos] = r.Item
-		items[pos].ID = header
-		items[pos].Actor = actor
-		items[pos].Revision = id
-		items[pos].Actions = boundaryActions(id)
+	}
+	items := make([]messagestream.Item, len(ordered))
+	for i, item := range ordered {
+		items[i] = *item
 	}
 	return items, rows.Err()
+}
+
+type attemptKey struct {
+	request int64
+	attempt int
+}
+
+// streamGroups folds revisions in selected entry order. The first visible
+// event owns the row position; later revisions update its inspection targets.
+type streamGroups map[attemptKey]*messagestream.Item
+
+func (g streamGroups) add(id int64, actor string, raw []byte) (*messagestream.Item, bool, error) {
+	var r boundaryRecord
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, false, err
+	}
+	key := attemptKey{r.Request, r.Attempt}
+	item, exists := g[key]
+	if r.Direction == "change" || exists && r.Direction == "request" {
+		return nil, false, nil
+	}
+	if !exists {
+		// A child request can cross a main handoff. Its first fresh revision
+		// references the original header, now outside scrollback.
+		header := r.Item.ID
+		if r.Direction == "request" {
+			header = id
+		}
+		if header <= 0 {
+			return nil, false, nil
+		}
+		item = &messagestream.Item{ID: header, Actor: actor}
+		g[key] = item
+	}
+	item.Title, item.Revision, item.Actions = r.Item.Title, id, boundaryActions(id)
+	return item, !exists, nil
 }
 
 // BoundaryRaw returns exact saved provider bytes for one boundary event.

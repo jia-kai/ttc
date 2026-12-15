@@ -166,10 +166,9 @@ func (c *frontendController) setup(ctx context.Context) error {
 		return err
 	}
 	c.setupComposer()
-	c.names = map[string]string{}
 	c.questionRow = -1
 	c.add("TTC · Linux terminal agent · /help", 0)
-	c.replay(0)
+	c.replayCurrent()
 	for _, notice := range c.frontend.Notices {
 		c.add(notice, 0)
 	}
