@@ -30,7 +30,7 @@ func TestCompactLabelsAndExplicitCommandInspection(t *testing.T) {
 		t.Fatal(view)
 	}
 	for _, details := range []bool{false, true} {
-		list := m.ListMetadata("main", true, details)
+		list := m.ListMetadata("main", "", true, details)
 		if len(list) != 1 {
 			t.Fatal(list)
 		}
@@ -45,7 +45,7 @@ func TestCompactLabelsAndExplicitCommandInspection(t *testing.T) {
 			t.Fatal(list)
 		}
 	}
-	if got := m.ListMetadata("main/unrelated", true, true); len(got) != 0 {
+	if got := m.ListMetadata("main/unrelated", "shell", true, true); len(got) != 0 {
 		t.Fatal(got)
 	}
 	inspection, err := m.Inspect(context.Background(), "main", id)

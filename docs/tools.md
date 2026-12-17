@@ -640,8 +640,11 @@ Input: `{path, format?, scope?}`.
 
 ### `job_list`
 
-- Input: `{state?:"running"|"all",details?:boolean}`; default `running`,
-  compact.
+- Input:
+  `{kind?:"shell"|"lsp"|"subagent"|"btw"|"watch"|"grep",state?:"running"|"all",details?:boolean}`.
+  Defaults to compact listings of running jobs of all kinds. Use `kind:"watch"`
+  for tmux watchers. Only `kind:"subagent"` or an omitted `kind` includes the
+  `children` listing.
 - Job read access is runtime-local: main can read all jobs; children can read
   their own and descendant jobs plus jobs granted by main. Read access includes
   listing metadata and `job_read`, including grep snapshots. A grant does not

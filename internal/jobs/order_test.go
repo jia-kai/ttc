@@ -64,38 +64,41 @@ func TestListMetadataNewestSchedulerChangeFirst(t *testing.T) {
 		return at.Format(time.RFC3339Nano)
 	}
 	for _, fixture := range []struct {
-		id, status        string
+		id, kind, status  string
 		started, finished time.Time
 	}{
-		{"r", "running", base, time.Time{}},
-		{"c", "running", base.Add(time.Nanosecond), time.Time{}},
-		{"b", "running", base.Add(time.Nanosecond), time.Time{}},
-		{"t", "completed", base.Add(-time.Hour), base.Add(time.Nanosecond)},
-		{"q", "cancelled", base.Add(-time.Minute), base.Add(2 * time.Nanosecond)},
-		{"f", "failed", base.Add(3 * time.Nanosecond), time.Time{}},
+		{"r", "shell", "running", base, time.Time{}},
+		{"c", "subagent", "running", base.Add(time.Nanosecond), time.Time{}},
+		{"b", "shell", "running", base.Add(time.Nanosecond), time.Time{}},
+		{"t", "subagent", "completed", base.Add(-time.Hour), base.Add(time.Nanosecond)},
+		{"q", "shell", "cancelled", base.Add(-time.Minute), base.Add(2 * time.Nanosecond)},
+		{"f", "shell", "failed", base.Add(3 * time.Nanosecond), time.Time{}},
 	} {
 		done := make(chan struct{})
 		close(done)
 		m.jobs[fixture.id] = &job{
 			ctx: m.ctx, cancel: func() {}, done: done,
 			startedAt: fixture.started, finishedAt: fixture.finished,
-			view: Snapshot{ID: fixture.id, Status: fixture.status, Owner: "main", StartedAt: format(fixture.started), FinishedAt: format(fixture.finished)},
+			view: Snapshot{ID: fixture.id, Kind: fixture.kind, Status: fixture.status, Owner: "main", StartedAt: format(fixture.started), FinishedAt: format(fixture.finished)},
 		}
 	}
 	for _, tc := range []struct {
+		kind    string
 		all     bool
 		wantIDs []string
 	}{
-		{false, []string{"b", "c", "r"}},
-		{true, []string{"f", "q", "b", "c", "t", "r"}},
+		{"", false, []string{"b", "c", "r"}},
+		{"", true, []string{"f", "q", "b", "c", "t", "r"}},
+		{"shell", false, []string{"b", "r"}},
+		{"subagent", true, []string{"c", "t"}},
 	} {
 		for _, details := range []bool{false, true} {
 			var gotIDs []string
-			for _, v := range m.ListMetadata("main", tc.all, details) {
+			for _, v := range m.ListMetadata("main", tc.kind, tc.all, details) {
 				gotIDs = append(gotIDs, v.ID)
 			}
 			if !slices.Equal(gotIDs, tc.wantIDs) {
-				t.Errorf("ListMetadata(all=%v, details=%v) = %v, want %v", tc.all, details, gotIDs, tc.wantIDs)
+				t.Errorf("ListMetadata(kind=%q, all=%v, details=%v) = %v, want %v", tc.kind, tc.all, details, gotIDs, tc.wantIDs)
 			}
 		}
 	}

@@ -85,10 +85,11 @@ func compactLabel(label, fallback string) string {
 }
 
 // ListMetadata returns readable job metadata without reading capture buffers.
+// An empty kind matches all kinds. Unless all is set, only running jobs match.
 // It sorts by terminal finish time when available, otherwise start time, newest
 // first with ascending ID breaking ties. details includes exact commands for
 // jobs the actor controls, never captured output.
-func (m *Manager) ListMetadata(owner string, all, details bool) []Metadata {
+func (m *Manager) ListMetadata(owner, kind string, all, details bool) []Metadata {
 	type entry struct {
 		metadata Metadata
 		changed  time.Time
@@ -96,6 +97,9 @@ func (m *Manager) ListMetadata(owner string, all, details bool) []Metadata {
 	m.mu.Lock()
 	var entries []entry
 	for _, j := range m.jobs {
+		if kind != "" && j.view.Kind != kind {
+			continue
+		}
 		if m.canReadLocked(owner, j) && (all || j.view.Status == "running") {
 			v := j.view.Metadata()
 			v.ReadOnly = !allowed(owner, j.view.Owner)

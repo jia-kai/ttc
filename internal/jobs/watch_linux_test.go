@@ -130,7 +130,7 @@ func TestWatchLabelAndDetailedCommand(t *testing.T) {
 	if _, err = m.Wait(context.Background(), "main", id, nil); err != nil {
 		t.Fatal(err)
 	}
-	list := m.ListMetadata("main", true, true)
+	list := m.ListMetadata("main", "watch", true, true)
 	if len(list) != 1 || list[0].Label != "Training run" || list[0].Command != watchCommand(identity.Command) {
 		t.Fatal(list)
 	}

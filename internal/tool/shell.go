@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 	"ttc/internal/capture"
 
@@ -116,17 +117,26 @@ func AddShell(r *Registry, m *jobs.Manager, w *workspace.Manager, children Child
 	})
 	r.SetProjector("shell", projectShell)
 	type list struct {
+		Kind    string `json:"kind,omitempty"`
 		State   string `json:"state,omitempty"`
 		Details bool   `json:"details,omitempty"`
 	}
-	Register(r, "job_list", prompts.ToolDescription("job_list"), map[string]any{"state": Property("string", "running", "all"), "details": Property("boolean")}, nil, func(a list) error {
+	jobKinds := []string{"shell", "lsp", "subagent", "btw", "watch", "grep"}
+	Register(r, "job_list", prompts.ToolDescription("job_list"), map[string]any{
+		"kind":    Property("string", jobKinds...),
+		"state":   Property("string", "running", "all"),
+		"details": Property("boolean"),
+	}, nil, func(a list) error {
+		if a.Kind != "" && !slices.Contains(jobKinds, a.Kind) {
+			return errors.New(prompts.ToolJobListKind)
+		}
 		if a.State != "" && a.State != "running" && a.State != "all" {
 			return errors.New(prompts.ToolJobListState)
 		}
 		return nil
 	}, func(ctx context.Context, x Execution, a list) (any, error) {
-		result := map[string]any{"jobs": m.ListMetadata(x.Actor, a.State == "all", a.Details)}
-		if children != nil {
+		result := map[string]any{"jobs": m.ListMetadata(x.Actor, a.Kind, a.State == "all", a.Details)}
+		if children != nil && (a.Kind == "" || a.Kind == "subagent") {
 			views := []ChildView{}
 			for _, child := range children.ChildViews(x.Actor) {
 				if a.State == "all" || child.ChildState == "running" {
@@ -136,7 +146,10 @@ func AddShell(r *Registry, m *jobs.Manager, w *workspace.Manager, children Child
 			result["children"] = views
 		}
 		return result, nil
-	}, func(a *list) []InputWarning { return NormalizeEnum("state", &a.State, "running", "all") })
+	}, func(a *list) []InputWarning {
+		warnings := NormalizeEnum("state", &a.State, "running", "all")
+		return append(warnings, NormalizeEnum("kind", &a.Kind, jobKinds...)...)
+	})
 	r.SetProjector("job_list", projectJobList)
 	type read struct {
 		ID            string `json:"job_id"`

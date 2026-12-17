@@ -36,10 +36,10 @@ func TestReadGrantsAreReadOnlyAndActorScoped(t *testing.T) {
 	m.mu.Lock()
 	m.jobs[id].view.command = "private command"
 	m.mu.Unlock()
-	if got := m.ListMetadata(actor, true, true); len(got) != 1 || got[0].ID != id || !got[0].ReadOnly || got[0].Command != "" {
+	if got := m.ListMetadata(actor, "", true, true); len(got) != 1 || got[0].ID != id || !got[0].ReadOnly || got[0].Command != "" {
 		t.Fatal(got)
 	}
-	if got := m.ListMetadata("main", true, true); len(got) != 1 || got[0].ReadOnly || got[0].Command != "private command" {
+	if got := m.ListMetadata("main", "", true, true); len(got) != 1 || got[0].ReadOnly || got[0].Command != "private command" {
 		t.Fatal(got)
 	}
 	if _, err := m.Read(ctx, actor, id, ReadOptions{Limit: 100}); err != nil {

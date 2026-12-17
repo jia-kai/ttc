@@ -68,10 +68,12 @@ image_show:
 job_list:
   description: >-
     Find job and child IDs. By default lists running work; use state=all to
-    include finished jobs and idle children. For child outcomes check
-    children.assignment_status, not jobs.status. Use details=true for exact
-    commands and job_read for output. Jobs marked read_only omit commands and
-    grant neither control nor completion notifications.
+    include finished jobs and idle children. Filter by kind (use 'watch' for
+    tmux runs). Children are included only when kind=subagent or kind is
+    omitted. For child outcomes check children.assignment_status, not
+    jobs.status. Use details=true for exact commands and job_read for output.
+    Jobs marked read_only omit commands and grant neither control nor completion
+    notifications.
 job_read:
   description: >-
     Read output by job_id. stream defaults to stdout except for LSP jobs, which

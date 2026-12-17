@@ -117,6 +117,24 @@ func TestChildIdleFollowupRetainsContextAndDistinctAssignments(t *testing.T) {
 		t.Fatal("generic scheduler contract changed", string(listing.Result))
 	}
 	requireChildLifecycle(t, listed.Children[0], "completed", "idle")
+	for _, tc := range []struct {
+		args            string
+		count           int
+		includeChildren bool
+	}{
+		{`{"kind":"subagent","state":"all"}`, 1, true},
+		{`{"kind":"subagent"}`, 0, true},
+		{`{"kind":"shell","state":"all"}`, 0, false},
+	} {
+		record := r.Tools.Invoke(context.Background(), tool.Execution{SessionID: r.Current(), Actor: "main"}, "job_list", []byte(tc.args))
+		var got struct {
+			Jobs     []json.RawMessage `json:"jobs"`
+			Children []tool.ChildView  `json:"children"`
+		}
+		if err := json.Unmarshal(record.Result, &got); err != nil || got.Jobs == nil || len(got.Jobs) != tc.count || len(got.Children) != tc.count || (got.Children != nil) != tc.includeChildren {
+			t.Errorf("job_list(%s): %s, %v", tc.args, record.Result, err)
+		}
+	}
 	childID := first["child_id"].(string)
 	wrong, _ := json.Marshal(map[string]any{"persistent": true, "prompt": "not admitted", "child_id": childID, "label": "other"})
 	if result := childInvocation(t, r, ids[0], string(wrong)); result["ok"] == true {
