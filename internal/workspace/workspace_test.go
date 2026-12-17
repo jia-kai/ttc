@@ -137,25 +137,52 @@ func TestSymlinksHardlinksAndPreflightAtomicity(t *testing.T) {
 		t.Fatal("accepted hardlink")
 	}
 }
-func TestOutsideWorkspaceEditIsExplicitlyNonUndoable(t *testing.T) {
+
+func TestMixedWorkspaceUndoRedoAndConflict(t *testing.T) {
 	w, v, turn, req := fixture(t)
+	ctx := t.Context()
+	inside := filepath.Join(w.Root, "inside")
 	outside := filepath.Join(t.TempDir(), "outside")
+	writeOutside := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(outside, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeOutside("before")
 	id := intent(t, w, v, turn, req)
-	result, e := w.Apply(context.Background(), v.ID, id, []Mutation{{Path: outside, Data: []byte("external")}})
-	if e != nil || result.Reversible {
-		t.Fatal(result, e)
+	if _, err := w.Apply(ctx, v.ID, id, []Mutation{
+		{Path: inside, Data: []byte("created")},
+		{Path: outside, Data: []byte("after")},
+	}); err != nil {
+		t.Fatal(err)
 	}
-	w.Store.Append(v.ID, turn, "main", "status", "", false, map[string]string{"text": "changed"})
-	w.Store.FinishTurn(turn, "completed")
-	target, e := w.Store.PlanUndo(v.ID)
-	if e != nil {
-		t.Fatal(e)
+	if err := w.Store.FinishTurn(turn, "completed"); err != nil {
+		t.Fatal(err)
 	}
-	if e = w.Restore(context.Background(), target); e == nil {
-		t.Fatal("outside edit was undoable")
+	undo, err := w.Store.PlanUndo(v.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	data, e := os.ReadFile(outside)
-	if e != nil || string(data) != "external" {
-		t.Fatal(string(data), e)
+	writeOutside("conflict")
+	if err := w.Restore(ctx, undo); err == nil {
+		t.Fatal("accepted conflicting outside edit")
 	}
+	assertContents(t, inside, "created")
+	assertContents(t, outside, "conflict")
+	writeOutside("after")
+	if err := w.Restore(ctx, undo); err != nil {
+		t.Fatal(err)
+	}
+	assertAbsent(t, inside)
+	assertContents(t, outside, "before")
+	redo, err := w.Store.PlanRedo(v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Restore(ctx, redo); err != nil {
+		t.Fatal(err)
+	}
+	assertContents(t, inside, "created")
+	assertContents(t, outside, "after")
 }

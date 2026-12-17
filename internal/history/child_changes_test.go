@@ -31,7 +31,7 @@ func TestChildChangesSpanContinuationAndPreserveEarlierAssignments(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.CommitChange(session, call, paths, true); err != nil {
+		if _, err := s.CommitChange(session, call, paths); err != nil {
 			t.Fatal(err)
 		}
 	}

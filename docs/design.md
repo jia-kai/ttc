@@ -301,12 +301,12 @@ attachments. Compaction does not eagerly write transcript files.
   balanced cut and the common ancestor. See
   [reversible file operations](tools.md#reversible-file-operations).
 - Workspace applies a typed, stale-checked history plan. Validate all expected
-  snapshots before restore; external changes can block it. Outside-workspace
-  effects are non-undoable and shell writes are never checkpointed. Only the
-  live workspace manager's actual creation receipts grant authority to remove
-  empty parent directories; historical file records do not. Cleanup checks
-  directory identity through parent descriptors, but external replacement can
-  still race it.
+  snapshots before restore, including paths outside the workspace. External
+  changes can block restore. Shell writes are never checkpointed. Only the live
+  workspace manager's actual creation receipts grant authority to remove empty
+  parent directories; historical file records do not. Cleanup checks directory
+  identity through parent descriptors, but external replacement can still race
+  it.
 - Per-file renames are atomic, but multi-file apply and SQL commit are separate.
   On partial edit, record the applied subset where possible and report actual
   effects even if recording fails. Unexpected partial restore reports completed

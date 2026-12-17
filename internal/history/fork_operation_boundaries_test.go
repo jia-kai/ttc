@@ -20,7 +20,7 @@ func TestSharedPrefixRestoreTreeAndFileBaseline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		id, err := s.CommitChange(session.ID, call, []string{label}, true)
+		id, err := s.CommitChange(session.ID, call, []string{label})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -230,7 +230,7 @@ func TestSharedPrefixCompactionKeepsSourceTurnsAndZeroFileBaseline(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CommitChange(source.ID, call, []string{"source edit"}, true); err != nil {
+	if _, err := s.CommitChange(source.ID, call, []string{"source edit"}); err != nil {
 		t.Fatal(err)
 	}
 	audit, err := s.Append(source.ID, turn, "main", "status", "", false, map[string]any{"type": "request_message", "purpose": "compaction", "request_id": request, "message": "private compaction request"})

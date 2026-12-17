@@ -300,7 +300,7 @@ Input: `{path, format?, scope?}`.
   mutation path, non-directory parents, and existing targets that are not singly
   linked regular files. These checks also apply outside the workspace.
 - `edit`, `write` and `patch` record all applied paths, including partial
-  failures. Outside-workspace edits are allowed but non-undoable. Redo restores
+  failures. Undo and redo include paths outside the workspace. Redo restores
   saved bytes/metadata, never reruns a patch. Filesystem effects and history
   commits are independent; no crash repair. See
   [shared undo](design.md#serialized-edits-and-shared-undo).

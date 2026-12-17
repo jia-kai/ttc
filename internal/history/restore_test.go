@@ -71,13 +71,13 @@ func TestRestorePlanBranchAndRedoSelection(t *testing.T) {
 
 func TestRestoreChangesOrdersDivergenceAndExcludesSharedPrefix(t *testing.T) {
 	s, saved, turn, req := historyFixture(t)
-	change := func(label string, reversible bool) int64 {
+	change := func(label string) int64 {
 		t.Helper()
 		call, err := s.CallIntent(saved.ID, turn, "main", req, llm.ToolCall{ID: NewID("call"), Name: "write", Arguments: json.RawMessage(`{}`)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.CommitChange(saved.ID, call, []string{label}, reversible); err != nil {
+		if _, err := s.CommitChange(saved.ID, call, []string{label}); err != nil {
 			t.Fatal(err)
 		}
 		current, err := s.Session(saved.ID)
@@ -96,13 +96,16 @@ func TestRestoreChangesOrdersDivergenceAndExcludesSharedPrefix(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// An irreversible shared prefix is not crossed and must not block restore.
-	prefix := change("prefix", false)
-	change("a1", true)
-	a := change("a2", true)
+	prefix := change("prefix")
+	change("a1")
+	a := change("a2")
 	selectBranch(prefix)
-	change("b1", true)
-	change("b2", true)
+	change("b1")
+	change("b2")
+	// Older builds marked outside-workspace snapshots as non-reversible.
+	if _, err := s.db.Exec("UPDATE file_changes SET reversible=0 WHERE session_id=?", saved.ID); err != nil {
+		t.Fatal(err)
+	}
 	plan, err := s.PlanBranch(saved.ID, a)
 	if err != nil {
 		t.Fatal(err)
@@ -119,13 +122,6 @@ func TestRestoreChangesOrdersDivergenceAndExcludesSharedPrefix(t *testing.T) {
 	}
 	if !reflect.DeepEqual(steps, want) {
 		t.Fatalf("restore order = %+v, want %+v", steps, want)
-	}
-	plan, err = s.PlanBranch(saved.ID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.RestoreChanges(plan); err == nil || !strings.Contains(err.Error(), "non-undoable") {
-		t.Fatal("crossed irreversible edit", err)
 	}
 }
 

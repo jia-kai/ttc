@@ -222,6 +222,9 @@ Use `/help` for the full keyboard and command guide.
   [model selection](docs/models.md#switching-and-replay) for plain-mode
   commands.
 
+- **Undo and redo** include recorded `write`, `edit` and `patch` changes inside
+  and outside the workspace. Conflicting file changes block restoration. Shell
+  effects are not undone.
 - **Sessions:** multiple instances can share the data directory and workspace,
   but do not coordinate workspace edits. `/load ID` or `--session ID` forks
   writable history through the last complete tool exchange; archived history

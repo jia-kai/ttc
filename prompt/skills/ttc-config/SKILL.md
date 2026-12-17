@@ -57,11 +57,9 @@ broad read-write mounts or global Docker/SSH-agent authorization.
    a missing or invalid explicitly selected path with a default; report the
    error.
 2. Use `read`, `edit`, `patch` or `write` for config/launcher changes. Preserve
-   unrelated settings and make the smallest change. Workspace changes
-   participate in shared undo. Global files outside the workspace are editable
-   when permissions allow, but those edits are **not undoable** and can block
-   undo across the change; explain this and their cross-project scope before
-   editing. Never use shell redirection as an alternative editing path.
+   unrelated settings and make the smallest change. Explain the cross-project
+   scope of global settings before editing them. Never use shell redirection as
+   an alternative editing path.
 3. Do not load secret-bearing files into tool output or copy secrets into
    prompts, diffs, commands or logs. Have the user enter web-search keys
    privately and keep credential files mode 0600. If an existing web-search

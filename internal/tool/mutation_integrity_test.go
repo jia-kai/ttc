@@ -142,7 +142,7 @@ func TestMutationHistoryFailureReportsAppliedEffects(t *testing.T) {
 func TestMutationFailureProjectionUsesAppliedFlags(t *testing.T) {
 	for _, patch := range []bool{false, true} {
 		for _, recorded := range []bool{false, true} {
-			res := workspace.Result{HistoryRecorded: recorded, Reversible: true, Changes: []workspace.PathChange{
+			res := workspace.Result{HistoryRecorded: recorded, Changes: []workspace.PathChange{
 				{Path: "/applied", Applied: true}, {Path: "/remaining"},
 			}}
 			if recorded {

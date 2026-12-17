@@ -10,7 +10,7 @@ import (
 )
 
 // CommitChange records an applied subset and advances its session file tip atomically.
-func (s *Store) CommitChange(session, call string, paths any, reversible bool) (int64, error) {
+func (s *Store) CommitChange(session, call string, paths any) (int64, error) {
 	b, e := json.Marshal(paths)
 	if e != nil {
 		return 0, e
@@ -24,7 +24,8 @@ func (s *Store) CommitChange(session, call string, paths any, reversible bool) (
 		if ro {
 			return errors.New(prompts.HistorySessionReadOnly)
 		}
-		r, e := tx.Exec(`INSERT INTO file_changes(session_id,previous_id,call_id,paths_json,reversible,created_ms) SELECT id,file_tip_id,?,?,?,? FROM sessions WHERE id=?`, call, string(b), reversible, time.Now().UnixMilli(), session)
+		// Schema 17 requires reversible; all recorded edits now support restore.
+		r, e := tx.Exec(`INSERT INTO file_changes(session_id,previous_id,call_id,paths_json,reversible,created_ms) SELECT id,file_tip_id,?,?,1,? FROM sessions WHERE id=?`, call, string(b), time.Now().UnixMilli(), session)
 		if e != nil {
 			return e
 		}

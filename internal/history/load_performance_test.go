@@ -18,7 +18,7 @@ func TestLoadSharesFrozenEntriesWithoutHistoricalWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CommitChange(source.ID, call, []string{"synthetic.txt"}, true); err != nil {
+	if _, err := s.CommitChange(source.ID, call, []string{"synthetic.txt"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec("UPDATE entries SET delivered_request_id=? WHERE session_id=?", request, source.ID); err != nil {

@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"syscall"
 
@@ -63,7 +62,6 @@ type Mutation struct {
 type Result struct {
 	ChangeID        int64
 	HistoryRecorded bool
-	Reversible      bool
 	Changes         []PathChange
 }
 
@@ -320,7 +318,6 @@ func (m *Manager) Apply(ctx context.Context, session, call string, ops []Mutatio
 			}
 		}
 	}
-	reversible := true
 	var changes []PathChange
 	for _, op := range ops {
 		path := m.Path(op.Path)
@@ -374,10 +371,6 @@ func (m *Manager) Apply(ctx context.Context, session, call string, ops []Mutatio
 			}
 			after = State{true, mode, hash(data), blob}
 		}
-		rel, e := filepath.Rel(m.Root, path)
-		if e != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			reversible = false
-		}
 		changes = append(changes, PathChange{Path: path, Before: before, After: after})
 	}
 	var failure error
@@ -415,8 +408,8 @@ func (m *Manager) Apply(ctx context.Context, session, call string, ops []Mutatio
 	if applied == 0 {
 		return Result{}, failure
 	}
-	id, e := m.Store.CommitChange(session, call, changes, reversible)
-	r := Result{Reversible: reversible, Changes: changes}
+	id, e := m.Store.CommitChange(session, call, changes)
+	r := Result{Changes: changes}
 	if e != nil {
 		return r, errors.Join(failure, fmt.Errorf(prompts.WorkspaceRecordMutationFailure, e))
 	}

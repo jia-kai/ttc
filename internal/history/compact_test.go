@@ -611,7 +611,7 @@ func TestContinuationRebasesMultipleInputAndSteerCheckpoints(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tip, err := s.CommitChange(session.ID, call, []string{"file.txt"}, true)
+		tip, err := s.CommitChange(session.ID, call, []string{"file.txt"})
 		if err != nil {
 			t.Fatal(err)
 		}

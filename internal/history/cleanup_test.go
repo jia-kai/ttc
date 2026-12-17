@@ -46,7 +46,7 @@ func TestCleanupDeletesWholeLineageAndPreservesUserState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CommitChange(v.ID, calls[0], []string{"result.txt"}, true); err != nil {
+	if _, err := s.CommitChange(v.ID, calls[0], []string{"result.txt"}); err != nil {
 		t.Fatal(err)
 	}
 	result := []byte(`{"path":"result.txt","ok":true}`)

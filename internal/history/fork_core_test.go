@@ -15,7 +15,7 @@ func TestForkCoreSharesBalancedPrefixAndKeepsIndependentBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CommitChange(source.ID, call, []string{"local.txt"}, true); err != nil {
+	if _, err := s.CommitChange(source.ID, call, []string{"local.txt"}); err != nil {
 		t.Fatal(err)
 	}
 	runtimeID, err := s.Append(source.ID, turn, "main", "message", "developer", true, llm.Message{Type: llm.TypeRuntimeContext, Content: "source runtime only"})

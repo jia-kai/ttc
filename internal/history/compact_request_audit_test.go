@@ -92,7 +92,7 @@ func TestContinueLeavesMainCompactionMessageAuditInPredecessor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fileTip, err := s.CommitChange(original.ID, call, []string{"tail.txt"}, true)
+	fileTip, err := s.CommitChange(original.ID, call, []string{"tail.txt"})
 	if err != nil {
 		t.Fatal(err)
 	}

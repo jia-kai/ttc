@@ -77,7 +77,7 @@ func TestHistoryPersistenceMessages(t *testing.T) {
 	}
 	_, err = s.StartRequest(v.ID, turn, "main/child", "compaction", v.Model)
 	requireHistoryMessage(t, err, "session is read-only")
-	_, err = s.CommitChange(v.ID, "call", []string{}, false)
+	_, err = s.CommitChange(v.ID, "call", []string{})
 	requireHistoryMessage(t, err, "session is read-only")
 }
 

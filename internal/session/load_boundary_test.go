@@ -47,7 +47,7 @@ func TestLoadJoinsLateChildMutation(t *testing.T) {
 			case <-release:
 			}
 			var err error
-			change, err = r.Store.CommitChange(x.SessionID, x.CallID, []string{}, false)
+			change, err = r.Store.CommitChange(x.SessionID, x.CallID, []string{})
 			return err
 		})
 		return map[string]any{"change_id": change}, err

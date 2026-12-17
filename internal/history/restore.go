@@ -140,7 +140,6 @@ type RestoreChange struct {
 
 type fileChange struct {
 	id, previous int64
-	reversible   bool
 	paths        json.RawMessage
 }
 
@@ -154,7 +153,7 @@ func (s *Store) fileChanges(tip int64) ([]fileChange, error) {
 		seen[tip] = true
 		var c fileChange
 		var data string
-		if err := s.db.QueryRow("SELECT id,coalesce(previous_id,0),reversible,paths_json FROM file_changes WHERE id=?", tip).Scan(&c.id, &c.previous, &c.reversible, &data); err != nil {
+		if err := s.db.QueryRow("SELECT id,coalesce(previous_id,0),paths_json FROM file_changes WHERE id=?", tip).Scan(&c.id, &c.previous, &data); err != nil {
 			return nil, err
 		}
 		c.paths = json.RawMessage(data)
@@ -182,8 +181,8 @@ func (s *Store) validateRestore(plan RestorePlan) error {
 }
 
 // RestoreChanges resolves the file-history divergence into ordered undo/forward
-// payloads, excluding the shared prefix. It rejects stale plans and irreversible
-// changes before returning any effects. It never reads or writes workspace files.
+// payloads, excluding the shared prefix. It rejects stale plans and never reads
+// or writes workspace files.
 func (s *Store) RestoreChanges(plan RestorePlan) ([]RestoreChange, error) {
 	if err := s.validateRestore(plan); err != nil {
 		return nil, err
@@ -208,20 +207,11 @@ func (s *Store) RestoreChanges(plan RestorePlan) ([]RestoreChange, error) {
 		}
 	}
 	var changes []RestoreChange
-	add := func(c fileChange, reverse bool) error {
-		if !c.reversible {
-			return errors.New("restoration crosses a non-undoable outside-workspace edit")
-		}
-		changes = append(changes, RestoreChange{Paths: c.paths, Reverse: reverse})
-		return nil
-	}
 	for _, c := range old {
 		if c.id == common {
 			break
 		}
-		if err := add(c, true); err != nil {
-			return nil, err
-		}
+		changes = append(changes, RestoreChange{Paths: c.paths, Reverse: true})
 	}
 	var suffix []fileChange
 	for _, c := range next {
@@ -231,9 +221,7 @@ func (s *Store) RestoreChanges(plan RestorePlan) ([]RestoreChange, error) {
 		suffix = append(suffix, c)
 	}
 	for i := len(suffix) - 1; i >= 0; i-- {
-		if err := add(suffix[i], false); err != nil {
-			return nil, err
-		}
+		changes = append(changes, RestoreChange{Paths: suffix[i].paths})
 	}
 	return changes, nil
 }

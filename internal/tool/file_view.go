@@ -47,7 +47,7 @@ func mutationResult(ctx context.Context, value any, res workspace.Result, err er
 			details := map[string]any{
 				"applied": applied, "remaining": remaining,
 				"history_recorded": res.HistoryRecorded,
-				"undoable":         res.HistoryRecorded && res.Reversible,
+				"undoable":         res.HistoryRecorded,
 				"retry_safe":       false,
 			}
 			message := fmt.Sprintf(prompts.ToolAppliedMutation, err)

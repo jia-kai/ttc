@@ -211,7 +211,7 @@ func TestHistoricalDirectoryMetadataDoesNotGrantOwnership(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := w.Store.CommitChange(saved.ID, intent(t, w, saved, turn, request), json.RawMessage(raw), true); err != nil {
+			if _, err := w.Store.CommitChange(saved.ID, intent(t, w, saved, turn, request), json.RawMessage(raw)); err != nil {
 				t.Fatal(err)
 			}
 			restoreFileTip(t, w, saved.ID, 0)

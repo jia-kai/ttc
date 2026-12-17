@@ -129,7 +129,7 @@ func TestSchema13LegacyManualCopyMigratesAndForksWithoutHistoricalCopies(t *test
 	if err != nil || len(calls) != 1 {
 		t.Fatal(calls, err)
 	}
-	if _, err := s.CommitChange(source.ID, calls[0], []string{"synthetic-legacy-path"}, true); err != nil {
+	if _, err := s.CommitChange(source.ID, calls[0], []string{"synthetic-legacy-path"}); err != nil {
 		t.Fatal(err)
 	}
 	md := render.Markdown{Revision: 1, Summary: "Legacy read result", Detail: "Original schema-13 tool inspection evidence"}

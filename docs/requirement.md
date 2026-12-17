@@ -197,7 +197,8 @@
   records outside main input and one serialized parent/child file-undo history.
   Undo must include async edits after the latest human checkpoint; redo restores
   snapshots, never tool execution. Restoration requires idle/stopped work and
-  rejects file conflicts. Shell/outside-workspace effects are non-undoable.
+  rejects file conflicts. Undo includes recorded edits outside the workspace but
+  excludes shell effects.
 - Session loading must fork balanced history using a shared frozen prefix,
   without restoring files/live work; only new work is undoable. No crash repair
   or cross-instance workspace locking. The complete branch, restore, load and
