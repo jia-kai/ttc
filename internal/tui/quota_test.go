@@ -102,7 +102,7 @@ func TestModelResultRefreshesSidebarWithoutBlockingFrontend(t *testing.T) {
 			case <-ctx.Done():
 				return "", ctx.Err()
 			case <-release:
-				return "75% 5h left, 12.50 credits left", nil
+				return "75% 5h left, 12.6 credits left", nil
 			}
 		}
 	})
@@ -128,5 +128,5 @@ func TestModelResultRefreshesSidebarWithoutBlockingFrontend(t *testing.T) {
 	u.typeText("draft while quota loads")
 	u.wait(t, "draft while quota loads")
 	close(release)
-	u.wait(t, "75% 5h left, 12.50 credits left")
+	u.wait(t, "75% 5h left, 12.6 credits left")
 }

@@ -9,10 +9,10 @@ import (
 
 func TestSubscriptionQuota(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
-		{`{"rate_limit":{"primary_window":{"used_percent":25,"limit_window_seconds":18000,"reset_at":123},"secondary_window":{"used_percent":10,"limit_window_seconds":604800}},"credits":{"has_credits":true,"unlimited":false,"balance":"12.50","approx_local_messages":[1,5]},"email":"private"}`, "75% 5h left, 90% weekly left, 12.50 credits left"},
+		{`{"rate_limit":{"primary_window":{"used_percent":25,"limit_window_seconds":18000,"reset_at":123},"secondary_window":{"used_percent":10,"limit_window_seconds":604800}},"credits":{"has_credits":true,"unlimited":false,"balance":"12.56","approx_local_messages":[1,5]},"email":"private"}`, "75% 5h left, 90% weekly left, 12.6 credits left"},
 		{`{"rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":604800}}}`, "100% weekly left"},
 		{`{"rate_limit":{"secondary_window":{"used_percent":100,"limit_window_seconds":86400}},"credits":null}`, "0% daily left"},
-		{`{"rate_limit":null,"credits":{"has_credits":false,"unlimited":false,"balance":"0"}}`, "0 credits left"},
+		{`{"rate_limit":null,"credits":{"has_credits":false,"unlimited":false,"balance":"0"}}`, "0.0 credits left"},
 		{`{"credits":{"has_credits":true,"unlimited":true,"balance":null}}`, "unlimited credits"},
 		{`{"rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":18000}},"credits":{"has_credits":true,"balance":null}}`, "100% 5h left"},
 		{`{"rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":18000}},"credits":{"balance":"12\nprivate"}}`, "100% 5h left"},

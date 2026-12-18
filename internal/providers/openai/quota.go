@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"ttc/internal/prompts"
@@ -92,11 +93,14 @@ func quotaCredits(raw json.RawMessage) string {
 	if credits.Unlimited {
 		return prompts.OpenAIQuotaUnlimitedCredits
 	}
-	// Keep the exact decimal balance, but never relay arbitrary provider text.
-	if len(credits.Balance) <= 32 && creditDecimal.MatchString(credits.Balance) {
-		return fmt.Sprintf(prompts.OpenAIQuotaCreditsRemaining, credits.Balance)
+	if len(credits.Balance) > 32 || !creditDecimal.MatchString(credits.Balance) {
+		return ""
 	}
-	return ""
+	balance, err := strconv.ParseFloat(credits.Balance, 64)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf(prompts.OpenAIQuotaCreditsRemaining, balance)
 }
 
 func quotaPeriod(seconds int) string {

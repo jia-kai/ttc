@@ -3,7 +3,7 @@
 OpenAIQuotaRemaining: "%d%% %s left"
 OpenAIQuotaWeekly: weekly
 OpenAIQuotaDaily: daily
-OpenAIQuotaCreditsRemaining: "%s credits left"
+OpenAIQuotaCreditsRemaining: "%.1f credits left"
 OpenAIQuotaUnlimitedCredits: unlimited credits
 OpenAIConflictingInputHandles: OpenAI request has both prefix and prepared input
 OpenAIForeignPreparedInput: OpenAI request has a foreign prepared input
