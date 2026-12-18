@@ -33,6 +33,9 @@ type Frontend struct {
 	// delivery; closure disables further receives. Open pickers retain their snapshot,
 	// but submitted choices resolve against the latest catalog and may return an error.
 	ModelUpdates <-chan catalog.Update
+	// SubscriptionQuota optionally fetches the provider's display-safe quota line.
+	// It must honor context cancellation. Plain mode never calls it.
+	SubscriptionQuota func(context.Context) (string, error)
 }
 
 // Run keeps input available while a model or foreground tool runs.

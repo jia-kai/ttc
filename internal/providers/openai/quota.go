@@ -7,13 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"ttc/internal/prompts"
 )
 
-// SubscriptionQuota fetches the account's current Codex usage windows. The
-// caller supplies the deadline. Only percentages and durations enter the summary.
+// SubscriptionQuota fetches the account's Codex usage windows and credit
+// balance when available. The caller supplies the deadline.
 func (a *Adapter) SubscriptionQuota(ctx context.Context) (string, error) {
 	tokens, err := a.credentials(ctx)
 	if err != nil {
@@ -53,6 +54,7 @@ func (a *Adapter) SubscriptionQuota(ctx context.Context) (string, error) {
 			Primary   *window `json:"primary_window"`
 			Secondary *window `json:"secondary_window"`
 		} `json:"rate_limit"`
+		Credits json.RawMessage `json:"credits"`
 	}
 	if err := json.Unmarshal(raw, &usage); err != nil {
 		return "", err
@@ -67,10 +69,34 @@ func (a *Adapter) SubscriptionQuota(ctx context.Context) (string, error) {
 		}
 		parts = append(parts, fmt.Sprintf(prompts.OpenAIQuotaRemaining, 100-*w.Used, quotaPeriod(w.Seconds)))
 	}
+	if credits := quotaCredits(usage.Credits); credits != "" {
+		parts = append(parts, credits)
+	}
 	if len(parts) == 0 {
-		return "", errors.New("no subscription usage windows")
+		return "", errors.New("no subscription quota data")
 	}
 	return strings.Join(parts, ", "), nil
+}
+
+var creditDecimal = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?$`)
+
+func quotaCredits(raw json.RawMessage) string {
+	var credits struct {
+		Unlimited bool   `json:"unlimited"`
+		Balance   string `json:"balance"`
+	}
+	// Missing or malformed credit data must not hide otherwise valid windows.
+	if len(raw) == 0 || json.Unmarshal(raw, &credits) != nil {
+		return ""
+	}
+	if credits.Unlimited {
+		return prompts.OpenAIQuotaUnlimitedCredits
+	}
+	// Keep the exact decimal balance, but never relay arbitrary provider text.
+	if len(credits.Balance) <= 32 && creditDecimal.MatchString(credits.Balance) {
+		return fmt.Sprintf(prompts.OpenAIQuotaCreditsRemaining, credits.Balance)
+	}
+	return ""
 }
 
 func quotaPeriod(seconds int) string {

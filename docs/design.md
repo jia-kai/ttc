@@ -382,6 +382,10 @@ and
   work continues. It uses the full width, hides the sidebar and idle composer,
   and suspends automatic dialogs and mouse capture for terminal copy. Typing
   opens a composer overlay; exit restores the live anchor and mouse reporting.
+- The account-wide sidebar quota is TUI-only live state. Settled inference
+  requests schedule a provider lookup off the UI loop. Refreshes start at least
+  60 seconds apart; model results during the cooldown coalesce into one pending
+  refresh. Failed lookups leave the last successful summary in place.
 
 ### Binary, image and math assets
 

@@ -39,6 +39,7 @@ type frontendController struct {
 
 	view        *transcript
 	sidebar     *sidebar
+	quota       quotaRefresh
 	modal       modalState
 	fullscreen  bool
 	copyView    *transcript // Frozen transcript while terminal selection is enabled.
@@ -157,6 +158,8 @@ func (c *frontendController) setup(ctx context.Context) error {
 	c.dirty = true
 	c.editorDone = make(chan operationResult, 1)
 	if c.screen != nil {
+		c.quota.lookup = c.frontend.SubscriptionQuota
+		c.onClose(c.quota.close)
 		c.sidebar.workspace = workspace.GitInfo{Cwd: c.frontend.Runtime.Workspace.Root}
 		monitor := newWorkspaceMonitor(c.ctx, c.frontend.Runtime.Workspace.Root)
 		c.onClose(monitor.close)

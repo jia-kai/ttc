@@ -256,6 +256,11 @@ func (c *frontendController) handleOperationResult(result operationResult) error
 }
 
 func (c *frontendController) handleRuntimeEvent(event session.Event) error {
+	if event.Kind == session.EventModelResult {
+		// The quota is account-wide, independent of the active session and actor.
+		c.quota.request(c.ctx, time.Now())
+		return nil
+	}
 	if event.Generation != c.frontend.Runtime.Generation() || event.Kind != "btw_result" && event.SessionID != "" && event.SessionID != c.frontend.Runtime.Current() {
 		return nil
 	}
@@ -563,7 +568,14 @@ func (c *frontendController) receiveOne() (next frontendSubmission, stop bool, e
 		return next, false, err
 	case v := <-c.workspaceUpdates:
 		c.sidebar.workspace = v
+	case result := <-c.quota.done:
+		c.quota.finish(result)
+		if summary := result.summary; summary != "" && summary != c.sidebar.quota {
+			c.sidebar.quota = summary
+			c.dirty = c.dirty || c.sidebar.overlay
+		}
 	case <-c.ticker.C:
+		c.quota.start(c.ctx, time.Now())
 	}
 	return next, false, nil
 }

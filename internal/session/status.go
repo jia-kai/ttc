@@ -6,6 +6,10 @@ import (
 	"ttc/internal/llm"
 )
 
+// EventModelResult is published after accounting for a settled inference
+// request, even if it failed or reported no token usage.
+const EventModelResult = "model_result"
+
 // ContextUsage describes the latest parent request's frozen model and reserves.
 // Admission, compaction handoffs and loads refresh parent context fields.
 // Other history resets clear them; independent run totals are not reconstructed.
@@ -89,7 +93,7 @@ func (r *Runtime) recordUsage(u *llm.Usage) {
 		t.ReportedRequests++
 	}
 	r.mu.Unlock()
-	r.emit(Event{Kind: "usage"})
+	r.emit(Event{Kind: EventModelResult})
 }
 
 func usageFromEstimate(selection llm.Selection, result llm.InputEstimate) ContextUsage {

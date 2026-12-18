@@ -353,6 +353,6 @@ func runAgent(parent context.Context, opts launchOptions, factory providers.Fact
 	if components.Connections != nil {
 		reconnect = components.Connections.Reset
 	}
-	ui := &tui.Frontend{Runtime: runtime, Notices: notices, Input: os.Stdin, Output: os.Stdout, Plain: opts.plain || !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())), Login: loginCurrent, Reconnect: reconnect, Models: models, ModelUpdates: modelUpdates}
+	ui := &tui.Frontend{Runtime: runtime, Notices: notices, Input: os.Stdin, Output: os.Stdout, Plain: opts.plain || !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())), Login: loginCurrent, Reconnect: reconnect, Models: models, ModelUpdates: modelUpdates, SubscriptionQuota: components.SubscriptionQuota}
 	return ui.Run(ctx)
 }

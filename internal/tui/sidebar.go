@@ -29,6 +29,7 @@ type sidebar struct {
 	focus               int
 	workspace           workspace.GitInfo
 	sessionName         string
+	quota               string
 	workspaceHeight     int
 	texts               map[string]*rollingText // Visible identities only; reused across metadata refreshes.
 	jobs                []jobs.Snapshot         // Copied metadata in the immutable launch order supplied by Jobs.Live.
@@ -194,6 +195,10 @@ func (b *sidebar) drawAt(s tcell.Screen, now time.Time) {
 		top++
 	}
 	b.workspaceHeight = top
+	if b.quota != "" {
+		drawText("quota", b.left+1, top, b.width-2, b.quota, style)
+		top++
+	}
 	available := max(0, b.height-3-top)
 	remaining := expanded
 	for i := range b.sections {
