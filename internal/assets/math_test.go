@@ -155,6 +155,7 @@ func TestMathJaxFormulasAndErrors(t *testing.T) {
 	defer r.Close()
 	for _, tex := range []string{
 		`e^{i\pi}+1=0`, `\frac{\partial u}{\partial t}=\alpha\nabla^2 u`,
+		`X \prec Y \iff z(X)<z(Y)`,
 		`\begin{pmatrix}1&2\\3&4\end{pmatrix}`,
 		`\begin{aligned}a&=b+c\\x&=\frac{-b\pm\sqrt{b^2-4ac}}{2a}\end{aligned}`,
 		`\mathbb{R}\times\mathfrak{g}+\mathcal{F}+\alpha\longrightarrow\infty`,

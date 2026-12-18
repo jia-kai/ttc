@@ -52,7 +52,8 @@ async function render(mj, tex, pixels, scale) {
     canvasWidth, canvasHeight,
   ].join(' '));
   adaptor.setAttribute(svg, 'color', '#e8e8e8');
-  return adaptor.outerHTML(svg);
+  // rsvg-convert requires XML escaping for TeX such as x<y in data-latex.
+  return adaptor.serializeXML(svg);
 }
 
 (async () => {
