@@ -1,10 +1,6 @@
 package session
 
-import (
-	"context"
-	"encoding/json"
-	"ttc/internal/llm"
-)
+import "ttc/internal/llm"
 
 // EventModelResult is published after accounting for a settled inference
 // request, even if it failed or reported no token usage.
@@ -132,32 +128,4 @@ func (r *Runtime) LiveTimers() []TimerView {
 		}
 	}
 	return out
-}
-
-// ImageForEntry reads a durable image_show result without restoring interactions.
-func (r *Runtime) ImageForEntry(id int64) (*ImageSnapshot, error) {
-	outcome, err := r.Store.ToolOutcomeForEntry(context.Background(), id)
-	if err != nil {
-		return nil, err
-	}
-	if outcome.Name != "image_show" {
-		return nil, nil
-	}
-	if outcome.Result == nil {
-		r.images.mu.Lock()
-		p, ok := r.images.pending[outcome.CallID]
-		r.images.mu.Unlock()
-		if ok {
-			return &p.view, nil
-		}
-		return nil, nil
-	}
-	var v ImageSnapshot
-	if err = json.Unmarshal(outcome.Result, &v); err != nil {
-		return nil, err
-	}
-	if v.Snapshot == "" {
-		return nil, nil
-	}
-	return &v, nil
 }

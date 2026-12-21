@@ -19,8 +19,6 @@ func TestSessionToolProjectionPolicies(t *testing.T) {
 		{"await", `{"ok":true,"wait_time_seconds":0.30}`, "wait_time_seconds: 0.30"},
 		{"await", `{"ok":false,"wait_time_seconds":0.30,"error":{"code":"cancelled","message":"context canceled"}}`,
 			"ok: false\ncode: cancelled\nmessage: context canceled\nwait_time_seconds: 0.30"},
-		{"image_show", `{"ok":true,"path":"plot.png","image_id":"image_a","width":16,"height":24,"click_pending":true,"snapshot":"/private/image","actor":"main"}`,
-			"image_id: image_a\npath: plot.png\nwidth: 16\nheight: 24\nclick_pending: true"},
 		{"question", `{"ok":true,"answers":[{"id":"color","values":["red"],"source":"option"},{"id":"details","values":[" first\nsecond "],"source":"custom"}]}`,
 			`answers: [{"id":"color","values":["red"],"source":"option"},{"id":"details","values":[" first\nsecond "],"source":"custom"}]`},
 		{"subagent", `{"ok":true,"child_id":"child_a","child_turn_id":"turn_a","job_id":"job_a","assignment_status":"running","child_state":"running","persistent":true,"label":"audit","kind":"subagent","easy":true,"owner_actor_id":"owner_a","started_at":"clock","stdout":"preview","stdout_selection":{},"truncated":true}`,

@@ -152,6 +152,19 @@ func TestLoadInvalidProjectionPreservesActiveRuntime(t *testing.T) {
 	}
 }
 
+func TestContextUsageMatchesFitAndFrozenModel(t *testing.T) {
+	r, _ := runtimeFixture(t, nil)
+	s := r.CurrentSelection()
+	defs := r.Tools.Definitions()
+	u := estimateUsage(s, "instructions", defs, nil)
+	if u.Input <= 0 || !u.Estimated || !contextbuild.FitsInput(u.Input, s.Model.Budget, false) {
+		t.Fatal("invalid local estimate", u)
+	}
+	if u.Model != s.Model.ID+" · "+s.Variant {
+		t.Fatal(u)
+	}
+}
+
 func TestCheckpointPersistenceFailureRollsBackAdmission(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Provider = &childProvider{estimate: func(ctx context.Context, req llm.Request) (llm.InputEstimate, error) {
@@ -164,7 +177,7 @@ func TestCheckpointPersistenceFailureRollsBackAdmission(t *testing.T) {
 	if _, _, err := r.admitMain(context.Background(), turn, r.selection); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.queueNotification(`{"type":"image_click_cancelled"}`); err != nil {
+	if err := r.queueNotification(`{"type":"job_exit","job_id":"job"}`); err != nil {
 		t.Fatal(err)
 	}
 	r.steers = []contextbuild.Input{{Text: "Also inspect units."}}

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"ttc/internal/llm"
-	"ttc/internal/render"
 )
 
 func TestStorageIntentsWorkspaceAndTip(t *testing.T) {
@@ -103,10 +102,10 @@ func TestStorageIntentsNamingClaimsAndConditionalUpdates(t *testing.T) {
 	}
 }
 
-func TestStorageIntentsToolMetadataAndOutcomes(t *testing.T) {
+func TestStorageIntentsToolMetadata(t *testing.T) {
 	s, v, turn, request := historyFixture(t)
 	ctx := context.Background()
-	call, err := s.CallIntent(v.ID, turn, "main", request, llm.ToolCall{ID: "image", Name: "image_show", Arguments: json.RawMessage(`{"path":"fixture.png"}`)})
+	call, err := s.CallIntent(v.ID, turn, "main", request, llm.ToolCall{ID: "read", Name: "read", Arguments: json.RawMessage(`{"path":"notes.txt"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,40 +120,16 @@ func TestStorageIntentsToolMetadataAndOutcomes(t *testing.T) {
 	if err != nil || metadata.EntryID != intent || metadata.RequestID != request || !reflect.DeepEqual(metadata.Selection, v.Model) {
 		t.Fatal(metadata, err)
 	}
-	if entry, found, err := s.ToolInspectionEntry(ctx, call); err != nil || !found || entry != intent {
-		t.Fatal(entry, found, err)
-	}
-	if outcome, err := s.ToolOutcomeForEntry(ctx, intent); err != nil || outcome.CallID != call || outcome.Name != "image_show" || outcome.Result != nil {
-		t.Fatal("pending outcome", outcome, err)
-	}
 	// Load shares the physical intent and its immutable request selection.
-	loaded, err := s.Load(v.ID)
-	if err != nil {
+	if _, err := s.Load(v.ID); err != nil {
 		t.Fatal(err)
 	}
-	copy, err := s.ToolIntentEntry(ctx, call)
-	if err != nil || copy != intent {
-		t.Fatal("fork changed intent identity", copy, intent, err)
+	loadedIntent, err := s.ToolIntentEntry(ctx, call)
+	if err != nil || loadedIntent != intent {
+		t.Fatal("fork changed intent identity", loadedIntent, intent, err)
 	}
-	if metadata, err := s.ToolExecution(ctx, call); err != nil || metadata.EntryID != copy || metadata.RequestID != request {
+	if metadata, err := s.ToolExecution(ctx, call); err != nil || metadata.EntryID != loadedIntent || metadata.RequestID != request {
 		t.Fatal(metadata, err)
-	}
-	result, err := s.CallResult(loaded.ID, turn, "main", call, json.RawMessage(`null`), nil, map[string]any{"result": json.RawMessage(`null`)}, render.Markdown{Revision: 1, Summary: "image", Detail: "details"}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if entry, found, err := s.ToolInspectionEntry(ctx, call); err != nil || !found || entry != result {
-		t.Fatal("result did not supersede intent", entry, found, err)
-	}
-	for _, entry := range []int64{intent, copy, result} {
-		outcome, err := s.ToolOutcomeForEntry(ctx, entry)
-		if err != nil || outcome.Result == nil || string(outcome.Result) != "null" {
-			t.Fatal("completed null result", outcome, err)
-		}
-		outcome.Result[0] = 'X'
-	}
-	if entry, found, err := s.ToolInspectionEntry(ctx, "missing"); err != nil || found || entry != 0 {
-		t.Fatal("absent optional entry", entry, found, err)
 	}
 	if _, err := s.ToolIntentEntry(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
@@ -165,11 +140,6 @@ func TestStorageIntentsToolMetadataAndOutcomes(t *testing.T) {
 	if _, err := s.ToolExecution(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	for _, entry := range []int64{-1, v.EntryTip} {
-		if _, err := s.ToolOutcomeForEntry(ctx, entry); !errors.Is(err, ErrNotFound) {
-			t.Fatal("missing or unrelated entry", err)
-		}
-	}
 	if _, err := s.db.Exec("UPDATE model_requests SET model_json='42' WHERE id=?", request); err != nil {
 		t.Fatal(err)
 	}
@@ -178,64 +148,6 @@ func TestStorageIntentsToolMetadataAndOutcomes(t *testing.T) {
 	}
 	if metadata, err := s.ToolExecution(ctx, call); err == nil || errors.Is(err, ErrNotFound) || metadata.EntryID != 0 {
 		t.Fatal("malformed model accepted", metadata, err)
-	}
-}
-
-func TestToolOutcomeUsesOriginalExecutionWhileConversationUsesDelivery(t *testing.T) {
-	s, v, turn, request := historyFixture(t)
-	_, calls, err := s.Assistant(v.ID, turn, "main", request, llm.Message{Type: llm.TypeAssistant, Calls: []llm.ToolCall{{ID: "snapshot", Name: "image_show", Arguments: json.RawMessage(`{"path":"fixture.png"}`)}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	intent, err := s.ToolIntentEntry(context.Background(), calls[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	original := json.RawMessage(`{"ok":true,"snapshot":"immutable-fixture.png","width":12,"height":8}`)
-	delivered := json.RawMessage(`{"ok":false,"reason":"batch_capacity","message":"original retained for inspection"}`)
-	result, err := s.CallResult(v.ID, turn, "main", calls[0], delivered, nil, map[string]any{"name": "image_show", "result": original}, render.Markdown{Revision: 1, Summary: "image", Detail: "snapshot fixture"}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range []int64{intent, result} {
-		outcome, err := s.ToolOutcomeForEntry(context.Background(), entry)
-		if err != nil || outcome.CallID != calls[0] || outcome.Name != "image_show" || string(outcome.Result) != string(original) {
-			t.Fatal("inspection did not recover original snapshot result", outcome, err)
-		}
-		outcome.Result[0] = 'X'
-	}
-	messages, err := s.Messages(v.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, message := range messages {
-		if message.Type == llm.TypeToolResult {
-			found = true
-			if message.Content != string(delivered) {
-				t.Fatal("conversation substituted original execution for delivery", message.Content)
-			}
-		}
-	}
-	if !found {
-		t.Fatal("conversation omitted completed tool result")
-	}
-}
-
-func TestToolOutcomeRejectsMalformedExecutionRecord(t *testing.T) {
-	for _, record := range []any{nil, map[string]any{"other": true}, []string{"not an object"}} {
-		s, v, turn, request := historyFixture(t)
-		call, err := s.CallIntent(v.ID, turn, "main", request, llm.ToolCall{ID: "snapshot", Name: "image_show", Arguments: json.RawMessage(`{}`)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		entry, err := s.CallResult(v.ID, turn, "main", call, json.RawMessage(`{"notice":true}`), nil, record, render.Markdown{Revision: 1}, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.ToolOutcomeForEntry(context.Background(), entry); err == nil {
-			t.Fatal("malformed execution record fell back to model delivery", record)
-		}
 	}
 }
 
@@ -249,11 +161,9 @@ func TestStorageIntentsCancellationAndStorageErrors(t *testing.T) {
 			_, e := s.SetAutomaticSessionName(ctx, v.ID, "Generated title")
 			return e
 		},
-		"selection":  func(ctx context.Context) error { _, e := s.ToolSelection(ctx, "missing"); return e },
-		"execution":  func(ctx context.Context) error { _, e := s.ToolExecution(ctx, "missing"); return e },
-		"intent":     func(ctx context.Context) error { _, e := s.ToolIntentEntry(ctx, "missing"); return e },
-		"inspection": func(ctx context.Context) error { _, _, e := s.ToolInspectionEntry(ctx, "missing"); return e },
-		"outcome":    func(ctx context.Context) error { _, e := s.ToolOutcomeForEntry(ctx, -1); return e },
+		"selection": func(ctx context.Context) error { _, e := s.ToolSelection(ctx, "missing"); return e },
+		"execution": func(ctx context.Context) error { _, e := s.ToolExecution(ctx, "missing"); return e },
+		"intent":    func(ctx context.Context) error { _, e := s.ToolIntentEntry(ctx, "missing"); return e },
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

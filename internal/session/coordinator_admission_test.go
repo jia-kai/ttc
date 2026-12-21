@@ -31,7 +31,7 @@ func admittedMainFixture(t *testing.T) (*Runtime, *SessionCoordinator, uint64) {
 func TestCoordinatorFinalDecisionSealsSteeringBeforePersistence(t *testing.T) {
 	r, c, id := admittedMainFixture(t)
 	policy := mainAgentPolicy{runtime: r}
-	done, err := policy.complete(context.Background(), r.CurrentSelection(), llm.Message{Type: llm.TypeAssistant, Content: "final"})
+	done, err := policy.complete(r.CurrentSelection(), llm.Message{Type: llm.TypeAssistant, Content: "final"})
 	if err != nil || !done {
 		t.Fatal("did not reach final decision", done, err)
 	}

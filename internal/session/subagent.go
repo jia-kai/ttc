@@ -241,7 +241,6 @@ type childTask struct {
 
 func (r *Runtime) runChild(ctx context.Context, task childTask, stdout, stderr io.Writer) error {
 	actor, turn, prompt := task.actor, task.turn, task.prompt
-	defer r.clearActorImage(actor, "")
 	actorContext := &assignmentAgentContext{runtime: r, task: task, cursor: task.cursor}
 	if task.child != nil {
 		// Only the worker owns the live prefix while running; neither the

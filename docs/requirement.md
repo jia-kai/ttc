@@ -53,7 +53,6 @@
 | `edit`                | Exact replacement, unique unless `replace_all`     |
 | `write`               | Create/overwrite from complete contents            |
 | `patch`               | Structured add/edit/move/delete                    |
-| `image_show`          | Inline image/dimensions, optional confirmed point  |
 | `question`            | Single-choice/free-text question round             |
 | `skill`               | Load named project/user/embedded instructions      |
 | `lsp_query`           | Managed stdio definitions/references/hover/symbols |
@@ -131,9 +130,6 @@
   scheduling; explicit
   [compaction-boundary loads](compaction.md#reload-recovery) may recover
   committed, undelivered firings into fresh notification events.
-- **Image click:** return immediately and require explicit confirmation of
-  source coordinates. [image_show](tools.md#image_show) defines actor ownership,
-  cancellation and snapshot retention.
 - Persist conversation/tool/file history, never execution. Require the
   [durable/live boundary](design.md#boundaries): compaction preserves live work;
   explicit session changes/exit cancel it, and loads never relaunch calls. Long
@@ -270,15 +266,13 @@
   submits, cancellation preserves draft. Slash and `@` suggestions share Up/Down
   selection, Tab/Enter acceptance and Esc dismissal. Path completion must stay
   responsive.
-- Esc exits focused editing/modal first; image Esc cancels only that pending
-  click. In composer: close sidebar, leave fullscreen, then restore follow-tail.
-  Otherwise arm interruption; next consecutive Esc interrupts foreground work.
-  Other keys reset the sequence. Enter steers main only while busy; child
-  inspectors stay read-only.
-- Images use aspect-preserving bounded thumbnails and bordered pan/zoom previews
-  with source coordinates/explicit confirmation. Math uses Kitty image
-  placements with readable TeX fallbacks. See
-  [tools](tools.md#image_show)/[MathJax](mathjax.md).
+- Esc exits focused editing/modal first. In composer: close sidebar, leave
+  fullscreen, then restore follow-tail. Otherwise arm interruption; next
+  consecutive Esc interrupts foreground work. Other keys reset the sequence.
+  Enter steers main only while busy; child inspectors stay read-only.
+- Local Markdown images use aspect-preserving bounded thumbnails that open
+  bordered pan/zoom previews. [Math](mathjax.md) uses Kitty image placements
+  with readable TeX fallbacks.
 
 | Action                   | Key / command              |
 | ------------------------ | -------------------------- |

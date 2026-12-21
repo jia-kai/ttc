@@ -44,10 +44,10 @@ three answers. The mock returns a Markdown research notebook.
 To inspect the scripted run, open a tool row for saved invocation details and
 press `M` for model-facing text. Open the child's **Request** row to inspect its
 input and full answer (ending in `CHILD-FULL-TAIL`); the conversation rows show
-clipped previews. In Kitty, click the field thumbnail to pan/zoom and confirm a
-point or cancel. Use `/help` for other controls. To check that your terminal
-sends a distinct Shift+Enter, try it in this demo; PTY regressions inject
-encoded keys and cannot test what your terminal sends.
+clipped previews. In Kitty, click the field thumbnail to open a pan/zoom
+preview. Use `/help` for other controls. To check that your terminal sends a
+distinct Shift+Enter, try it in this demo; PTY regressions inject encoded keys
+and cannot test what your terminal sends.
 
 Each invocation prints a fresh private `demo-*` directory under `/tmp/ttc/<uid>`
 with a copy of the [research fixture](fixtures/research/README.md), request
@@ -90,7 +90,7 @@ real HTTP server and OpenAI adapter over `net.Pipe`, so it still exercises
 request parsing and streamed responses without a TCP bind:
 
 ```sh
-go test -race ./internal/session -run TestHTTPMockOpenAIIntegrationTwentyToolTypes -v
+go test -race ./internal/session -run '^TestHTTPMockOpenAIIntegration$' -v
 ```
 
 ## Real Kitty on a headless host

@@ -35,7 +35,7 @@ type agentRequest struct {
 type agentPolicy interface {
 	stage(llm.Message)
 	committed(llm.Message, int64)
-	complete(context.Context, llm.Selection, llm.Message) (bool, error)
+	complete(llm.Selection, llm.Message) (bool, error)
 }
 
 // agentOutput describes presentation, not capabilities. Tool capabilities are
@@ -214,7 +214,7 @@ func (a *AgentRunner) run(ctx context.Context) (result agentResult, err error) {
 			continue
 		}
 		priorAttempts, recovery = 0, nil
-		done, err := a.policy.complete(ctx, request.Selection, reply)
+		done, err := a.policy.complete(request.Selection, reply)
 		if err != nil || done {
 			return result, err
 		}

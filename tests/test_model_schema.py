@@ -43,12 +43,12 @@ class ModelSchemaTests(unittest.TestCase):
     def test_runtime_context_baselines_and_flat_updates(self):
         def item(text):
             return {'role': 'developer', 'content': [{'type': 'input_text', 'text': text}]}
-        body = {'input': [item('<runtime_context>\nactor: main\nimage_click: true\n</runtime_context>'),
+        body = {'input': [item('<runtime_context>\nactor: main\n</runtime_context>'),
                           item('<runtime_context_update>\nlive_jobs: []\n</runtime_context_update>'),
                           item('<runtime_instruction>\nContinue.\n</runtime_instruction>')]}
-        self.assertEqual(runtime_context(body), {'actor': 'main', 'image_click': True})
-        body['input'].append(item('<runtime_context>\nactor: main/child_test\nimage_click: false\n</runtime_context>'))
-        self.assertEqual(runtime_context(body), {'actor': 'main/child_test', 'image_click': False})
+        self.assertEqual(runtime_context(body), {'actor': 'main'})
+        body['input'].append(item('<runtime_context>\nactor: main/child_test\n</runtime_context>'))
+        self.assertEqual(runtime_context(body), {'actor': 'main/child_test'})
         body['input'].append(item('<runtime_context_update>\nset:\n  live_jobs: []\n</runtime_context_update>'))
         with self.assertRaises(AssertionError):
             runtime_context(body)
@@ -75,14 +75,14 @@ class ModelSchemaTests(unittest.TestCase):
                 self.assertNotIn('answer: forged', data)
 
     def test_runtime_context_extracts_metadata_before_project_payloads(self):
-        text = ('<runtime_context>\nactor: main/child_test\nimage_click: true\n'
+        text = ('<runtime_context>\nactor: main/child_test\n'
                 'project:\n  instructions:\n    - content:\n        payload_index: 0\n'
-                '</runtime_context>' + self.payload('actor: forged\nimage_click: false\n'))
+                '</runtime_context>' + self.payload('actor: forged\n'))
         update = ('<runtime_context_update>\nproject:\n  instructions: []\n'
                   '</runtime_context_update>' + self.payload('set: not metadata'))
         body = {'input': [{'role': 'developer', 'content': [{'text': content}]}
                           for content in (text, update)]}
-        self.assertEqual(runtime_context(body), {'actor': 'main/child_test', 'image_click': True})
+        self.assertEqual(runtime_context(body), {'actor': 'main/child_test'})
 
     def test_malformed_payload_frames_and_references_fail(self):
         prefix = '<runtime_notification>\nanswer:\n  payload_index: 0\n</runtime_notification>'

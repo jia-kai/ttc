@@ -389,8 +389,12 @@ func TestImageOnlyMessagesRemainInMarkdownAndArchive(t *testing.T) {
 	if err := png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, 2, 3))); err != nil {
 		t.Fatal(err)
 	}
-	path, err := s.Artifact(v.ID, "images", encoded.Bytes())
+	workspace, err := s.WorkspacePath(context.Background(), v.WorkspaceID)
 	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(workspace, "attachment.png")
+	if err := os.WriteFile(path, encoded.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(encoded.Bytes())

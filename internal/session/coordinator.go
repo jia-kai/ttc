@@ -34,7 +34,6 @@ const (
 	RequestAnswer          RequestKind = "answer"
 	RequestDismissQuestion RequestKind = "dismiss_question"
 	RequestReopenQuestion  RequestKind = "reopen_question"
-	RequestConfirmImage    RequestKind = "confirm_image"
 	RequestBackground      RequestKind = "background"
 	RequestReconnect       RequestKind = "reconnect"
 	RequestLogin           RequestKind = "login"
@@ -53,7 +52,6 @@ type Request struct {
 	Selection   *llm.Selection
 	ID          string
 	Answers     []Answer
-	Point       *[2]int
 	requestID   uint64
 }
 

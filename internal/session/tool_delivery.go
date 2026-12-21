@@ -41,7 +41,7 @@ func (b *toolResultBudget) deliver(original tool.Record) (tool.Record, resultdel
 		"execution_ok", "execution_error_code", "status", "exit_code", "signal",
 		"job_id", "stream", "child_id", "child_turn_id", "tracked_file_count", "assignment_status", "child_state",
 		"record_dir", "transcript_path", "transcript_jsonl_path", "document_id", "offset", "cursor_unit",
-		"image_id", "click_pending", "wakeup_id", "warnings",
+		"wakeup_id", "warnings",
 	}
 	if ok := source["ok"]; string(ok) == "true" || string(ok) == "false" {
 		fields["execution_ok"] = ok

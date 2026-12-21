@@ -9,11 +9,11 @@ behavior, [compaction](compaction.md) for context cuts, and
 
 ## Boundaries
 
-| Durable evidence                       | Live runtime only                             |
-| -------------------------------------- | --------------------------------------------- |
-| Conversation branches and artifacts    | Streams, retry waits and input prefixes       |
-| Tool records, usage and runtime events | Jobs, child contexts, timers and mailboxes    |
-| File snapshots and undo cursors        | Pending input, questions and image selections |
+| Durable evidence                       | Live runtime only                          |
+| -------------------------------------- | ------------------------------------------ |
+| Conversation branches and artifacts    | Streams, retry waits and input prefixes    |
+| Tool records, usage and runtime events | Jobs, child contexts, timers and mailboxes |
+| File snapshots and undo cursors        | Pending input and questions                |
 
 - History describes execution; it never restarts it. No agent daemon, process
   adoption or durable scheduler. Ordinary interruption ends the turn, not
@@ -375,9 +375,9 @@ and
   uses clipped transcript rows; inspect the request for the captured reply.
 - One Markdown layout handles text, math and image boxes. Rasterization is
   separate from terminal geometry. Local images resolve relative to the document
-  or chat workspace; remote URLs remain text. Image previews from Markdown never
-  arm model coordinate selection. Standalone Markdown and image viewing reuse
-  the terminal frontend without starting runtime or history.
+  or chat workspace; remote URLs remain text. Click a rendered image to open a
+  pan/zoom preview. Standalone Markdown and image viewing reuse the terminal
+  frontend without starting runtime or history.
 - Fullscreen reads a frozen snapshot with independent scroll state while live
   work continues. It uses the full width, hides the sidebar and idle composer,
   and suspends automatic dialogs and mouse capture for terminal copy. Typing
@@ -394,11 +394,10 @@ and
   inline bytes. On a cache miss the resolver verifies the source again; it never
   substitutes changed bytes. Provider encoding and unavailable-original notices
   follow [model input behavior](models.md#live-input-prefix).
-- Durable `image_show` originals are private lineage artifacts. Disposable
-  uploads, thumbnails and formula rasters share one content-addressed cache;
-  recipe mappings point to the same bytes rather than duplicating them. Recipes
-  use source bytes, not paths, and include render parameters and renderer
-  version. See [cache limits](../README.md#interactive-usage) and
+- Cached original image bytes, thumbnails and formula rasters share one
+  content-addressed cache. Recipe mappings reference bytes without duplicating
+  them. Recipes use source bytes, not paths, and include render parameters and
+  renderer version. See [cache limits](../README.md#interactive-usage) and
   [MathJax lifecycle](mathjax.md).
 - A cancelable frontend worker processes visible assets and cancels work that
   scrolls offscreen. Graphics and screen output share a serialized TTY. Retain
@@ -406,10 +405,6 @@ and
   no-output control client detects window returns for repaint/re-upload; it
   counts as attached and affects hooks/`destroy-unattached`. Mixed tmux clients
   are outside the graphics guarantee.
-- [Image clicks](tools.md#image_show) reserve one actor interaction before
-  loading, without holding the interaction lock over I/O. Child completion waits
-  for delivery. Compaction preserves the active preview; session/history changes
-  reject stale results.
 
 ### Composer and session windows
 

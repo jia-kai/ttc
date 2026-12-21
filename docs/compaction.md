@@ -171,8 +171,7 @@ pending input survive either handoff.
 - Failed handoff never switches/freezes main history. Child failure/cancellation
   still captures eager immutable diagnostic transcripts; these are not
   compaction archives. Startup leaves execution records untouched; manual
-  loading forks balanced context without work repair or restored jobs, timers or
-  pending clicks.
+  loading forks balanced context without work repair or restored jobs or timers.
 
 ## Reload recovery
 
@@ -192,13 +191,14 @@ pending input survive either handoff.
 - Recovery creates fresh notification events in the loaded session in commit
   order, with `recovered_from_event_seq` identifying historical notifications.
   History returns pending-event data; session applies the same model-facing
-  projection as live notifications, without restoring live child handles. It
-  does not acknowledge or modify the source session, include sibling branches,
-  replay delivered events, or duplicate child answers carried by retained main
-  tool results. Repeated undelivered timer firings coalesce to the latest
-  firing. Recovered messages survive another load before delivery.
+  projection as live notifications, without restoring live child handles.
+  Recovery only delivers supported notification types. It does not acknowledge
+  or modify the source session, include sibling branches, replay delivered
+  events, or duplicate child answers carried by retained main tool results.
+  Repeated undelivered timer firings coalesce to the latest firing. Recovered
+  messages survive another load before delivery.
 - Delivered means admitted to a coding request, even if that request later fails
   or is interrupted; recovery does not replay those messages.
 - Loading does not restore files, jobs, children, timers or pending
   interactions. Unadmitted human input cannot be recovered from a killed
-  process. Only already committed notification bodies are recovered.
+  process.

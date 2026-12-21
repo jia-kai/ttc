@@ -232,9 +232,8 @@ def main():
             time.sleep(0.2)
             assert 'h/j/k/l pan' not in screen(), 'text/formula click opened image preview'
         click(column(rows[image_row], PLACEHOLDER) + 1, image_row)
-        preview = wait(lambda text: 'h/j/k/l pan' in text and 'source 192x96' in text,
-                       'image enlargement with original source dimensions')
-        assert '[ OK' not in preview, 'document image requested point confirmation'
+        wait(lambda text: 'h/j/k/l pan' in text and 'source 192x96' in text,
+             'image enlargement with original source dimensions')
         capture('image-preview-fit')
         remote('send-text', '--stdin', data=b'+')
         wait(lambda text: 'Zoom 125%' in text, 'image preview zoom')

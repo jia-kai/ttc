@@ -79,7 +79,7 @@ func TestMarkdownImagesUseAtomicBoxesAndExactHitSpans(t *testing.T) {
 		found := false
 		for _, row := range rows {
 			for _, asset := range row.assets {
-				if !asset.local {
+				if asset.path == "" {
 					continue
 				}
 				found = true
@@ -107,7 +107,7 @@ func TestMarkdownImagesUseAtomicBoxesAndExactHitSpans(t *testing.T) {
 	rows := view.viewport(50, 20)
 	for _, row := range rows {
 		for _, asset := range row.assets {
-			if asset.local && asset.column < 2 {
+			if asset.path != "" && asset.column < 2 {
 				t.Fatal("speaker indentation not reflected in image hit span")
 			}
 		}
@@ -251,6 +251,10 @@ func TestMarkdownImageChatPreviewReturns(t *testing.T) {
 	}
 	u.screen.EventQ() <- tcell.NewEventMouse(x, y, tcell.Button1, 0)
 	u.wait(t, "Image · chart.png")
+	u.typeText("i")
+	u.wait(t, "Image details")
+	u.key(tcell.KeyEscape)
+	u.wait(t, "Image · chart.png")
 	u.key(tcell.KeyEscape)
 	u.wait(t, "before")
 }
@@ -306,19 +310,16 @@ func TestMarkdownImageInspectorReturnsToPriorWindow(t *testing.T) {
 			t.Fatal("inspector preview did not load")
 		}
 	}
-	if c.modal.preview.pending {
-		t.Fatal("local image requested agent coordinates")
-	}
 	if c.modal.preview.sourceWidth != 64 || c.modal.preview.sourceHeight != 24 {
 		t.Fatal("preview used stale thumbnail dimensions")
 	}
-	c.finishPreview(false)
+	c.handleModalKey(tcell.NewEventKey(tcell.KeyEscape, "", 0))
 	if c.modal.window != window {
 		t.Fatal("preview did not restore original inspector")
 	}
 	c.openLocalImage(asset)
 	load := c.modal.loading
-	c.finishPreview(false)
+	c.handleModalKey(tcell.NewEventKey(tcell.KeyEscape, "", 0))
 	c.handleRenderResult(renderReply{source: true, key: load.key, pixels: image.NewRGBA(image.Rect(0, 0, 8, 8))})
 	if c.modal.window != window || c.modal.preview != nil {
 		t.Fatal("late source result revived dismissed preview")

@@ -94,7 +94,6 @@ func (r *Runtime) stopLiveWork() {
 	r.stopNaming()
 	r.jobs().Close()
 	r.timers.close()
-	r.clearImages()
 }
 
 func (r *Runtime) activateSession(target preparedSession) {

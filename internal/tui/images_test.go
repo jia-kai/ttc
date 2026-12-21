@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"image"
 	"image/color"
@@ -13,7 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"ttc/internal/historytest"
 
 	"ttc/internal/assets"
 	"ttc/internal/graphics"
@@ -71,7 +71,7 @@ func TestImageRenderingContinuesDuringMathInstallAndExitCancelsIt(t *testing.T) 
 	if err := os.WriteFile(path, pngData.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.loadSource(imageSource{id: "fixture", file: path}); err != nil {
+	if _, err := r.loadSource(path); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -82,8 +82,8 @@ func TestImageRenderingContinuesDuringMathInstallAndExitCancelsIt(t *testing.T) 
 	case <-time.After(2 * time.Second):
 		t.Fatal("math installation blocked image rendering")
 	}
-	key := assets.Key("shared-render-root")
-	r.tasks <- renderTask{key: key, path: path}
+	key := assets.Key("local-thumbnail-v1", path)
+	r.request(placedImage{key: key, path: path})
 	select {
 	case reply := <-r.results:
 		if reply.key != key || reply.err != nil || reply.pixels == nil {
@@ -93,7 +93,8 @@ func TestImageRenderingContinuesDuringMathInstallAndExitCancelsIt(t *testing.T) 
 		t.Fatal("math installation blocked thumbnail rendering")
 	}
 	cacheRoot := filepath.Join(root, "cache", "ttc", "assets")
-	ref, err := os.ReadFile(filepath.Join(cacheRoot, "render-"+key+".ref"))
+	cacheKey := assets.Key("thumbnail-v2", fmt.Sprintf("%x", sha256.Sum256(pngData.Bytes())))
+	ref, err := os.ReadFile(filepath.Join(cacheRoot, "render-"+cacheKey+".ref"))
 	if err != nil || len(ref) != 64 {
 		t.Fatal("renderer did not save its content-addressed recipe reference", err)
 	}
@@ -109,156 +110,27 @@ func TestImageRenderingContinuesDuringMathInstallAndExitCancelsIt(t *testing.T) 
 	}
 }
 
-func TestPreviewCoordinatesPanZoomAndExplicitConfirm(t *testing.T) {
-	v := imageSource{id: "image"}
-	p := newImagePreview(v, image.NewNRGBA(image.Rect(0, 0, 320, 200)), true, 10, 20)
+func TestPreviewPanZoomAndFit(t *testing.T) {
+	p := newImagePreview("image.png", image.NewNRGBA(image.Rect(0, 0, 320, 200)), 10, 20)
 	p.geometry(100, 30)
-	if p.coordinate(p.left, p.top+10) != nil {
-		t.Fatal("letterbox generated coordinate")
-	}
-	x, y := 50, 14
-	point := p.coordinate(x, y)
-	if point == nil || point[0] < 155 || point[0] > 165 || point[1] < 95 || point[1] > 110 {
-		t.Fatal(point)
-	}
-	close, confirm := p.mouse(tcell.NewEventMouse(x, y, tcell.Button1, 0))
-	if close || confirm || p.point == nil {
-		t.Fatal("click submitted without OK")
-	}
+	origin := p.originX
 	p.key(tcell.NewEventKey(tcell.KeyRune, "l", 0))
 	p.geometry(100, 30)
-	pan := p.coordinate(x, y)
-	if pan == nil || pan[0] <= point[0] {
-		t.Fatal("pan not mapped", pan)
+	if p.originX >= origin {
+		t.Fatal("panning right did not move the image left")
 	}
 	p.key(tcell.NewEventKey(tcell.KeyRune, "+", 0))
-	p.geometry(100, 30)
-	if p.zoom <= 1 {
-		t.Fatal("zoom failed")
+	if p.zoom != 1.25 {
+		t.Fatal("keyboard zoom failed")
 	}
-	close, confirm = p.key(tcell.NewEventKey(tcell.KeyEnter, "", 0))
-	if !close || !confirm {
-		t.Fatal("OK did not confirm")
+	p.mouse(tcell.NewEventMouse(p.left, p.top, tcell.WheelDown, 0))
+	if p.zoom != 1 {
+		t.Fatal("mouse zoom failed")
 	}
 	p.key(tcell.NewEventKey(tcell.KeyRune, "0", 0))
-	p.geometry(70, 20)
 	if p.zoom != 1 || p.panX != 0 || p.panY != 0 {
 		t.Fatal("fit failed")
 	}
-	p.pending = false
-	close, confirm = p.key(tcell.NewEventKey(tcell.KeyEscape, "", 0))
-	if !close || confirm {
-		t.Fatal("ordinary dismiss confirmed a click")
-	}
-}
-
-func TestPendingImageRemainsReachableAfterUICompaction(t *testing.T) {
-	isolatedImageFrontend(t)
-	p := &llm.Script{Responses: []llm.ScriptResponse{
-		{Calls: []llm.ToolCall{{ID: "show", Name: "image_show", Arguments: []byte(`{"path":"field.png","request_click":true}`)}}},
-		{Text: "Select the image."}, {Text: "The image selection is still pending."}, {Prefix: "user: {", Text: "Archived image selection received."},
-	}}
-	var output bytes.Buffer
-	u := newQuestionTestUI(t, p, graphics.New(&output, false))
-	f, err := os.Create(filepath.Join(u.runtime.Workspace.Root, "field.png"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = png.Encode(f, image.NewNRGBA(image.Rect(0, 0, 320, 200))); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	u.typeText("show the image")
-	u.key(tcell.KeyEnter)
-	u.wait(t, "Turn complete")
-	u.wait(t, "click pending")
-	var entry int64
-	if err = historytest.DB(t, u.runtime.Store).QueryRow("SELECT r.entry_id FROM tool_records r JOIN tool_calls c ON c.id=r.call_id WHERE c.name='image_show'").Scan(&entry); err != nil {
-		t.Fatal(err)
-	}
-	// Both human inputs survive the handoff independently of the recent tail;
-	// keep them within the coding budget including summary/next-turn reserves.
-	for _, text := range []string{strings.Repeat("old research result ", 300), "Continue the pending image interaction."} {
-		if _, err = u.runtime.Store.Append(u.runtime.Current(), "", "main", "message", "user", true, llm.Message{Type: llm.TypeUserInput, Content: text}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	u.typeText("/compact")
-	u.key(tcell.KeyEnter)
-	u.wait(t, "Command result")
-	u.key(tcell.KeyEscape)
-	u.wait(t, "click pending")
-	branch, err := u.runtime.Store.Branch(u.runtime.Current(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, v := range branch {
-		if v.ID == entry {
-			t.Fatal("fixture did not archive the original image entry")
-		}
-	}
-	u.typeText(fmt.Sprintf("/inspect %d", entry))
-	u.key(tcell.KeyEnter)
-	u.wait(t, "h/j/k/l pan")
-	u.screen.EventQ() <- tcell.NewEventMouse(50, 14, tcell.Button1, 0)
-	u.wait(t, "pixel (")
-	u.key(tcell.KeyEnter)
-	u.wait(t, "Archived image selection received.")
-}
-
-func TestConfirmOlderImageFollowsResumedReply(t *testing.T) {
-	isolatedImageFrontend(t)
-	p := &llm.Script{Responses: []llm.ScriptResponse{
-		{Calls: []llm.ToolCall{{ID: "show", Name: "image_show", Arguments: []byte("{\"path\":\"field.png\",\"request_click\":true}")}}},
-		{Text: strings.Repeat("More research results.\n", 60)},
-		{Prefix: "user: {", Text: "Confirmed point response visible."},
-	}}
-	var output bytes.Buffer
-	u := newQuestionTestUI(t, p, graphics.New(&output, false))
-	f, err := os.Create(filepath.Join(u.runtime.Workspace.Root, "field.png"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(f, image.NewNRGBA(image.Rect(0, 0, 320, 200))); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	u.typeText("show image")
-	u.key(tcell.KeyEnter)
-	u.wait(t, "Turn complete")
-	// Scroll the actual conversation, then click the archived thumbnail. /inspect
-	// would reset followTail during submission and conceal the original bug.
-	for range 20 {
-		u.key(tcell.KeyCtrlU)
-	}
-	// A composer marker proves all preceding scroll events were processed.
-	// Otherwise an older queued frame can supply coordinates while later
-	// scroll events move the card before the mouse click is delivered.
-	u.typeText("viewport ready")
-	deadline := time.After(3 * time.Second)
-	y := -1
-	for y < 0 {
-		select {
-		case frame := <-u.screen.frames:
-			if !strings.Contains(frame, "viewport ready") {
-				continue
-			}
-			for row, line := range strings.Split(frame, "\n") {
-				if strings.Contains(line, "image_show") && !strings.Contains(line, "awaiting") {
-					y = row
-					break
-				}
-			}
-		case <-deadline:
-			t.Fatal("image card not found after scrolling")
-		}
-	}
-	u.screen.EventQ() <- tcell.NewEventMouse(4, y, tcell.Button1, 0)
-	u.wait(t, "h/j/k/l pan")
-	u.screen.EventQ() <- tcell.NewEventMouse(50, 14, tcell.Button1, 0)
-	u.wait(t, "pixel (")
-	u.key(tcell.KeyEnter)
-	u.wait(t, "Confirmed point response visible.")
 }
 
 func TestFormulaPressureSchedulesOnlyViewportAndSettles(t *testing.T) {
@@ -492,7 +364,7 @@ func TestPreviewRebuildsAtNewCellPixelSize(t *testing.T) {
 	defer s.Fini()
 	s.SetSize(50, 20)
 	g := graphics.New(&bytes.Buffer{}, false)
-	p := newImagePreview(imageSource{id: "image"}, image.NewRGBA(image.Rect(0, 0, 20, 10)), false, 8, 16)
+	p := newImagePreview("image.png", image.NewRGBA(image.Rect(0, 0, 20, 10)), 8, 16)
 	g.Begin()
 	if err := p.draw(s, g); err != nil {
 		t.Fatal(err)
@@ -508,61 +380,6 @@ func TestPreviewRebuildsAtNewCellPixelSize(t *testing.T) {
 	}
 }
 
-func TestPreviewButtonsMatchClickRequest(t *testing.T) {
-	for _, pending := range []bool{false, true} {
-		t.Run(fmt.Sprintf("pending=%v", pending), func(t *testing.T) {
-			s := newTestScreen(t)
-			if err := s.Init(); err != nil {
-				t.Fatal(err)
-			}
-			defer s.Fini()
-			s.SetSize(80, 30)
-			g := graphics.New(io.Discard, false)
-			defer g.Close()
-			p := newImagePreview(imageSource{id: "buttons"}, image.NewRGBA(image.Rect(0, 0, 20, 10)), pending, 8, 16)
-			g.Begin()
-			if err := p.draw(s, g); err != nil {
-				t.Fatal(err)
-			}
-			text := screenText(s)
-			if strings.Contains(text, "[ Cancel ]") != pending || strings.Contains(text, "[ OK: pick ]") != pending || strings.Contains(text, "[ Close (q) ]") == pending {
-				t.Fatalf("wrong buttons for pending=%v:\n%s", pending, text)
-			}
-			close, confirm := p.mouse(tcell.NewEventMouse(p.left+15, p.top+p.height+1, tcell.Button1, 0))
-			if close != pending || confirm {
-				t.Fatalf("Cancel hit area: close=%v confirm=%v", close, confirm)
-			}
-			close, confirm = p.key(tcell.NewEventKey(tcell.KeyRune, "q", 0))
-			if close == pending || confirm {
-				t.Fatalf("q close shortcut: close=%v confirm=%v", close, confirm)
-			}
-			if pending {
-				close, confirm = p.mouse(tcell.NewEventMouse(p.left, p.top+p.height+1, tcell.Button1, 0))
-				if close || confirm {
-					t.Fatal("confirmed without a selected point")
-				}
-				p.point = &[2]int{3, 4}
-				if err := p.draw(s, g); err != nil {
-					t.Fatal(err)
-				}
-				text = screenText(s)
-				if !strings.Contains(text, "[ OK ]") || !strings.Contains(text, "[ Cancel ]") || strings.Contains(text, "[ Close (q) ]") {
-					t.Fatal("wrong buttons after point selection:\n" + text)
-				}
-				close, confirm = p.mouse(tcell.NewEventMouse(p.left, p.top+p.height+1, tcell.Button1, 0))
-				if !close || !confirm {
-					t.Fatal("selected point was not confirmed")
-				}
-			} else {
-				close, confirm = p.mouse(tcell.NewEventMouse(p.left+12, p.top+p.height+1, tcell.Button1, 0))
-				if !close || confirm {
-					t.Fatal("Close button edge did not close preview")
-				}
-			}
-		})
-	}
-}
-
 type previewDiscardScreen struct{ tcell.Screen }
 
 func (previewDiscardScreen) Size() (int, int)                                { return 100, 40 }
@@ -574,7 +391,7 @@ func (previewDiscardScreen) Get(int, int) (string, tcell.Style, int) {
 func TestPreviewCanvasAvoidsPerPixelColorAllocations(t *testing.T) {
 	g := graphics.New(io.Discard, false)
 	defer g.Close()
-	p := newImagePreview(imageSource{id: "allocation-fixture"}, image.NewNRGBA(image.Rect(0, 0, 800, 600)), false, 8, 16)
+	p := newImagePreview("allocation-fixture.png", image.NewNRGBA(image.Rect(0, 0, 800, 600)), 8, 16)
 	allocations := testing.AllocsPerRun(3, func() {
 		p.canvasKey = ""
 		g.Begin()
@@ -605,7 +422,7 @@ func TestPreviewDownsamplesOriginalAtFractionalPan(t *testing.T) {
 	}
 	g := graphics.New(io.Discard, false)
 	defer g.Close()
-	p := newImagePreview(imageSource{id: "checkerboard"}, m, false, 8, 16)
+	p := newImagePreview("checkerboard.png", m, 8, 16)
 	p.geometry(100, 40)
 	// At this zoom every output pixel covers exactly 4x4 source pixels;
 	// fractional panning must not turn the checkerboard into moire patterns.
@@ -619,107 +436,4 @@ func TestPreviewDownsamplesOriginalAtFractionalPan(t *testing.T) {
 	if got := color.RGBAModel.Convert(p.canvas.At(x, y)); got != (color.RGBA{128, 128, 128, 255}) {
 		t.Fatal("preview aliases original pixels", got)
 	}
-}
-func TestImageFrontendPreviewAndClickNotification(t *testing.T) {
-	isolatedImageFrontend(t)
-	p := &llm.Script{Responses: []llm.ScriptResponse{{Calls: []llm.ToolCall{{ID: "show", Name: "image_show", Arguments: []byte(`{"path":"field.png","request_click":true}`)}}}, {Text: "Click the image."}, {Prefix: "user: {", Text: "Coordinate received."}}}
-	var output bytes.Buffer
-	g := graphics.New(&output, false)
-	u := newQuestionTestUI(t, p, g)
-	path := filepath.Join(u.runtime.Workspace.Root, "field.png")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = png.Encode(f, image.NewNRGBA(image.Rect(0, 0, 320, 200))); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	u.typeText("show image")
-	u.key(tcell.KeyEnter)
-	u.wait(t, "Turn complete")
-	u.wait(t, "click pending")
-	var id int64
-	if err = historytest.DB(t, u.runtime.Store).QueryRow("SELECT r.entry_id FROM tool_records r JOIN tool_calls c ON c.id=r.call_id WHERE c.name='image_show'").Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	u.typeText(fmt.Sprintf("/inspect %d", id))
-	u.key(tcell.KeyEnter)
-	u.wait(t, "h/j/k/l pan")
-	u.typeText("i")
-	u.wait(t, "Parameters:")
-	u.key(tcell.KeyEscape)
-	u.wait(t, "h/j/k/l pan")
-	u.screen.EventQ() <- tcell.NewEventMouse(50, 14, tcell.Button1, 0)
-	u.wait(t, "pixel (")
-	var count int
-	if err := historytest.DB(t, u.runtime.Store).QueryRow("SELECT count(*) FROM model_requests WHERE purpose='coding'").Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 2 {
-		t.Fatal("click submitted before OK", count)
-	}
-	u.key(tcell.KeyEnter)
-	u.wait(t, "Coordinate received.")
-	last, err := u.runtime.Store.Messages(u.runtime.Current())
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, m := range last {
-		if strings.Contains(m.Content, `"type":"image_click"`) {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("model missed confirmed coordinate")
-	}
-	// History inspection opens the saved pixels without reviving an interaction.
-	u.typeText(fmt.Sprintf("/inspect %d", id))
-	u.key(tcell.KeyEnter)
-	u.wait(t, "[ Close (q) ]")
-	u.key(tcell.KeyEscape)
-	time.Sleep(20 * time.Millisecond)
-	if u.runtime.HasNotifications() {
-		t.Fatal("ordinary preview emitted cancellation")
-	}
-}
-
-func TestPastePreservesImagePreviewWithDismissedQuestion(t *testing.T) {
-	isolatedImageFrontend(t)
-	p := &llm.Script{Responses: []llm.ScriptResponse{
-		{Calls: []llm.ToolCall{{ID: "show", Name: "image_show", Arguments: []byte(`{"path":"field.png"}`)}}},
-		questionScript()[0],
-		{Text: "Answered."},
-	}}
-	var output bytes.Buffer
-	u := newQuestionTestUI(t, p, graphics.New(&output, false))
-	f, err := os.Create(filepath.Join(u.runtime.Workspace.Root, "field.png"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = png.Encode(f, image.NewNRGBA(image.Rect(0, 0, 32, 32))); err != nil {
-		f.Close()
-		t.Fatal(err)
-	}
-	if err = f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	u.typeText("show and ask")
-	u.key(tcell.KeyEnter)
-	u.wait(t, "Choose a method?")
-	u.key(tcell.KeyEscape)
-	var entry int64
-	if err = historytest.DB(t, u.runtime.Store).QueryRow("SELECT r.entry_id FROM tool_records r JOIN tool_calls c ON c.id=r.call_id WHERE c.name='image_show'").Scan(&entry); err != nil {
-		t.Fatal(err)
-	}
-	u.typeText(fmt.Sprintf("/inspect %d", entry))
-	u.key(tcell.KeyEnter)
-	u.wait(t, "h/j/k/l pan")
-	u.screen.EventQ() <- tcell.NewEventPaste(true)
-	u.typeText("ignore pasted keys")
-	u.key(tcell.KeyEnter)
-	u.screen.EventQ() <- tcell.NewEventPaste(false)
-	u.typeText("+")
-	u.wait(t, "Zoom 125%")
 }

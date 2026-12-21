@@ -1,15 +1,10 @@
 package history
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
-	"hash/crc32"
-	"image"
-	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,42 +56,35 @@ func TestSessionsFiltersWorkspaceBeforeLimit(t *testing.T) {
 	}
 }
 
-func TestExportPreservesImageMetadataBytes(t *testing.T) {
-	s, v, _, _ := historyFixture(t)
+func TestExportPreservesInstructionSnapshotBytes(t *testing.T) {
+	s, v, turn, request := historyFixture(t)
 	lineage := filepath.Join(s.Root, "lineages", v.LineageID) + string(filepath.Separator)
-	var encoded bytes.Buffer
-	if err := png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+	// A path made relative in archive Markdown must remain exact in instructions.
+	const prefix = "Read from "
+	original := prefix + lineage + "workspace.txt.\n"
+	id, err := s.RecordSystemPrompt(v.ID, turn, "main", request, original)
+	if err != nil {
 		t.Fatal(err)
 	}
-	// A valid text chunk deliberately contains the path that text artifacts rewrite.
-	data := []byte("Comment\x00" + lineage)
-	chunk := make([]byte, 12+len(data))
-	binary.BigEndian.PutUint32(chunk, uint32(len(data)))
-	copy(chunk[4:8], "tEXt")
-	copy(chunk[8:], data)
-	binary.BigEndian.PutUint32(chunk[8+len(data):], crc32.ChecksumIEEE(chunk[4:8+len(data)]))
-	original := append(append(append([]byte{}, encoded.Bytes()[:33]...), chunk...), encoded.Bytes()[33:]...)
-	path, err := s.Artifact(v.ID, "images", original)
+	entry, err := s.Entry(id)
 	if err != nil {
+		t.Fatal(err)
+	}
+	var status struct{ Path string }
+	if err := json.Unmarshal(entry.Content, &status); err != nil {
 		t.Fatal(err)
 	}
 	export := filepath.Join(t.TempDir(), "history.md")
 	if err = s.Export(v.ID, export); err != nil {
 		t.Fatal(err)
 	}
-	rel, err := filepath.Rel(strings.TrimSuffix(lineage, string(filepath.Separator)), path)
+	rel, err := filepath.Rel(lineage, status.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(export+".assets", rel))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, original) {
-		t.Fatal("export rewrote binary image metadata")
-	}
-	if _, err = png.Decode(bytes.NewReader(got)); err != nil {
-		t.Fatal("export invalid PNG", err)
+	if err != nil || string(got) != original {
+		t.Fatalf("exported instructions: got %q, want %q: %v", got, original, err)
 	}
 }
 

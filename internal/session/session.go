@@ -42,7 +42,6 @@ type Event struct {
 	MessageType     llm.MessageType                      // Canonical semantics for message events; zero for transient events.
 	InputSource     string                               // Human input source (normal, steer or historical queue); empty for non-input events.
 	InputTimeMS     int64                                // Original human-input commit time in Unix milliseconds; zero for non-input events.
-	Image           *ImageSnapshot                       // Immutable image_show snapshot, not a live interaction handle.
 	Question        *QuestionForm                        // Snapshot for question lifecycle events; never persisted as a live handle.
 	Retry           *llm.Retry                           // Foreground retry backoff metadata; nil for background session naming.
 	StreamItem      *messagestream.Item                  // Provider-boundary presentation item; never model context.
@@ -120,7 +119,6 @@ type Runtime struct {
 	autoName          bool                 // Fixed at startup.
 	timers            *wakeups
 	questions         questions
-	images            imageInteractions
 	usage             ContextUsage
 	reported          *ReportedUsage // Protected by mu; loads restore selected parent feedback after reset.
 	totals            UsageTotals    // All inference usage since construction or /new, protected by mu.
@@ -246,7 +244,6 @@ func (r *Runtime) resetLiveWork() {
 	tool.AddSubscriptionQuota(r.Tools, r.subscriptionQuota)
 	r.addWakeupTools()
 	r.addAwaitTool()
-	r.addImageTool()
 	r.addQuestionTool()
 	r.addSubagentTool()
 	r.addConversationExportTool()
@@ -335,7 +332,6 @@ func (r *Runtime) Close() {
 			r.activityStop()
 		}
 		r.timers.close()
-		r.clearImages()
 		r.resetMainPrefix()
 	})
 }

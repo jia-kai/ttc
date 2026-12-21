@@ -94,29 +94,11 @@ func (c *frontendController) startEditor() {
 	go func() { text, err := editor(ctx, text); done <- operationResult{text: text, err: err} }()
 }
 
-func (c *frontendController) finishPreview(confirm bool) {
-	if c.modal.preview != nil && c.modal.preview.pending {
-		var point *[2]int
-		if confirm {
-			point = c.modal.preview.point
-		}
-		if c.control(session.Request{Kind: session.RequestConfirmImage, ID: c.modal.preview.source.id, Point: point}) {
-			// Confirmation resumes the requesting agent; reveal its incoming reply.
-			c.view.followTail = true
-		}
-	}
-	c.restoreModalParent()
-}
-
 func (c *frontendController) restoreModalParent() {
 	parent := c.modal.parent
 	c.modal.clear()
 	if parent != nil {
 		c.modal = *parent
-		if preview := c.modal.preview; preview != nil && c.renderer != nil {
-			// Cell dimensions can change while another modal hides the preview.
-			preview.cellWidth, preview.cellHeight = c.renderer.cellWidth, c.renderer.cellHeight
-		}
 	}
 	c.view.invalidate()
 }
@@ -124,12 +106,12 @@ func (c *frontendController) restoreModalParent() {
 func (c *frontendController) openLocalImage(asset placedImage) {
 	parent := c.modal
 	generation := c.frontend.Runtime.Generation()
-	load, err := c.renderer.loadSource(imageSource{id: asset.key, path: asset.path, file: asset.path})
+	load, err := c.renderer.loadSource(asset.path)
 	if err != nil {
 		c.modal = modalState{parent: &parent, generation: generation, window: &Window{Title: "Image", Text: "Image preview failed: " + err.Error()}}
 		return
 	}
-	c.modal = modalState{parent: &parent, loading: &previewLoad{imageLoad: load, generation: generation}, generation: generation, window: &Window{Title: "Image", Text: "Loading full image…"}}
+	c.modal = modalState{parent: &parent, loading: load, generation: generation, window: &Window{Title: "Image", Text: "Loading full image…"}}
 }
 
 func (c *frontendController) openModelMenu() {

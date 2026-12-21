@@ -47,13 +47,6 @@ func (r *Runtime) deliverNoticeEntries(actor string, entries []history.Committed
 	return nil
 }
 
-// queueNotification commits the source event before making its immutable body
-// eligible for a request. Repeating timers replace only undelivered firings.
-func (r *Runtime) queueNotification(content string) error {
-	r.orderMu.Lock()
-	defer r.orderMu.Unlock()
-	return r.queueNotificationLocked(content)
-}
 func (r *Runtime) queueNotificationLocked(content string) error {
 	return r.queueActorNotificationLocked("main", content)
 }

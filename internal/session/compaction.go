@@ -71,7 +71,6 @@ func (r *Runtime) compactionFailure(session string, err error) error {
 	invalid := r.Workspace.Admit(context.Background(), func() error { return r.Store.InvalidateContext(session, err.Error()) })
 	r.jobs().Close()
 	r.timers.close()
-	r.clearImages()
 	r.orderMu.Lock()
 	r.notifications = runtimeNoticeBacklog{}
 	r.steers = nil

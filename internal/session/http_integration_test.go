@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -142,7 +143,7 @@ func streamMockResponse(w http.ResponseWriter, identity string, step int, calls 
 	frame(map[string]any{"type": "response.completed", "response": map[string]any{"id": fmt.Sprintf("resp_%s_%d", identity, step), "status": "completed", "usage": map[string]any{"input_tokens": 100, "input_tokens_details": map[string]int{"cached_tokens": 32, "cache_write_tokens": 8}, "output_tokens": 10, "output_tokens_details": map[string]int{"reasoning_tokens": 2}, "total_tokens": 110}}})
 }
 
-func TestHTTPMockOpenAIIntegrationTwentyToolTypes(t *testing.T) {
+func TestHTTPMockOpenAIIntegration(t *testing.T) {
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("LSP fixture requires python3")
@@ -319,7 +320,7 @@ func TestHTTPMockOpenAIIntegrationTwentyToolTypes(t *testing.T) {
 			case 0:
 				calls = []mockCall{
 					{"glob", map[string]any{"pattern": "*.py"}}, {"grep", map[string]any{"pattern": "Fixture", "path": "README.md"}}, {"read", map[string]any{"path": "README.md"}}, {"skill", map[string]any{"name": "lsp"}},
-					{"web_fetch", map[string]any{"url": "http://mock.invalid/notes"}}, {"web_search", map[string]any{"query": "fixture navigation"}}, {"image_show", map[string]any{"path": "fixture.png", "request_click": false}},
+					{"web_fetch", map[string]any{"url": "http://mock.invalid/notes"}}, {"web_search", map[string]any{"query": "fixture navigation"}},
 					{"question", map[string]any{"questions": []any{map[string]any{"id": "format", "prompt": "Choose output", "recommended_option_id": "md", "options": []any{map[string]string{"id": "md", "label": "Markdown"}, map[string]string{"id": "txt", "label": "Text"}}}}}},
 					{"shell", map[string]any{"command": "printf 'stdout fixture\\n'; printf 'stderr fixture\\n' >&2"}}, {"wakeup_schedule", map[string]any{"name": "fixture-check", "message": "Check fixture", "delay_seconds": 60}},
 				}
@@ -438,8 +439,12 @@ func TestHTTPMockOpenAIIntegrationTwentyToolTypes(t *testing.T) {
 	if err := rows.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 20 {
-		t.Fatal("tool type coverage", len(names), names)
+	wantNames := []string{
+		"edit", "glob", "grep", "job_list", "job_read", "job_stop", "lsp_query", "patch", "question", "read",
+		"shell", "skill", "subagent", "wakeup_cancel", "wakeup_list", "wakeup_schedule", "web_fetch", "web_search", "write",
+	}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("tool type coverage: got %v, want %v", names, wantNames)
 	}
 	if imageOutputs.Load() < 2 {
 		t.Fatal("main/child native image outputs were not sent", imageOutputs.Load())

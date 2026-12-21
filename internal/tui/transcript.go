@@ -125,9 +125,6 @@ func (t *transcript) appendBlocks(owner int, v line) {
 				height = 8
 			}
 		}
-		if v.image != nil {
-			height = 10
-		}
 		t.blocks = append(t.blocks, textBlock{owner: owner, text: part, height: height, fence: fence, indent: indent})
 		if v.markdown {
 			fence = continuedFence(part, fence)
@@ -211,9 +208,6 @@ func (t *transcript) replace(i int, v line) {
 		height := max(1, (len(v.text)+t.width-1)/t.width)
 		if v.brief || v.compactResponse {
 			height = 1
-		}
-		if v.image != nil {
-			height = 10
 		}
 		t.blocks[begin].height = height
 		t.addHeight(begin, height-old)
@@ -331,9 +325,6 @@ func (t *transcript) publish(item line, pending string, delta bool) bool {
 			}
 			builder.WriteString(deltaText)
 			item.text = builder.String()
-		}
-		if item.image == nil {
-			item.image = old.image
 		}
 		if delta && !old.markdown && !item.markdown && !item.compactResponse {
 			t.growPlain(index, item, deltaText)
@@ -486,7 +477,7 @@ func (t *transcript) measure(i int) {
 	if len(b.rows) == 0 {
 		b.rows = []displayRow{{text: ""}}
 	}
-	if v.markdown || v.image != nil {
+	if v.markdown {
 		mapSources(b.rows, b.text)
 	}
 	if v.speaker != "" {

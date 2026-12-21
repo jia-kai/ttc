@@ -70,21 +70,17 @@ func TestFailedHistoryLoadPreservesActiveRuntimeAndTargetMetadata(t *testing.T) 
 				t.Fatal(err)
 			}
 			<-entered
-			// A pending main question and image click are live
+			// A pending main question is live
 			// state; a rejected session switch must not discard either handle.
 			r.questions.mu.Lock()
 			r.questions.pending = &questionForm{view: QuestionForm{ID: "question", Questions: []Question{{ID: "answer", Prompt: "Choose?"}}}, reply: make(chan questionReply, 1)}
 			r.questions.mu.Unlock()
-			r.images.mu.Lock()
-			r.images.pending["click"] = pendingImage{view: ImageSnapshot{ID: "click", Actor: "main", Width: 8, Height: 8}, reply: make(chan llm.Message, 1)}
-			r.images.actors["main"] = "click"
-			r.images.mu.Unlock()
 			jobs, generation := r.jobs(), r.Generation()
 			if _, err := r.Command("/load " + target.ID); err == nil || !strings.Contains(err.Error(), "invalid tool exchange") {
 				t.Fatal("invalid history accepted", err)
 			}
-			if r.Current() != current || r.jobs() != jobs || r.Generation() != generation || len(r.jobs().Live()) != 1 || r.PendingQuestion() == nil || !r.ImageClickPending("click") {
-				t.Fatal("failed load changed active runtime", r.Current(), r.Generation(), r.jobs().Live(), r.PendingQuestion(), r.ImageClickPending("click"))
+			if r.Current() != current || r.jobs() != jobs || r.Generation() != generation || len(r.jobs().Live()) != 1 || r.PendingQuestion() == nil {
+				t.Fatal("failed load changed active runtime", r.Current(), r.Generation(), r.jobs().Live(), r.PendingQuestion())
 			}
 			after, err := r.Store.Session(target.ID)
 			if err != nil || after.EntryTip != target.EntryTip || after.Model.Model.ID != selection.Model.ID {

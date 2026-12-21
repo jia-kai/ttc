@@ -50,7 +50,7 @@ func TestAdmissionWithoutSnapshotDeliversNoticeAndSteering(t *testing.T) {
 	if _, _, err := r.admitMain(context.Background(), turn, r.selection); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.queueNotification(`{"type":"image_click_cancelled"}`); err != nil {
+	if err := r.queueNotification(`{"type":"job_exit","job_id":"job"}`); err != nil {
 		t.Fatal(err)
 	}
 	source := pendingMainNotices(t, r)[0].EventSeq
@@ -102,11 +102,6 @@ func TestRuntimeSnapshotTracksMetadataAndChildState(t *testing.T) {
 		{"image input", func() { selection.Model.Images = !selection.Model.Images }},
 		{"binary formats", func() {
 			selection.Model.BinaryFiles = []llm.BinaryFileType{{MIMEType: "application/pdf", Extensions: []string{".pdf"}, Kind: "document", MaxBytes: 32 << 20}}
-		}},
-		{"image click", func() {
-			r.images.mu.Lock()
-			r.images.enabled = !r.images.enabled
-			r.images.mu.Unlock()
 		}},
 		{"date", func() {
 			old := *cursor.snapshot

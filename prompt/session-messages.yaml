@@ -22,12 +22,6 @@ ChildCapacity:
   job_stop(child_id=...) or wait for a running aside to finish
 ChildResponseTooLarge: child response exceeds %d bytes
 ChildCompletedWithoutText: child completed without assistant text
-ImageClicksUnsupported:
-  image clicks require the Kitty graphics/mouse TUI; omit request_click to
-  display without requesting a point
-ImageSelectionPending:
-  an image selection is pending or its reply is unconsumed; wait for and process
-  that reply before requesting another click
 QuestionCount: require 1–3 questions
 QuestionIdentityAndPrompt: question IDs must be unique and prompts nonempty
 QuestionChoiceCount: nonempty options require 2–5 choices

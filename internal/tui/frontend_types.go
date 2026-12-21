@@ -37,7 +37,6 @@ type line struct {
 	detail              string
 	complete            bool
 	awaiting            bool // Tool name announced; arguments are still being streamed.
-	image               *session.ImageSnapshot
 	assets              []placedImage
 }
 

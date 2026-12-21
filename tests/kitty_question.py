@@ -40,8 +40,8 @@ def check_question_cursor(remote, wait, send, key, capture, root):
     assert question_rows and question_rows[-1] >= len(rows) // 2, initial
     # The conversation remains rendered above the form, rather than hidden
     # under the former modal. Both offline and mock fixtures start this way.
-    assert any('Run demo' in text or 'Waiting for answer' in text
-               for text in rows[:len(rows) // 2]), initial
+    assert any('Run demo' in text or 'Waiting for answer · form_' in text
+               for text in rows[:question_rows[-1]]), initial
     key('down')
     key('down')
     key('enter')  # Other enters the shared free-text composer.

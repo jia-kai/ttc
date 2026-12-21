@@ -9,9 +9,9 @@ container.
 
 - Background jobs, subagents, wakeup timers, and
   [durable tmux runs](docs/tools.md#tmux_run) for work that must outlive TTC.
-- Terminal-native image previews, confirmed pixel coordinates sent to the agent,
-  and rendered math. [`read`](docs/tools.md#read) supports multiple line ranges,
-  original PNG/JPEG/single-frame GIF inputs and provider-supported documents.
+- Terminal-native image previews and rendered math. [`read`](docs/tools.md#read)
+  supports multiple line ranges, original PNG/JPEG/single-frame GIF inputs and
+  provider-supported documents.
 - Inspect saved request and tool details; in the tool inspector, press `M` for
   the exact text delivered to the model.
 - Reads `AGENTS.md` and `.agents/skills`; bundles planning, tmux, LSP and
@@ -29,26 +29,21 @@ See the [requirements](docs/requirement.md) for intent and the
 
 A few examples of TTC's terminal-native workflow:
 
-**Images in the conversation.** Generate an image and view it alongside the
-commands and edits that produced it—here, a pelican riding a bicycle.
+**Images in the conversation.** Assistant replies can show local images inline
+with standard Markdown (`![Plot](./plot.png)`). In a graphics-capable terminal,
+click an inline image to open a pan/zoom preview.
 
-![TTC conversation showing a generated illustration of a pelican riding a bicycle](docs/screenshots/pelican.png)
+![A field image rendered inline in a TTC assistant reply](docs/screenshots/markdown-image.png)
 
-**Interactive plots.** Open a plot, pan or zoom, and confirm a point to send its
-pixel coordinates back to the agent.
+**Rendered math.** TTC renders inline and display formulas in Markdown.
 
-![TTC image viewer displaying a plot with point selection and pan and zoom controls](docs/screenshots/plot.png)
-
-**Rendered math.** Inline and block formulas make explanations easier to follow,
-including converting a selected point from image pixels to plot coordinates.
-
-![TTC rendering mathematical formulas and reporting the coordinates of a selected plot point](docs/screenshots/math.png)
+![Formulas rendered in a Markdown table in TTC](docs/screenshots/math.png)
 
 **Inspectable tool calls.** Open a tool row to see its parameters, command,
 status, and captured output. Press `M` for model text, separate from these
 details and from the full provider request on its own row.
 
-![TTC tool inspector showing a shell command, its parameters, and its output](docs/screenshots/inspect.png)
+![TTC tool inspector showing the exact shell output delivered to the model](docs/screenshots/inspect.png)
 
 ## Installation
 

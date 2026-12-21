@@ -53,14 +53,13 @@ func (c *frontendController) handleModalKey(ev *tcell.EventKey) (next frontendSu
 		}
 		return next
 	}
-	if ev.Key() == tcell.KeyEscape && c.modal.parent != nil && (c.modal.preview == nil || c.modal.preview.details == nil) {
-		c.finishPreview(false)
+	if ev.Key() == tcell.KeyEscape && c.modal.parent != nil && c.modal.preview == nil {
+		c.restoreModalParent()
 		return next
 	}
 	if c.modal.preview != nil {
-		close, confirm := c.modal.preview.key(ev)
-		if close {
-			c.finishPreview(confirm)
+		if c.modal.preview.key(ev) {
+			c.restoreModalParent()
 		}
 		return next
 	}
@@ -355,9 +354,8 @@ func (c *frontendController) handleQuestionKey(ev *tcell.EventKey) {
 func (c *frontendController) handleModalMouse(ev *tcell.EventMouse) bool {
 	x, y := ev.Position()
 	if c.modal.preview != nil {
-		close, confirm := c.modal.preview.mouse(ev)
-		if close {
-			c.finishPreview(confirm)
+		if c.modal.preview.mouse(ev) {
+			c.restoreModalParent()
 		}
 		return true
 	}

@@ -85,7 +85,7 @@ func (d *Document) run(ctx context.Context, initial *Image) (err error) {
 	warning := terminal.warning
 	var preview *imagePreview
 	if initial != nil {
-		preview = newImagePreview(imageSource{id: initial.Path, path: initial.Path, file: initial.Path}, initial.Pixels, false, window.renderer.cellWidth, window.renderer.cellHeight)
+		preview = newImagePreview(initial.Path, initial.Pixels, window.renderer.cellWidth, window.renderer.cellHeight)
 		preview.Window.Hint = "h/j/k/l pan · +/- zoom · 0 fit · i details · q/Esc quit"
 	}
 	var loading *imageLoad
@@ -117,7 +117,7 @@ func (d *Document) run(ctx context.Context, initial *Image) (err error) {
 					if reply.err != nil {
 						warning = "Image preview failed: " + reply.err.Error()
 					} else {
-						preview = newImagePreview(loading.source, reply.pixels, false, window.renderer.cellWidth, window.renderer.cellHeight)
+						preview = newImagePreview(loading.path, reply.pixels, window.renderer.cellWidth, window.renderer.cellHeight)
 						warning = ""
 					}
 					loading = nil
@@ -146,7 +146,7 @@ func (d *Document) run(ctx context.Context, initial *Image) (err error) {
 					return nil
 				}
 				if preview != nil {
-					if close, _ := preview.key(event); close {
+					if preview.key(event) {
 						if initial != nil {
 							return nil
 						}
@@ -175,7 +175,7 @@ func (d *Document) run(ctx context.Context, initial *Image) (err error) {
 				}
 			case *tcell.EventMouse:
 				if preview != nil {
-					if close, _ := preview.mouse(event); close {
+					if preview.mouse(event) {
 						if initial != nil {
 							return nil
 						}
@@ -191,7 +191,7 @@ func (d *Document) run(ctx context.Context, initial *Image) (err error) {
 								loading.cancel()
 							}
 							var err error
-							loading, err = window.renderer.loadSource(imageSource{id: asset.key, path: asset.path, file: asset.path})
+							loading, err = window.renderer.loadSource(asset.path)
 							if err != nil {
 								warning = "Image preview failed: " + err.Error()
 							} else {

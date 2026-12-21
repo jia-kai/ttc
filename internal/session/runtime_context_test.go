@@ -22,7 +22,7 @@ func TestRuntimeContextUpdateExplicitClearingAndIndependentProjectLists(t *testi
 	emptyFormats := []nativeReadGroup{}
 	previous := runtimeContext{
 		Cwd: "/old", IsRepo: true, Branch: "main", Scratch: "/scratch", Date: "yesterday", Model: "old",
-		ImageInput: true, ImageClick: true, BinaryFiles: &formats,
+		ImageInput: true, BinaryFiles: &formats,
 		Project: &projectContext{Instructions: []projectInstruction{{Path: "AGENTS.md", Content: "old"}}, Skills: []skills.Skill{{Name: "old"}}},
 	}
 	current := runtimeContext{BinaryFiles: &emptyFormats, Project: &projectContext{Instructions: []projectInstruction{}, Skills: []skills.Skill{}}}
@@ -32,7 +32,7 @@ func TestRuntimeContextUpdateExplicitClearingAndIndependentProjectLists(t *testi
 		t.Fatal(err)
 	}
 	fields := runtimeFields(t, &llm.Message{Type: llm.TypeRuntimeContext, Content: string(data)}, "runtime_context_update")
-	for _, key := range []string{"is_repo", "image_input", "image_click"} {
+	for _, key := range []string{"is_repo", "image_input"} {
 		if string(fields[key]) != "false" {
 			t.Fatal("false clearing omitted", key, string(data))
 		}

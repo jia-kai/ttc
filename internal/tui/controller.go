@@ -230,12 +230,9 @@ func (c *frontendController) setupRenderer() error {
 			return err
 		}
 		c.onClose(func() { _ = c.renderer.close() })
-		c.renderer.pendingClick = c.frontend.Runtime.ImageClickPending
 		c.view.layout = c.renderer.layout
 		c.renderResults = c.renderer.results
 	}
-	c.frontend.Runtime.EnableImageClicks(c.g != nil)
-	c.onClose(func() { c.frontend.Runtime.EnableImageClicks(false) })
 	return nil
 }
 

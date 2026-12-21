@@ -6,7 +6,6 @@ import (
 	"time"
 	"ttc/internal/history"
 	"ttc/internal/render"
-	"ttc/internal/session"
 )
 
 func (c *frontendController) add(text string, id int64) {
@@ -109,20 +108,6 @@ func (c *frontendController) inspectTarget(id int64, part int) {
 				c.attributeWindow(c.modal.window, page.Actor)
 			}
 			c.modal.window.offerToolModelText(id, page.Kind)
-			return
-		}
-	}
-	if c.renderer != nil && part == 0 {
-		snapshot, err := c.frontend.Runtime.ImageForEntry(id)
-		if err == nil && snapshot != nil {
-			load, err := c.renderer.loadSource(imageSource{id: snapshot.ID, path: snapshot.Path, file: snapshot.Snapshot})
-			if err != nil {
-				c.add("Image preview failed: "+err.Error(), 0)
-				return
-			}
-			c.modal.loading = &previewLoad{imageLoad: load, generation: c.frontend.Runtime.Generation(), entryID: id, actor: snapshot.Actor}
-			c.modal.window = &Window{Title: "Image", Text: "Loading full image…"}
-			c.attributeWindow(c.modal.window, snapshot.Actor)
 			return
 		}
 	}
@@ -471,23 +456,7 @@ func (c *frontendController) replay(source history.ReplaySource) {
 			c.refreshRequestInspection(header, revision)
 		}
 	}
-	// Pin outstanding interactions once at the tail, even if the original
-	// tool rows are no longer in scrollback.
-	var cards []session.ImageCard
-	pinned := make(map[string]bool)
-	if c.renderer != nil {
-		cards, err = c.frontend.Runtime.PendingImages()
-		if err != nil {
-			c.add("Pending image display failed: "+err.Error(), 0)
-		}
-		for _, card := range cards {
-			pinned[card.Snapshot.ID] = true
-		}
-	}
 	for _, row := range replay.Rows {
-		if pinned[row.ToolCallID] {
-			continue
-		}
 		if row.Stream != nil {
 			c.streamRows[row.ID] = len(c.view.lines)
 			c.view.append(c.attribute(streamLine(*row.Stream), row.Actor))
@@ -502,21 +471,12 @@ func (c *frontendController) replay(source history.ReplaySource) {
 			item = directMessageLine(item, *row.Message, row.ChildCompletion)
 			item = c.attribute(item, item.actor)
 		}
-		if row.ToolComplete && c.renderer != nil {
-			snapshot, err := c.frontend.Runtime.ImageForEntry(row.ID)
-			if err == nil {
-				item.image = snapshot
-			}
-		}
 		c.view.append(item)
 		if row.Message != nil {
 			for _, output := range history.OutputItems(row.ID, row.Actor, row.Message.State) {
 				c.view.append(c.attribute(streamLine(output), output.Actor))
 			}
 		}
-	}
-	for _, card := range cards {
-		c.view.append(c.attribute(line{text: "**image_show** · " + render.Inline(card.Snapshot.Path), id: card.EntryID, action: actionExecution, inspectID: card.EntryID, callID: card.Snapshot.ID, markdown: true, brief: true, image: &card.Snapshot}, card.Snapshot.Actor))
 	}
 	c.focused = len(c.view.lines) - 1
 	c.view.followTail = true

@@ -58,13 +58,6 @@ grep:
     case_sensitive=false. Use include to filter files by glob; positive globs
     override ignore and hidden-file rules. Only the returned subset is sorted;
     limit defaults to 100. Narrow the search when truncated.
-image_show:
-  description: >-
-    Show a local PNG, JPEG or GIF (first frame) to the user. To inspect the
-    pixels yourself, use read if supported. Set request_click=true to ask the
-    user to confirm a point. The call returns immediately; wait for a separate
-    reply or cancellation before requesting another point. Coordinates are
-    source pixels from the top left (0, 0); precision=cell means an estimate.
 job_list:
   description: >-
     Find job and child IDs. By default lists running work; use state=all to

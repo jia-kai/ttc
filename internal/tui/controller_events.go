@@ -64,23 +64,13 @@ func (c *frontendController) prepare() (bool, error) {
 
 func (c *frontendController) handleRenderResult(result renderReply) {
 	if result.source {
-		if c.modal.loading != nil && c.modal.loading.key == result.key && c.modal.loading.generation == c.frontend.Runtime.Generation() {
+		if c.modal.loading != nil && c.modal.loading.key == result.key && c.modal.generation == c.frontend.Runtime.Generation() {
 			load := c.modal.loading
 			load.cancel()
 			if result.err != nil {
 				c.modal.window.Text = "Image preview failed: " + result.err.Error()
 			} else {
-				c.modal.preview = newImagePreview(load.source, result.pixels, load.entryID > 0 && c.frontend.Runtime.ImageClickPending(load.source.id), c.renderer.cellWidth, c.renderer.cellHeight)
-				c.attributeWindow(&c.modal.preview.Window, load.actor)
-				if load.entryID > 0 {
-					inspection, err := c.history.ReadInspection(c.ctx, load.entryID)
-					c.modal.preview.detailText = inspection.Text
-					if err != nil {
-						c.modal.preview.detailText = "Inspection failed: " + err.Error()
-					} else {
-						c.modal.preview.Window.offerToolModelText(load.entryID, inspection.Kind)
-					}
-				}
+				c.modal.preview = newImagePreview(load.path, result.pixels, c.renderer.cellWidth, c.renderer.cellHeight)
 				c.modal.window = &c.modal.preview.Window
 			}
 			c.modal.loading = nil
@@ -317,16 +307,6 @@ func (c *frontendController) handleRuntimeEvent(event session.Event) error {
 				item.awaiting = false
 				item.text = strings.Replace(item.text, "awaiting ", "Tool "+event.Text+" · ", 1)
 				c.view.replace(index, item)
-			}
-		}
-	case "image":
-		if c.renderer != nil && event.Image != nil {
-			if index, ok := c.view.calls[event.CallID]; ok {
-				item := c.view.lines[index]
-				item.image = event.Image
-				c.view.replace(index, item)
-			} else {
-				c.view.append(c.attribute(line{text: "**image_show** · " + render.Inline(event.Image.Path), callID: event.CallID, markdown: true, brief: true, image: event.Image}, event.Actor))
 			}
 		}
 	case "tool_update", "tool":

@@ -11,7 +11,6 @@ import (
 
 	"github.com/gdamore/tcell/v3"
 
-	"ttc/internal/graphics"
 	"ttc/internal/history"
 	"ttc/internal/historytest"
 	"ttc/internal/llm"
@@ -141,45 +140,6 @@ func TestToolModelInspectorWrapsGraphemesWithoutClipping(t *testing.T) {
 	}
 	if got := strings.Join(wrapModelText("❤️z", 1), ""); got != `\u2764\ufe0fz` {
 		t.Fatalf("a one-cell pane lost a too-wide grapheme: %q", got)
-	}
-}
-
-func TestToolModelInspectorReturnsToImageDetails(t *testing.T) {
-	for _, exit := range []struct {
-		name string
-		key  tcell.Key
-		text string
-	}{{"M", tcell.KeyRune, "M"}, {"Esc", tcell.KeyEscape, ""}} {
-		t.Run(exit.name, func(t *testing.T) {
-			h := &toolModelHistory{text: []rune("model image message")}
-			c := inspectionController(h)
-			c.renderer = &imageRenderer{graphics: &graphics.Kitty{}, cellWidth: 8, cellHeight: 16}
-			preview := &imagePreview{pending: true, detailText: "Image metadata", cellWidth: 8, cellHeight: 16}
-			preview.Window.offerToolModelText(40, "tool_result")
-			c.modal = modalState{preview: preview, window: &preview.Window}
-			key := func(text string) { c.handleModalKey(tcell.NewEventKey(tcell.KeyRune, text, 0)) }
-			key("i")
-			details := preview.details
-			if details == nil || details.toolModelEntry != 40 {
-				t.Fatal("saved image details lost the model text action", details)
-			}
-			key("m")
-			if c.modal.preview != nil || c.modal.window.Text != "model image message" {
-				t.Fatal("model text did not replace the interactive image preview", c.modal.window)
-			}
-			// Kitty reports new cell metrics while the active modal is text-only.
-			changed, warning := c.renderer.updateCellDimensions(tcell.WindowSize{Width: 80, Height: 30, PixelWidth: 880, PixelHeight: 630})
-			if !changed || warning != "" {
-				t.Fatalf("cell metrics did not change: %v, %q", changed, warning)
-			}
-			c.handleModalKey(tcell.NewEventKey(exit.key, exit.text, 0))
-			if c.modal.preview != preview || preview.details != details || !preview.pending {
-				t.Fatal("returning from model text discarded or confirmed the image")
-			}
-			if preview.cellWidth != 11 || preview.cellHeight != 21 {
-				t.Fatalf("restored preview still uses %d×%d pixel cells, want 11×21", preview.cellWidth, preview.cellHeight)
-			}
-		})
 	}
 }
 

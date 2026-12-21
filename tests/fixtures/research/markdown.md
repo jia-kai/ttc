@@ -11,6 +11,10 @@ The sample mean is **4.0**. This sentence uses _emphasis_, **bold**,
 | B      | 4     | a.u. |
 | C      | 6     | a.u. |
 
+### Field image
+
+![Calibration field](./field.png)
+
 ### Lists
 
 - Read the observations.
@@ -84,4 +88,4 @@ Unicode: α, β, Δ, μm, 界. Escaped punctuation: \*literal asterisks\*.
 Term
 : A small definition list entry.
 
-The demo is complete. All 20 tool types have been exercised locally.
+The demo is complete. All 19 tool types have been exercised locally.

@@ -16,6 +16,12 @@ import (
 	"ttc/internal/tool"
 )
 
+func (r *Runtime) queueNotification(content string) error {
+	r.orderMu.Lock()
+	defer r.orderMu.Unlock()
+	return r.queueNotificationLocked(content)
+}
+
 func admissionTurn(t *testing.T, r *Runtime) string {
 	t.Helper()
 	turn, err := r.Store.BeginTurn(r.Current(), "async", r.selection)

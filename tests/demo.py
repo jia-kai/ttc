@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducible local OpenAI mock: all 20 tool types and a Markdown notebook.
+"""Reproducible local OpenAI mock: 19 tool types and a Markdown notebook.
 
 Run normally for automated plain PTY validation, --tui for keyboard/menu testing,
 or --interactive to inspect the full TUI yourself. No real credentials or tokens.
@@ -157,7 +157,7 @@ def main():
                 stage = len(conversation) - 1
                 if stage == 0 and not child:
                     assert last['role'] == 'user' and last['content'][0]['text'].startswith('Run demo')
-                elif stage > 0 and stage < 6 and (not child or stage == 1):
+                elif 1 <= stage <= 5 and (not child or stage == 1):
                     assert last['type'] == 'function_call_output' or (runtime_notice and new_results)
                 results = {}
                 for call_id, output in successful_builtin_outputs(body).items():
@@ -176,7 +176,7 @@ def main():
                 elif stage == 0:
                     calls = [call('read', {'path': 'README.md'}), call('glob', {'pattern': '**/*.py'}),
                              call('grep', {'pattern': 'mean', 'include': '*.py'}),
-                             call('image_show', {'path': 'field.png', 'request_click': args.interactive and context['image_click']}), call('skill', {'name': 'file-based-plan'})]
+                             call('skill', {'name': 'file-based-plan'})]
                 elif stage == 1:
                     calls = [call('write', {'path': 'report.txt', 'content': 'draft\n'}),
                              call('edit', {'path': 'report.txt', 'old_text': 'draft', 'new_text': 'verified'}),
@@ -217,15 +217,6 @@ def main():
                          'options': [{'id': 'data', 'label': 'Data'}, {'id': 'render', 'label': 'Rendering'}]}]})]
                 elif stage == 5:
                     calls = []
-                elif stage == 6 and not child:
-                    notice = model_data(last['content'][0]['text'], 'runtime_notification')
-                    click = {key: scalar_field(notice, key) for key in ('type',)}
-                    assert last['role'] == 'user' and click['type'] in ('image_click', 'image_click_cancelled')
-                    if click['type'] == 'image_click':
-                        click.update({key: scalar_field(notice, key) for key in ('width', 'height', 'precision', 'x', 'y')})
-                        assert click['width'] == 320 and click['height'] == 200 and click['precision'] == 'cell'
-                        assert 0 <= click['x'] < 320 and 0 <= click['y'] < 200
-                    calls = []
                 else:
                     raise AssertionError('demo script exhausted; start a new demo process')
                 self.send_response(200)
@@ -255,8 +246,6 @@ def main():
                         events.append({'type': 'response.output_text.delta', 'delta': chunk})
                 elif not child and stage == 5:
                     events.append({'type': 'response.output_text.delta', 'delta': markdown})
-                elif not child and stage == 6:
-                    events.append({'type': 'response.output_text.delta', 'delta': 'Image point confirmed.' if click['type'] == 'image_click' else 'Image click cancelled.'})
                 text = ''.join(e['delta'] for e in events if e['type'] == 'response.output_text.delta')
                 if text:
                     events.append({'type': 'response.output_item.done', 'output_index': len(calls),
@@ -292,7 +281,7 @@ def main():
               'Enter selects Yes and advances. Write "Looks good." under Other on Notes, select Data, then Submit.\n'
               'Use Ctrl+U/D to scroll, Ctrl+X F for fullscreen, Ctrl+X S for sidebar, and Tab/click for inspection.\n'
               'The child emits long evidence: its assistant and returned-answer rows stay compact; click either for the full tail.\n'
-              'In Kitty, click the field thumbnail, pick a point and press OK. Keep Demo Sol / low; /quit exits. Kitty renders images and math; Ctrl+X F toggles fullscreen.', flush=True)
+              'In Kitty, click the field thumbnail in the final notebook to pan and zoom; Esc returns. Keep Demo Sol / low; /quit exits.', flush=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -499,7 +488,7 @@ path.write_text('Looks good.')
             if select.select([master], [], [], 0.05)[0]:
                 receive()
         if args.tui:
-            screen_expect('20 tool types')
+            screen_expect('19 tool types')
             screen_expect('Turn complete')
             verify_child_inspectors()
             os.write(master, b'\x04')  # Empty-composer Ctrl+D must not exit.
@@ -507,7 +496,7 @@ path.write_text('Looks good.')
             screen_expect('Model family')
             os.write(master, b'\x03')  # Ctrl+C exits even while the menu is open.
         else:
-            expect('20 tool types')
+            expect('19 tool types')
             expect('Turn complete')
             compact_rows(output.decode('utf-8', 'replace'))
             send('/quit')
@@ -532,7 +521,7 @@ path.write_text('Looks good.')
         records = [json.loads(row[0]) for row in db.execute('SELECT record_json FROM tool_records')]
         names = {record['name'] for record in records}
         expected = {'read', 'glob', 'grep', 'write', 'edit', 'patch', 'shell', 'job_list', 'job_read',
-                    'job_stop', 'web_fetch', 'web_search', 'skill', 'image_show', 'question', 'wakeup_schedule',
+                    'job_stop', 'web_fetch', 'web_search', 'skill', 'question', 'wakeup_schedule',
                     'wakeup_list', 'wakeup_cancel', 'subagent', 'lsp_query'}
         assert names == expected, (names, expected)
         results = {}
@@ -540,7 +529,6 @@ path.write_text('Looks good.')
             result = record['result']
             assert result['ok'], record
             results.setdefault(record['name'], []).append(result)
-        assert (results['image_show'][0]['width'], results['image_show'][0]['height']) == (320, 200)
         assert results['shell'][0]['stdout'] == 'Mean: 4.0\n'
         assert results['job_read'][0]['output'] == 'background evidence\n'
         grep_result = results['job_read'][0]

@@ -47,10 +47,10 @@ func TestStandaloneImageExit(t *testing.T) {
 			waitDocumentFrame(t, screen.frames, "fixture.png")
 			// Preview controls remain available before exiting the standalone view.
 			screen.EventQ() <- tcell.NewEventKey(tcell.KeyRune, "+", 0)
-			waitDocumentFrame(t, screen.frames, "fixture.png")
+			waitDocumentFrame(t, screen.frames, "Zoom 125%")
 			if tc.mouse {
 				w, h := screen.Size()
-				preview := newImagePreview(imageSource{}, image.NewRGBA(image.Rect(0, 0, 20, 10)), false, 8, 16)
+				preview := newImagePreview("fixture.png", image.NewRGBA(image.Rect(0, 0, 20, 10)), 8, 16)
 				preview.geometry(w, h)
 				screen.EventQ() <- tcell.NewEventMouse(preview.left, preview.top+preview.height+1, tcell.Button1, 0)
 			} else if tc.key != nil {

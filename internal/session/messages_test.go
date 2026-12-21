@@ -30,7 +30,6 @@ func TestSessionToolMessageAssets(t *testing.T) {
 		{"wakeup time", "wakeup_schedule", "main", `{"name":"audit","message":"check"}`, "invalid_input", prompts.WakeupTimeRequired},
 		{"wakeup cancel identity", "wakeup_cancel", "main", `{}`, "invalid_input", prompts.WakeupCancelIdentity},
 		{"wakeup not found", "wakeup_cancel", "main", `{"name":"missing"}`, "not_found", prompts.WakeupCancelNotFound},
-		{"unsupported clicks", "image_show", "main", `{"path":"missing.png","request_click":true}`, "unsupported_interaction", prompts.ImageClicksUnsupported},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			record := r.Tools.Invoke(context.Background(), tool.Execution{Actor: test.actor}, test.tool, json.RawMessage(test.args))

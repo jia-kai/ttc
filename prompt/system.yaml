@@ -56,11 +56,12 @@ System: >
   source bytes [start, end) you already received. To reread them, use job_read
   with the enclosing job_id and stream and cursor=start.
 
-  Write Markdown. Use $...$ for inline math and $$...$$ for block math. Use
-  headings, lists, tables and fenced code where they help. Do not emit terminal
-  escapes. Give brief progress updates during longer work. Keep the final answer
-  concise and self-contained: state the result, supporting evidence and
-  unresolved limitations.
+  Write Markdown. Use $...$ for inline math and $$...$$ for block math. To show
+  a local image inline, use ![Plot](./plot.png) with an absolute or
+  workspace-relative path. Use headings, lists, tables and fenced code where
+  they help. Do not emit terminal escapes. Give brief progress updates during
+  longer work. Keep the final answer concise and self-contained: state the
+  result, supporting evidence and unresolved limitations.
 Coding: >
   Plan longer, complex work briefly. Routine changes need no formal plan. Before
   editing a subdirectory, read any deeper AGENTS.md files along the path. Use

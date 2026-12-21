@@ -219,6 +219,56 @@ func TestLoadCompactionBoundaryOwnsFreshPendingEvents(t *testing.T) {
 	}
 }
 
+func TestRecoveryOnlyQueuesSupportedNotificationKinds(t *testing.T) {
+	s, source, turn, _ := historyFixture(t)
+	supported := []string{
+		`{"type":"job_exit","job_id":"finished"}`,
+		`{"type":"await_deadline"}`,
+		`{"type":"wakeup","wakeup_id":"timer"}`,
+		`{"type":"child_notification","message":"working"}`,
+		`{"type":"child_compacted","context_tokens_estimate":50}`,
+		`{"type":"child_steer_delivered","message_event_seq":1}`,
+		`{"type":"child_steer_undelivered","message_event_seq":2}`,
+	}
+	var want []int64
+	for _, body := range supported {
+		want = append(want, appendRecoveryRuntime(t, s, source.ID, body))
+	}
+	want = append(want, appendRecoveryChild(t, s, source.ID))
+	unknown := json.RawMessage(`{"type":"unknown_notification","evidence":9007199254740993}`)
+	unknownSource := appendRecoveryRuntime(t, s, source.ID, string(unknown))
+	if _, err := s.StartRequest(source.ID, turn, "main", "compaction", source.Model); err != nil {
+		t.Fatal(err)
+	}
+	before := sourceRecoveryState(t, s, source.ID)
+	loaded, err := s.Load(source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var copied int
+	if err := s.db.QueryRow(`SELECT count(*) FROM entries WHERE session_id=? AND json_extract(content_json,'$.recovered_from_event_seq')=?`, loaded.ID, unknownSource).Scan(&copied); err != nil || copied != 0 {
+		t.Fatalf("unsupported notification copied %d times: %v", copied, err)
+	}
+	if got := sourceRecoveryState(t, s, source.ID); got != before {
+		t.Fatal("recovery changed source history")
+	}
+	// An older runtime could have already copied this event into the fork.
+	if _, err := s.Append(loaded.ID, "", "main", "status", "", false, recoveryEvent{Type: "runtime_event", Body: unknown, RecoveredFrom: unknownSource}); err != nil {
+		t.Fatal(err)
+	}
+	before = sourceRecoveryState(t, s, loaded.ID)
+	var got []int64
+	for _, notice := range recoveryNotices(t, s, loaded.ID) {
+		got = append(got, notice.RecoveredFrom)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("pending notification sources = %v, want %v", got, want)
+	}
+	if got := sourceRecoveryState(t, s, loaded.ID); got != before {
+		t.Fatal("pending notification scan changed fork history")
+	}
+}
+
 func TestLoadRecoverySelectedBranchAndBoundaryOnly(t *testing.T) {
 	for _, mode := range []string{"ordinary", "child_compaction", "abandoned_compaction", "abandoned_event", "coding_after_compaction", "fatal", "readonly"} {
 		t.Run(mode, func(t *testing.T) {

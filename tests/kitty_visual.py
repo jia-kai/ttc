@@ -65,10 +65,9 @@ def main():
             script = root / 'script.json'
             script.write_text(json.dumps([
                 {'prefix': 'user: Run demo', 'calls': [
-                    {'id': 'image', 'name': 'image_show', 'arguments': {'path': 'field.png'}},
                     {'id': 'shell', 'name': 'shell', 'arguments': {'command': "printf 'Palette fixture verified\\n'"}},
                 ]}, {'text': (fixture / 'markdown.md').read_text().replace(
-                    'The demo is complete. All 20 tool types have been exercised locally.',
+                    'The demo is complete. All 19 tool types have been exercised locally.',
                     'Offline palette/image/math demo complete.')},
             ]))
             if args.question_only:
@@ -126,6 +125,35 @@ def main():
             send(f'\x1b[<{button};{x};{y}M')
             if button == 0:
                 send(f'\x1b[<0;{x};{y}m')
+
+        def open_field_preview():
+            placeholder = '\U0010eeee'
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                text = remote('get-text', '--extent', 'screen')
+                rows = text.splitlines()
+                heading = next((i for i, row in enumerate(rows) if 'Field image' in row), None)
+                if heading is not None:
+                    # Only click the Markdown image, not formula images elsewhere.
+                    for y in range(heading + 1, len(rows)):
+                        row = rows[y]
+                        if 'Lists' in row:
+                            break
+                        if placeholder in row:
+                            capture('field-thumbnail')
+                            # The prefix is indentation; Kitty coordinate marks
+                            # occur after the first placeholder, not before it.
+                            mouse(row.index(placeholder) + 1, y + 1)
+                            wait('Image · field.png')
+                            wait('source 320x200')
+                            wait('h/j/k/l pan')
+                            return
+                # Scroll in small increments and let only visible assets load.
+                if heading is None or 'Lists' not in text:
+                    mouse(20, 10, 64)
+                time.sleep(0.05)
+            (root / 'latest-screen.txt').write_text(text)
+            raise AssertionError('Markdown field thumbnail not visible')
 
         def window_return(name, reset=False):
             if not args.tmux:
@@ -316,25 +344,7 @@ def main():
             wait('Command:')
             key('esc')
             wait('Esc closes', present=False)
-            for _ in range(30):
-                key('ctrl+u')
-                last_text = remote('get-text', '--extent', 'screen')
-                if 'Sample' in last_text and 'Value' in last_text:
-                    break
-            assert 'Sample' in last_text and 'Value' in last_text
-            capture('table-palette')
-            for _ in range(30):
-                key('ctrl+u')
-                last_text = remote('get-text', '--extent', 'screen')
-                if 'image_show' in last_text and '\U0010eeee' in last_text:
-                    break
-            assert 'image_show' in last_text and '\U0010eeee' in last_text
-            assert 'System prompt' not in last_text, last_text
-            capture('tools-palette')
-            rows = last_text.splitlines()
-            image_row = next(i for i,row in enumerate(rows,1) if '\U0010eeee' in row)
-            mouse(10,image_row)
-            wait('h/j/k/l pan')
+            open_field_preview()
             capture('image-preview')
             window_return('image-preview')
             window_return('image-preview-cache-loss', reset=True)
@@ -345,6 +355,21 @@ def main():
             else:
                 key('esc')
             wait('h/j/k/l pan', present=False)
+            for _ in range(30):
+                key('ctrl+u')
+                last_text = remote('get-text', '--extent', 'screen')
+                if 'Sample' in last_text and 'Value' in last_text:
+                    break
+            assert 'Sample' in last_text and 'Value' in last_text
+            capture('table-palette')
+            for _ in range(30):
+                key('ctrl+u')
+                last_text = remote('get-text', '--extent', 'screen')
+                if 'Palette fixture verified' in last_text and 'shell' in last_text:
+                    break
+            assert 'Palette fixture verified' in last_text and 'shell' in last_text
+            assert 'System prompt' not in last_text, last_text
+            capture('tools-palette')
             if args.tmux:
                 subprocess.run(['tmux', '-S', str(tmux_sock), 'send-keys', 'C-c'], check=True)
             else:
@@ -366,11 +391,11 @@ def main():
         capture('awaiting-tool-settled-details')
         key('esc')
         wait('┌', present=False)
-        wait('● agent')
+        wait('agent (')
         wait('Fixture check')
         capture('running-agent')
         (demo_root / 'project/child.ready').touch()
-        wait('● shell')
+        wait('shell (')
         wait('Running jobs · 2')  # The background shell and managed LSP are both live.
         wait('Timers · 1')
         wait('WORKSPACE')
@@ -573,7 +598,7 @@ def main():
         review_text = wait('Submit answers')
         for item in ('1. Finish the Markdown report?', '2. Any notes for the report?', '3. Which evidence should be retained?'):
             assert item in review_text, review_text
-        assert review_text.index('Submit answers') < review_text.index('Enter submits')
+        assert '> [ Submit answers ]' in review_text, review_text
         capture('submit')
         key('enter')
         deadline = time.monotonic() + 15
@@ -588,12 +613,22 @@ def main():
             assert time.monotonic() < deadline, 'formulas did not finish rendering'
             time.sleep(0.1)
             last_text = remote('get-text', '--extent', 'screen')
-        wait('20 tool types')
+        wait('19 tool types')
         capture('markdown-math')
         key('ctrl+x'); key('f')
         text = wait_fullscreen()
         capture('fullscreen-math')
         key('ctrl+x'); key('f')
+        open_field_preview()
+        capture('image-preview-fit')
+        send('+')
+        wait('Zoom 125%')
+        send('l')
+        capture('image-preview-zoom-pan')
+        key('esc')
+        wait('h/j/k/l pan', present=False)
+        wait('Field image')  # Closing the preview returns to the notebook.
+        assert demo_completed(demo_root / 'data/history.sqlite', markdown), 'preview changed the completed conversation'
         for _ in range(12):
             key('ctrl+u')
             last_text = remote('get-text', '--extent', 'screen')
@@ -606,24 +641,10 @@ def main():
             last_text = remote('get-text', '--extent', 'screen')
             direct_glob = any(row.lstrip().startswith('glob ·') and '**/*.py' in row
                               for row in last_text.splitlines())
-            if direct_glob and '\U0010eeee' in last_text:
+            if direct_glob:
                 break
-        assert direct_glob and '\U0010eeee' in last_text, 'direct glob briefing and image thumbnail were not visible'
+        assert direct_glob, 'direct glob briefing was not visible'
         capture('tool-briefings')
-        thumbnail = remote('get-text', '--extent', 'screen').splitlines()
-        image_row = next(i for i, row in enumerate(thumbnail) if '\U0010eeee' in row)
-        mouse(10, image_row + 1)
-        wait('h/j/k/l pan')
-        capture('image-preview-fit')
-        send('lj+')
-        wait('Zoom 125%')
-        mouse(60, 18)
-        wait('pixel (')
-        capture('image-preview-point')
-        key('enter')
-        key('esc')  # Follow the new notification turn at the tail.
-        wait('Image point confirmed.')
-        capture('image-click-notification')
         # Inspect the exact recorded prompt using a local command. No extra
         # inference request is needed; the saved audit stays explicitly inspectable.
         demo_root = Path(json.loads((root / 'demo.json').read_text())['root'])
@@ -664,7 +685,7 @@ def main():
         terminal.wait(timeout=10)
         if terminal.returncode != 0:
             raise AssertionError(f'Kitty exited {terminal.returncode}')
-        print(f'PASS: real Kitty sidebar/fullscreen/images/confirmed click/formula/table/viewer captures: {root}')
+        print(f'PASS: real Kitty sidebar/fullscreen/Markdown images/formula/table/viewer captures: {root}')
     except BaseException:
         (root / 'failure.txt').write_text(traceback.format_exc())
         print(f'Failure context saved: {root}')

@@ -38,8 +38,9 @@ func recoveryOwnersWith(q historyReader, session string) (map[string]bool, error
 	}
 }
 
-// recoveryBody rejects non-object payloads instead of turning damaged durable
-// records into empty notifications. Raw fields preserve integer precision.
+// recoveryBody validates a pending notification and returns nil for a valid
+// event of an unsupported kind. Unsupported events remain readable history.
+// Raw fields preserve integer precision.
 func recoveryBody(body json.RawMessage) (map[string]json.RawMessage, error) {
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(body, &object); err != nil || object == nil {
@@ -49,17 +50,20 @@ func recoveryBody(body json.RawMessage) (map[string]json.RawMessage, error) {
 	if err := json.Unmarshal(object["type"], &kind); err != nil || kind == "" {
 		return nil, errors.New("recovery body requires a nonempty type")
 	}
-	if kind == "wakeup" {
+	switch kind {
+	case "job_exit", "await_deadline", "child_notification", "child_compacted", "child_steer_delivered", "child_steer_undelivered":
+	case "wakeup":
 		var id string
 		if json.Unmarshal(object["wakeup_id"], &id) != nil || id == "" {
 			return nil, errors.New("recovered wakeup requires wakeup_id")
 		}
-	}
-	if kind == "child_turn_finished" {
+	case "child_turn_finished":
 		_, err := readChildFinish(body)
 		if err != nil {
 			return nil, fmt.Errorf("invalid recovered child finish: %w", err)
 		}
+	default:
+		return nil, nil
 	}
 	return object, nil
 }
@@ -180,6 +184,9 @@ func recoveryCandidatesWith(q historyReader, session string, entries, visible []
 		if err != nil {
 			return nil, fmt.Errorf("recover event %d: %w", id, err)
 		}
+		if object == nil {
+			continue
+		}
 		var kind, timer string
 		_ = json.Unmarshal(object["type"], &kind)
 		item := recoveryEvent{Type: "runtime_event", Body: body, RecoveredFrom: id}
@@ -270,9 +277,13 @@ func (s *Store) PendingRecoveryNotifications(ctx context.Context, session string
 				rows.Close()
 				return nil, errors.New("invalid recovery provenance")
 			}
-			if _, err := recoveryBody(event.Body); err != nil {
+			body, err := recoveryBody(event.Body)
+			if err != nil {
 				rows.Close()
 				return nil, err
+			}
+			if body == nil {
+				continue
 			}
 			out = append(out, PendingNotification{EventSeq: id, RecoveredFrom: event.RecoveredFrom, Body: event.Body})
 		}

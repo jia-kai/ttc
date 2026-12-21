@@ -68,8 +68,6 @@ func (c *SessionCoordinator) executeControl(r Request) OperationResult {
 		}
 	case RequestBTW:
 		_, result.Err = c.runtime.startBTW(r.Command)
-	case RequestConfirmImage:
-		result.Err = c.runtime.ConfirmImage(r.ID, r.Point)
 	case RequestBackground:
 		manager := c.runtime.jobs()
 		if r.ID != "" {

@@ -11,7 +11,7 @@ type modalState struct {
 	prompts       *promptSearch
 	background    *backgroundMenu
 	preview       *imagePreview
-	loading       *previewLoad
+	loading       *imageLoad
 	raw           *rawBoundaryState
 	requestHeader int64 // Stable entry ID of the open request; zero for snapshots.
 	expanded      bool  // Full readable request view; raw captures have their own mode.
@@ -21,12 +21,6 @@ type modalState struct {
 
 type rawBoundaryState struct {
 	header, capture int64 // Group revision snapshot and currently selected immutable capture.
-}
-type previewLoad struct {
-	*imageLoad
-	actor      string
-	entryID    int64
-	generation uint64
 }
 
 func (m *modalState) clear() {

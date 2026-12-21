@@ -31,17 +31,15 @@ type displayRow struct {
 	source   int
 }
 type placedImage struct {
-	key, path, tex string
+	key, path, tex string // Path is set only for local Markdown images.
 	columns, rows  int
 	column         int  // Exact start cell in this display row, after container prefixes.
-	local          bool // Mutable Markdown source; thumbnail cache keys must include its bytes.
 	clickable      bool // Loaded local image; only this row's exact span opens its preview.
 }
 type renderTask struct {
 	key, path, tex string
 	pixels         int
 	source         bool
-	local          bool
 	ctx            context.Context
 }
 type renderReply struct {
@@ -79,7 +77,6 @@ type imageRenderer struct {
 	backend               string
 	backendError          error
 	revision              uint64 // Invalidates visible Markdown layouts when a reply arrives.
-	pendingClick          func(string) bool
 }
 
 func newImageRenderer(ctx context.Context, g *graphics.Kitty, baseDir string) (*imageRenderer, error) {
@@ -186,7 +183,8 @@ func (r *imageRenderer) work(cache *assets.Cache) {
 		if err = task.ctx.Err(); err == nil {
 			if task.source {
 				_, pixels, err = assets.Read(task.path)
-			} else if task.local {
+			} else if task.path != "" {
+				// Mutable Markdown images cache thumbnails by encoded content.
 				var data []byte
 				data, err = assets.ReadEncoded(task.path)
 				if err == nil {
@@ -211,16 +209,6 @@ func (r *imageRenderer) work(cache *assets.Cache) {
 				}
 			} else {
 				pixels, err = cache.Get(task.ctx, task.key, func(ctx context.Context) (image.Image, error) {
-					if task.path != "" {
-						_, m, err := assets.Read(task.path)
-						if err != nil {
-							return nil, err
-						}
-						if err := ctx.Err(); err != nil {
-							return nil, err
-						}
-						return assets.Resize(ctx, m, 512, 320)
-					}
 					if mathRenderer == nil {
 						return nil, fmt.Errorf("MathJax backend unavailable")
 					}
@@ -240,20 +228,17 @@ func (r *imageRenderer) work(cache *assets.Cache) {
 	}
 }
 
-type imageSource struct{ id, path, file string }
-
 type imageLoad struct {
-	source imageSource
-	key    string
-	cancel context.CancelFunc
+	path, key string
+	cancel    context.CancelFunc
 }
 
-func (r *imageRenderer) loadSource(source imageSource) (*imageLoad, error) {
+func (r *imageRenderer) loadSource(path string) (*imageLoad, error) {
 	r.sourceSerial++
 	ctx, cancel := context.WithCancel(r.ctx)
-	load := &imageLoad{source: source, key: fmt.Sprintf("source:%d", r.sourceSerial), cancel: cancel}
+	load := &imageLoad{path: path, key: fmt.Sprintf("source:%d", r.sourceSerial), cancel: cancel}
 	select {
-	case r.sources <- renderTask{key: load.key, path: source.file, source: true, ctx: ctx}:
+	case r.sources <- renderTask{key: load.key, path: path, source: true, ctx: ctx}:
 		return load, nil
 	default:
 		cancel()
@@ -340,7 +325,7 @@ func (r *imageRenderer) request(p placedImage) {
 		return
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
-	task := renderTask{key: p.key, path: p.path, tex: p.tex, local: p.local, pixels: max(12, r.cellHeight-2), ctx: ctx}
+	task := renderTask{key: p.key, path: p.path, tex: p.tex, pixels: max(12, r.cellHeight-2), ctx: ctx}
 	select {
 	case r.tasks <- task:
 		r.pending[p.key] = cancel
@@ -356,25 +341,6 @@ func rowsOf(text []string) []displayRow {
 	return out
 }
 func (r *imageRenderer) layout(v line, width int) []displayRow {
-	if v.image != nil {
-		p := placedImage{key: assets.Key("thumbnail-v2", v.image.Snapshot), path: v.image.Snapshot}
-		if r.pendingClick != nil && r.pendingClick(v.image.ID) {
-			v.text = "**click pending** · " + v.text
-		}
-		out := layoutText(v, width)
-		reply, ok := r.ready[p.key]
-		if ok && reply.err != nil {
-			return append(out, displayRow{text: "Image unavailable: " + render.Clean(reply.err.Error()), assets: []placedImage{p}})
-		}
-		if reply.pixels == nil {
-			return append(out, displayRow{text: "Loading image…", assets: []placedImage{p}})
-		}
-		p, box := r.rasterBox(p, reply.pixels, min(width, 48), 1, 10)
-		for _, row := range box.Rows {
-			out = append(out, displayRow{text: row, assets: []placedImage{p}})
-		}
-		return out
-	}
 	if !v.markdown || v.brief {
 		return layoutText(v, width)
 	}
@@ -414,7 +380,7 @@ func (r *imageRenderer) assetBox(asset render.Asset, width int) (placedImage, re
 		if !local {
 			return p, render.LiteralAsset(asset, width)
 		}
-		p = placedImage{key: assets.Key("local-thumbnail-v1", path), path: path, local: true}
+		p = placedImage{key: assets.Key("local-thumbnail-v1", path), path: path}
 		reply = r.ready[p.key]
 		if reply.pixels != nil {
 			p.clickable = true
@@ -555,28 +521,24 @@ func (r *imageRenderer) ensure(rows []line) error {
 	return nil
 }
 
-// imagePreview maps the bordered canvas to original source coordinates. Panning
-// is in source pixels; zoom is relative to aspect-preserving fit. Input is cell
-// precision, including measured letterboxing. A click selects; OK confirms.
+// imagePreview draws the original image in a bordered canvas. Panning is in
+// source pixels, and zoom is relative to aspect-preserving fit.
 type imagePreview struct {
 	Window                    Window
-	source                    imageSource
+	path                      string
 	sourceWidth, sourceHeight int
 	pixels                    image.Image
 	zoom, panX, panY          float64
-	point                     *[2]int
 	left, top, width, height  int
 	cellWidth, cellHeight     int
 	scale, originX, originY   float64
-	pending                   bool
 	canvas                    image.Image
 	canvasKey                 string
-	detailText                string
 	details                   *Window
 }
 
-func newImagePreview(source imageSource, m image.Image, pending bool, cw, ch int) *imagePreview {
-	return &imagePreview{Window: Window{Title: "Image · " + filepath.Base(source.path), Hint: "h/j/k/l pan · +/- zoom · 0 fit · i details · Esc returns"}, source: source, sourceWidth: m.Bounds().Dx(), sourceHeight: m.Bounds().Dy(), pixels: m, zoom: 1, pending: pending, cellWidth: cw, cellHeight: ch, detailText: source.path}
+func newImagePreview(path string, m image.Image, cw, ch int) *imagePreview {
+	return &imagePreview{Window: Window{Title: "Image · " + filepath.Base(path), Hint: "h/j/k/l pan · +/- zoom · 0 fit · i details · Esc returns"}, path: path, sourceWidth: m.Bounds().Dx(), sourceHeight: m.Bounds().Dy(), pixels: m, zoom: 1, cellWidth: cw, cellHeight: ch}
 }
 func (p *imagePreview) geometry(w, h int) {
 	left, top, width, height := windowBounds(w, h)
@@ -587,42 +549,24 @@ func (p *imagePreview) geometry(w, h int) {
 	p.originX = (pw-float64(p.sourceWidth)*p.scale)/2 - p.panX*p.scale
 	p.originY = (ph-float64(p.sourceHeight)*p.scale)/2 - p.panY*p.scale
 }
-func (p *imagePreview) coordinate(x, y int) *[2]int {
-	if x < p.left || x >= p.left+p.width || y < p.top || y >= p.top+p.height {
-		return nil
-	}
-	sx := (float64((x-p.left)*p.cellWidth) + float64(p.cellWidth)/2 - p.originX) / p.scale
-	sy := (float64((y-p.top)*p.cellHeight) + float64(p.cellHeight)/2 - p.originY) / p.scale
-	if sx < 0 || sy < 0 || sx >= float64(p.sourceWidth) || sy >= float64(p.sourceHeight) {
-		return nil
-	}
-	point := [2]int{int(sx), int(sy)}
-	return &point
-}
-func (p *imagePreview) key(ev *tcell.EventKey) (close, confirm bool) {
+func (p *imagePreview) key(ev *tcell.EventKey) (close bool) {
 	if p.details != nil {
 		if ev.Key() == tcell.KeyEscape {
 			p.details = nil
 		} else {
 			p.details.Key(ev, p.height)
 		}
-		return false, false
+		return false
 	}
 	switch ev.Key() {
 	case tcell.KeyEscape:
-		return true, false
-	case tcell.KeyEnter:
-		if p.pending && p.point != nil {
-			return true, true
-		}
+		return true
 	case tcell.KeyRune:
 		switch ev.Str() {
 		case "q":
-			if !p.pending {
-				return true, false
-			}
+			return true
 		case "i":
-			p.details = &Window{Title: "Image details", Text: p.detailText, Markdown: true, actor: p.Window.actor, subagentName: p.Window.subagentName, toolModelEntry: p.Window.toolModelEntry}
+			p.details = &Window{Title: "Image details", Text: p.path, Markdown: true}
 		case "h":
 			p.panX -= float64(p.cellWidth) * 4 / p.scale
 		case "l":
@@ -641,9 +585,12 @@ func (p *imagePreview) key(ev *tcell.EventKey) (close, confirm bool) {
 	}
 	p.panX = max(-float64(p.sourceWidth), min(float64(p.sourceWidth), p.panX))
 	p.panY = max(-float64(p.sourceHeight), min(float64(p.sourceHeight), p.panY))
-	return false, false
+	return false
 }
-func (p *imagePreview) mouse(ev *tcell.EventMouse) (close, confirm bool) {
+
+const imageCloseButton = "[ Close (q) ]"
+
+func (p *imagePreview) mouse(ev *tcell.EventMouse) (close bool) {
 	x, y := ev.Position()
 	if p.details != nil {
 		if ev.Buttons()&tcell.WheelUp != 0 {
@@ -652,7 +599,7 @@ func (p *imagePreview) mouse(ev *tcell.EventMouse) (close, confirm bool) {
 		if ev.Buttons()&tcell.WheelDown != 0 {
 			p.details.Scroll += 3
 		}
-		return false, false
+		return false
 	}
 	switch {
 	case ev.Buttons()&tcell.WheelUp != 0:
@@ -660,28 +607,9 @@ func (p *imagePreview) mouse(ev *tcell.EventMouse) (close, confirm bool) {
 	case ev.Buttons()&tcell.WheelDown != 0:
 		p.zoom = max(.25, p.zoom/1.25)
 	case ev.Buttons()&tcell.Button1 != 0:
-		if y == p.top+p.height+1 {
-			buttonWidth := len("[ Close (q) ]")
-			if p.pending {
-				buttonWidth = 12
-			}
-			if x >= p.left && x < p.left+buttonWidth {
-				if p.pending && p.point != nil {
-					return true, true
-				}
-				if !p.pending {
-					return true, false
-				}
-			}
-			if p.pending && x >= p.left+12 && x < p.left+22 {
-				return true, false
-			}
-		}
-		if point := p.coordinate(x, y); point != nil {
-			p.point = point
-		}
+		return y == p.top+p.height+1 && x >= p.left && x < p.left+min(p.width, len(imageCloseButton))
 	}
-	return false, false
+	return false
 }
 func (p *imagePreview) draw(s tcell.Screen, g *graphics.Kitty) error {
 	if p.details != nil {
@@ -691,7 +619,7 @@ func (p *imagePreview) draw(s tcell.Screen, g *graphics.Kitty) error {
 	w, h := s.Size()
 	p.geometry(w, h)
 	drawWindowFrame(s, &p.Window)
-	key := fmt.Sprintf("preview:%s:%dx%d:%dx%dpx:%g:%g:%g", p.source.id, p.width, p.height, p.cellWidth, p.cellHeight, p.zoom, p.panX, p.panY)
+	key := fmt.Sprintf("preview:%s:%dx%d:%dx%dpx:%g:%g:%g", p.path, p.width, p.height, p.cellWidth, p.cellHeight, p.zoom, p.panX, p.panY)
 	if p.canvasKey != key {
 		// Terminal pixel measurements are external input. Check the canvas
 		// before multiplication/allocation, using the graphics upload budget.
@@ -720,18 +648,7 @@ func (p *imagePreview) draw(s tcell.Screen, g *graphics.Kitty) error {
 		putStyled(s, p.left, p.top+y, p.width, row, style)
 	}
 	label := fmt.Sprintf("Zoom %.0f%% · source %dx%d", p.zoom*100, p.sourceWidth, p.sourceHeight)
-	if p.point != nil {
-		label += fmt.Sprintf(" · pixel (%d, %d), cell estimate", p.point[0], p.point[1])
-	}
 	put(s, p.left, p.top+p.height, p.width, label, style.Foreground(tcell.GetColor(render.CyanColor)))
-	button := "[ Close (q) ]"
-	if p.pending {
-		button = "[ OK ]"
-		if p.point == nil {
-			button = "[ OK: pick ]"
-		}
-		button = fmt.Sprintf("%-12s[ Cancel ]", button)
-	}
-	put(s, p.left, p.top+p.height+1, p.width, button, style.Bold(true))
+	put(s, p.left, p.top+p.height+1, p.width, imageCloseButton, style.Bold(true))
 	return nil
 }

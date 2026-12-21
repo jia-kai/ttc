@@ -100,23 +100,8 @@ func (p *assignmentAgentPolicy) committed(reply llm.Message, entry int64) {
 	task.assignment.pending = nil
 }
 
-func (p *assignmentAgentPolicy) complete(ctx context.Context, _ llm.Selection, reply llm.Message) (bool, error) {
+func (p *assignmentAgentPolicy) complete(_ llm.Selection, reply llm.Message) (bool, error) {
 	task, r := p.context.task, p.runtime
-	notification, err := r.childImageReply(ctx, task.actor, len(reply.Calls) == 0)
-	if err != nil {
-		return false, err
-	}
-	if notification != nil {
-		r.routeMu.RLock()
-		id, err := r.Store.Append(r.Current(), task.turn, task.actor, "message", "user", false, *notification)
-		r.routeMu.RUnlock()
-		if err != nil {
-			return false, err
-		}
-		p.context.append(*notification)
-		r.emit(Event{Kind: "message", Actor: task.actor, Text: notification.Content, EntryID: id, MessageType: notification.Type})
-		return false, nil
-	}
 	if len(reply.Calls) != 0 {
 		return false, nil
 	}
@@ -152,7 +137,7 @@ type asideAgentPolicy struct{ stdout io.Writer }
 
 func (*asideAgentPolicy) stage(llm.Message)            {}
 func (*asideAgentPolicy) committed(llm.Message, int64) {}
-func (p *asideAgentPolicy) complete(_ context.Context, _ llm.Selection, reply llm.Message) (bool, error) {
+func (p *asideAgentPolicy) complete(_ llm.Selection, reply llm.Message) (bool, error) {
 	if len(reply.Calls) != 0 {
 		return false, nil
 	}

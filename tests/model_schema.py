@@ -95,7 +95,7 @@ def successful_builtin_outputs(body):
 
 
 def runtime_context(body):
-    """Return actor/click fields used by mocks; verify baseline/update markers."""
+    """Return the actor used by mocks and verify baseline/update markers."""
     contexts = [item['content'][0]['text'] for item in body['input']
                 if item.get('role') == 'developer'
                 and item['content'][0].get('text', '').startswith('<runtime_context')]
@@ -108,7 +108,4 @@ def runtime_context(body):
         if name == 'runtime_context':
             baseline = data
     assert baseline is not None, contexts
-    result = {'actor': scalar_field(baseline, 'actor')}
-    if re.search(r'^image_click:', baseline, re.MULTILINE):
-        result['image_click'] = scalar_field(baseline, 'image_click')
-    return result
+    return {'actor': scalar_field(baseline, 'actor')}

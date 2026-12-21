@@ -51,7 +51,6 @@ type runtimeContext struct {
 	EasyModel   *easyModelContext  `json:"easy_model"` // Nil means easy children inherit the issuing model.
 	ImageInput  bool               `json:"image_input"`
 	BinaryFiles *[]nativeReadGroup `json:"binary_files"`
-	ImageClick  bool               `json:"image_click"`
 	Children    []tool.ChildView   `json:"children"`
 	Jobs        []jobs.Metadata    `json:"live_jobs"`
 	Timers      []TimerView        `json:"live_timers"`
@@ -88,7 +87,6 @@ func contextUpdate(previous, current *runtimeContext) runtimeContextUpdate {
 	set("model", previous.Model, current.Model)
 	set("easy_model", previous.EasyModel, current.EasyModel)
 	set("image_input", previous.ImageInput, current.ImageInput)
-	set("image_click", previous.ImageClick, current.ImageClick)
 	set("binary_files", previous.BinaryFiles, current.BinaryFiles)
 	project := map[string]any{}
 	if !reflect.DeepEqual(previous.Project.Instructions, current.Project.Instructions) {
@@ -174,10 +172,7 @@ func (r *Runtime) runtimeContextLocked(ctx context.Context, actor string, select
 			return nil, previous, err
 		}
 	}
-	r.images.mu.Lock()
-	clicks := r.images.enabled
-	r.images.mu.Unlock()
-	v := runtimeContext{Type: "runtime_context", Actor: actor, Cwd: r.Workspace.Root, Scratch: path, Date: time.Now().UTC().Format("2006-01-02"), Model: selection.Provider + "/" + selection.Model.ID + "/" + selection.Variant, ImageInput: selection.Model.Images, ImageClick: clicks, Project: &project, Children: []tool.ChildView{}, Jobs: []jobs.Metadata{}, Timers: []TimerView{}}
+	v := runtimeContext{Type: "runtime_context", Actor: actor, Cwd: r.Workspace.Root, Scratch: path, Date: time.Now().UTC().Format("2006-01-02"), Model: selection.Provider + "/" + selection.Model.ID + "/" + selection.Variant, ImageInput: selection.Model.Images, Project: &project, Children: []tool.ChildView{}, Jobs: []jobs.Metadata{}, Timers: []TimerView{}}
 	if actor == "main" {
 		next.easy = r.EasyModelChoice()
 		if easy := next.easy; easy != nil {

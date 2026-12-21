@@ -66,10 +66,8 @@ func TestCleanupDeletesWholeLineageAndPreservesUserState(t *testing.T) {
 	if _, err := s.RequestMessages(v.ID, turn, "compaction", childRequest, []llm.Message{{Type: llm.TypeAssistant, Content: "Child output"}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, category := range []string{"snapshots", "images", "attachments", "details"} {
-		if _, err := s.Artifact(v.ID, category, []byte("retained bytes")); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := s.boundaryArtifact(v.ID, []byte(`{"type":"request"}`)); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.FinishTurn(turn, "completed"); err != nil {
 		t.Fatal(err)
