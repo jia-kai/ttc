@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"ttc/internal/capture"
 	"ttc/internal/jobs"
 	"ttc/internal/render"
 )
@@ -16,10 +15,11 @@ func TestJobStopKeepsOutputFreeIdentity(t *testing.T) {
 	defer m.Close()
 	AddShell(r, m, w, nil)
 	for _, label := range []string{"Check results", "", "Shell command"} {
-		id, err := m.Start(x.Actor, "printf output", w.Root, 0, true, true, capture.OutputOptions{}, label)
+		launch, err := m.LaunchShell(x.Actor, jobs.ShellOptions{Command: "printf output", Workdir: w.Root, Strict: true, Background: true, Label: label})
 		if err != nil {
 			t.Fatal(err)
 		}
+		id := launch.ID()
 		args, _ := json.Marshal(map[string]string{"job_id": id})
 		rec := invoke(t, r, w, x, req, "job_stop", string(args))
 		ok(t, rec)

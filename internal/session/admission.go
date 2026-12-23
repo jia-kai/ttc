@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"ttc/internal/history"
 	"ttc/internal/jobs"
@@ -26,7 +27,7 @@ type requestAdmission struct {
 	prefix llm.LivePrefix
 }
 
-// deliverNoticeEntries updates timer delivery state only after durable request
+// deliverNoticeEntries updates timer and job delivery state only after durable request
 // admission. It runs outside orderMu because timer publishers hold timers.mu
 // before entering the publication gate.
 func (r *Runtime) deliverNoticeEntries(actor string, entries []history.CommittedMessage) error {
@@ -35,12 +36,12 @@ func (r *Runtime) deliverNoticeEntries(actor string, entries []history.Committed
 			return err
 		}
 		message := committed.Message
-		var wake struct {
-			ID    string `json:"wakeup_id"`
-			Fired int    `json:"fired_count"`
+		notice := decodeNoticeDelivery(message)
+		if notice.ID != "" {
+			r.timers.deliveredThrough(notice.ID, notice.Fired)
 		}
-		if json.Unmarshal([]byte(message.Content), &wake) == nil && wake.ID != "" {
-			r.timers.deliveredThrough(wake.ID, wake.Fired)
+		if receipt := notice.receipt(); receipt != nil {
+			r.jobs().Acknowledge(actor, receipt)
 		}
 		r.emit(Event{Kind: "message", Actor: actor, Text: message.Content, EntryID: committed.EntryID, MessageType: message.Type, ChildCompletion: committed.ChildCompletion})
 	}
@@ -56,16 +57,24 @@ func (r *Runtime) publishJob(v jobs.Snapshot) {
 	}
 	r.orderMu.Lock()
 	defer r.orderMu.Unlock()
+	// Background jobs signal after queuing their notices. Foreground jobs
+	// have no such callback, but a parent can still wait for a child's job.
+	if v.Status != "running" {
+		delete(r.publishedJobs, v.ID)
+		if !v.Background {
+			defer r.completeAwaitJobLocked(v)
+		}
+	}
 	v.Stdout, v.Stderr = "", "" // Captures are inspected separately, never copied into context.
 	_, err := r.Store.Append(r.Current(), "", v.Owner, "status", "", false, map[string]any{"type": "job_state", "job": v})
 	if err != nil {
 		r.orderError = errors.Join(r.orderError, err)
 		return
 	}
-	// Selection holds transient preview text and its source map. Don't keep
-	// either alive for every completed job in the session inventory.
-	v.StdoutSelection, v.StderrSelection = nil, nil
-	r.publishedJobs[v.ID] = v
+	if v.Status == "running" {
+		v.StdoutSelection, v.StderrSelection = nil, nil
+		r.publishedJobs[v.ID] = v
+	}
 }
 func (r *Runtime) committedJobs(actor string) []jobs.Snapshot {
 	// Caller owns orderMu, which also guards request admission.
@@ -108,6 +117,10 @@ func (r *Runtime) admitMain(ctx context.Context, turn string, selection llm.Sele
 		if cm != nil {
 			messages = append(messages, *cm)
 		}
+		reminder := r.jobReminderLocked("main", time.Now(), notices)
+		if reminder != nil {
+			messages = append(messages, *reminder)
+		}
 		r.mu.Lock()
 		prefix := r.mainPrefix
 		r.mu.Unlock()
@@ -123,7 +136,7 @@ func (r *Runtime) admitMain(ctx context.Context, turn string, selection llm.Sele
 		}
 		admitted.Admission, e = r.Store.AdmitRequest(history.RequestAdmission{
 			SessionID: r.Current(), TurnID: turn, Actor: "main", Selection: selection, EasySelection: next.easy,
-			Checkpoint: result.Checkpoint, Context: cm, Notices: notices, Steers: steers,
+			Checkpoint: result.Checkpoint, Context: cm, Instruction: reminder, Notices: notices, Steers: steers,
 		})
 		if e != nil {
 			return e
@@ -139,6 +152,9 @@ func (r *Runtime) admitMain(ctx context.Context, turn string, selection llm.Sele
 		r.mainPrefix = nextPrefix
 		r.mu.Unlock()
 		r.notifications.consume(count)
+		if reminder != nil {
+			r.lastJobReminder["main"] = time.Now()
+		}
 		r.steers = nil
 		r.mainContext = next
 		return nil
@@ -201,20 +217,20 @@ func (r *Runtime) committedTimers() []wakeup {
 func (r *Runtime) queueCommittedNotification(eventID int64) error {
 	r.orderMu.Lock()
 	defer r.orderMu.Unlock()
-	return r.queueCommittedNotificationLocked(eventID)
+	return r.queueCommittedNotificationLocked(eventID, noticeKind{})
 }
-func (r *Runtime) queueCommittedNotificationLocked(eventID int64) error {
+func (r *Runtime) queueCommittedNotificationLocked(eventID int64, kind noticeKind) error {
 	source, err := r.Store.ReadNotificationSource(eventID)
 	if err != nil {
 		return err
 	}
-	return r.enqueueMainNotificationLocked(source.EventSeq, "")
+	return r.enqueueMainNotificationLocked(source.EventSeq, kind)
 }
 
 // enqueueMainNotificationLocked publishes an already committed reference and
 // wakeup atomically. Queue ordering/coalescing is shared with child admission.
-func (r *Runtime) enqueueMainNotificationLocked(eventID int64, timerID string) error {
-	if err := r.notifications.enqueue(eventID, timerID); err != nil {
+func (r *Runtime) enqueueMainNotificationLocked(eventID int64, kind noticeKind) error {
+	if err := r.notifications.enqueue(eventID, kind); err != nil {
 		return err
 	}
 	r.signalActorLocked("main")
@@ -237,6 +253,7 @@ func (r *Runtime) publishChildLocked(v tool.ChildView) error {
 	}
 	if v.ChildState == "closed" {
 		delete(r.publishedChildren, v.ID)
+		delete(r.lastJobReminder, v.ID)
 	} else {
 		r.publishedChildren[v.ID] = v
 	}
@@ -245,8 +262,8 @@ func (r *Runtime) publishChildLocked(v tool.ChildView) error {
 func (r *Runtime) committedChildren(actor string) []tool.ChildView {
 	out := []tool.ChildView{}
 	for _, v := range r.publishedChildren {
-		if actor == "main" || actor == v.ID {
-			out = append(out, v)
+		if view, ok := childViewFor(actor, v); ok {
+			out = append(out, view)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

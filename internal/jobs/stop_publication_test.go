@@ -19,7 +19,7 @@ func TestStopJoinsCompletionPublication(t *testing.T) {
 		// Release a blocked callback even if an assertion fails, before Close joins it.
 		releaseNotification := sync.OnceFunc(func() { close(release) })
 		defer releaseNotification()
-		id, err := m.StartTask("main", TaskOptions{Kind: "fixture", Background: true}, func(ctx context.Context, _, _ io.Writer) (TaskResult, error) {
+		id, err := m.startTaskID("main", TaskOptions{Kind: "fixture", Background: true}, func(ctx context.Context, _, _ io.Writer) (TaskResult, error) {
 			<-ctx.Done()
 			return TaskResult{}, ctx.Err()
 		})

@@ -10,6 +10,6 @@ func (r *Runtime) LiveJobs() []jobs.Snapshot { return r.jobs().Live() }
 // shells, sorted by job ID.
 func (r *Runtime) ForegroundJobs() []jobs.Snapshot { return r.jobs().Foreground("main") }
 
-// JobMetadata returns copied metadata for all jobs visible to main, including
-// finished jobs, sorted by job ID and without reading capture buffers.
+// JobMetadata returns the jobs picker inventory in ID order without reading
+// capture buffers. It includes finished jobs but excludes frozen job lists.
 func (r *Runtime) JobMetadata() []jobs.Snapshot { return r.jobs().Metadata("main") }

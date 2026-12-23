@@ -18,7 +18,7 @@ import (
 )
 
 func wire(ctx context.Context, req llm.Request, resolve func(context.Context, llm.BinaryFile) (llm.BinaryPayload, error)) ([]byte, error) {
-	if err := validateConversationID(req.ConversationID); err != nil {
+	if err := validateRequestIDs(req); err != nil {
 		return nil, err
 	}
 	prepared, err := prepareWire(ctx, req, resolve, nil, 0)

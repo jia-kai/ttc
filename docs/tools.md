@@ -311,19 +311,66 @@ Input: `{path, format?, scope?}`.
 
 ## Execution and jobs
 
+- Treat job IDs (`j-<random runtime prefix>-<hex counter>`) as opaque. Handles
+  survive compaction but are not restored on load.
+- All actors share 32 concurrent slots for shells (including foreground), LSP
+  servers and tmux watchers, separate from the 16 [child and aside](#subagent)
+  slots. Grep and list snapshots use no running slots.
+- Only `shell` (including LSP), `tmux_run` and `tmux_run_reattach` accept
+  `wait_capacity_seconds` (0–86400, default 30). They reserve slots in FIFO
+  order across all actors before any external launch. Zero fails immediately if
+  no slot is available. This wait uses neither execution nor foreground time. A
+  timeout returns a capacity error before any command or recording starts, not a
+  tmux launch status. Order `job_stop` before a tmux call that needs the slot.
+- Free a worker slot with `job_stop(job_id=...)` on unneeded work. Children
+  blocked by jobs they cannot control should ask the parent for help. To free a
+  child slot, main can close an idle child with `job_stop(child_id=...)`.
+- Listing, control and new waits require retained job **metadata**. It expires
+  when both conditions hold: at least 64 other jobs have finished since this one
+  (across all actors and kinds), and a controlling agent has acknowledged the
+  result. Main controls all jobs; a child controls its own work. Grant-only
+  reads never count.
+- **Output** uses a separate shared 1 GiB least-recently-used cache. Even after
+  metadata expires, `job_read` can page or grep cached output by ID. Conversely,
+  a listing does not guarantee that output is still available. File-backed
+  entries count only the reference size, not file data; disk usage is unbounded.
+  TTC removes temporary list snapshots on reference eviction or runtime close,
+  never user recordings.
+- A full foreground result or completion notice counts on delivery. A subagent
+  answer must match all captured stdout with no stderr diagnostics. Listing,
+  waiting and status alone do not count. Use [`job_mark_read`](#job_mark_read)
+  to acknowledge without fetching output.
+- After completion, any delivered `job_read` counts, even a partial page, one
+  stream or an empty probe (`tail_lines:0`). Cursors still work while output is
+  cached. A search counts for the new grep snapshot and its finished source if
+  controlled by the reader. Later snapshot reads count only for the snapshot.
+
 ### `await`
 
-- Input: `{deadline_seconds?:integer}`, range 0–31536000. Main and coding
-  children may pause inference after sibling tools settle without completing the
-  turn or assignment. Already pending actor input resumes immediately; zero is
-  an immediate deadline. Without a deadline, waiting continues until eligible
-  input or cancellation; supply a deadline when no event is guaranteed. The
-  countdown starts only after sibling foreground tools have settled and their
-  results are saved. This deadline resumes inference, never kills a command.
-- Eligible job completions, timer firings, parent guidance, user input or the
-  deadline resume inference. This is not a job dependency mechanism. Awaiting
-  children keep their active assignment and slot, regardless of `persistent`;
-  `/btw` asides cannot await.
+- Input:
+  `{job_ids?:string[], min_completed?:integer, deadline_seconds?:integer}`. Main
+  and coding children can pause inference without ending the turn or assignment.
+  The wait starts after sibling foreground tools settle and their results are
+  saved. Children keep their slot regardless of `persistent`; `/btw` asides
+  cannot await.
+- By default, any eligible completion notice wakes the agent. To wait for a
+  group, supply a nonempty `job_ids` list of distinct job IDs. Main can await
+  its own and descendant jobs. A child can await its own jobs but not its own
+  active assignment. Read-only grants return `permission_denied`; ask the parent
+  to coordinate the wait. Unknown or private IDs return `not_found`.
+- `min_completed` requires `job_ids` and ranges from 1 to the number of listed
+  jobs (default: all). Every terminal job counts, including failed and cancelled
+  jobs and those whose completion notices were already delivered. If the group
+  already meets the threshold, the wait returns immediately. A job can reach
+  terminal status before its completion notice arrives. Expiration after
+  selection does not affect the count. A new wait rejects expired IDs.
+- Until the threshold is met, neither selected nor unrelated completion notices
+  wake the agent. They stay queued for normal batched delivery. All other
+  notifications (including `notify_parent` and timers), steering, user input and
+  the deadline can still wake the agent early. Pending eligible input wakes it
+  immediately. Cancellation still interrupts the wait.
+- `deadline_seconds` (0–31536000) limits the wait, not the jobs. Zero returns
+  immediately. Omit it to wait indefinitely; set it if no wakeup is guaranteed.
 - `wait_time_seconds` measures batch admission through wakeup, including sibling
   settlement, to two decimal places. Cancellation records elapsed time in the
   error. A crash leaves a pending call; reloading does not resume the wait.
@@ -331,7 +378,7 @@ Input: `{path, format?, scope?}`.
 ### `shell`
 
 - Input:
-  `{command:string, label?:string, workdir?:string, record_dir?:string, timeout_seconds?:integer, max_fg_wait_seconds?:integer, background?:boolean, protocol?:"lsp", strict?:boolean, output_mode?:"head"|"tail"|"head_tail", output_bytes?:integer, strip_ansi?:boolean}`.
+  `{command:string, label?:string, workdir?:string, record_dir?:string, wait_capacity_seconds?:integer, timeout_seconds?:integer, max_fg_wait_seconds?:integer, background?:boolean, protocol?:"lsp", strict?:boolean, output_mode?:"head"|"tail"|"head_tail", output_bytes?:integer, strip_ansi?:boolean}`.
   `strict` defaults to true: `/bin/sh -eu -c` enables POSIX errexit and nounset,
   without pipefail. Set `strict:false` for commands requiring neither behavior;
   handle expected failures with conditionals or `||` when appropriate. The
@@ -341,26 +388,24 @@ Input: `{path, format?, scope?}`.
   execution deadline of `timeout_seconds=3600`, in either foreground or
   background. Explicit zero becomes 86400 with a warning; other values clip to
   1–86400, so negative values become 1. `max_fg_wait_seconds` defaults to 10 and
-  clips to 0–86400; zero returns immediately in the background. Expiry of this
+  clips to 0–86400; zero returns immediately after launch. Expiry of this
   foreground wait promotes the same process/job without resetting its execution
   deadline. `background` defaults to false; true ignores an explicitly supplied
   foreground wait with a warning. Commands are noninteractive with no PTY;
   ordinary shell stdin is closed. LSP jobs reserve writable stdin for the
   protocol manager. This tool does not support interactive terminal input.
 - Result:
-  `{job_id:string, status:"running"|"completed"|"failed"|"cancelled"|"interrupted", stdout:string, stderr:string, exit_code?:integer, signal?:string, truncated:boolean}`.
+  `{job_id:string, status:"running"|"completed"|"failed"|"cancelled", stdout:string, stderr:string, exit_code?:integer, signal?:string, truncated:boolean}`.
   `exit_code` or `signal` appears only after observed exit. An observed command
   exit is `completed`, including nonzero exits and signal termination, unless
   cancellation or supervision failure determines the status. `failed` indicates
-  a launch or supervision failure, `cancelled` an explicit stop/timeout, and
-  `interrupted` an unobserved exit after backend loss. `stdout` and `stderr`
-  identify the two streams. Results also expose effective `timeout_seconds`
-  (omitted when unlimited), `max_fg_wait_seconds` when waiting was requested,
-  `background` and `promoted` when true. A cancelled job reports
+  a launch or supervision failure, `cancelled` a stop or timeout. `stdout` and
+  `stderr` identify the two streams. Results also expose effective
+  `timeout_seconds` (omitted when unlimited), `max_fg_wait_seconds` when waiting
+  was requested, `background` and `promoted` when true. A cancelled job reports
   `cancellation_reason`: `execution_deadline`, `explicit_stop`,
   `caller_cancelled` or `runtime_cleanup`. Without recording, each call retains
-  at most 64 MiB (32 MiB per stream) in a 1 GiB shared ring pool. Pressure
-  evicts the least recently written other ring and marks its loss.
+  at most 64 MiB (32 MiB per stream) in the [shared cache](#execution-and-jobs).
   `output_bytes` is a combined stdout/stderr payload budget, default 8192, range
   1–8192. Complete retained source output is selected whenever it fits.
   Otherwise `output_mode` selects `head`, `tail`, or `head_tail` (default). Both
@@ -382,7 +427,7 @@ Input: `{path, format?, scope?}`.
   incomplete recording or metadata publication independently of the observed
   exit status. `job_read` pages and searches the saved streams, not the memory
   capture. Files are not size-capped and remain after TTC exits; inspect them
-  directly once the job handle is gone. `protocol:"lsp"` does not support
+  directly once the cached reference is gone. `protocol:"lsp"` does not support
   `record_dir`.
 - `strip_ansi` defaults to true for model-facing results. A stateful ANSI parser
   removes escape sequences and applies carriage returns, backspaces and
@@ -485,9 +530,9 @@ Input: `{path, format?, scope?}`.
   completion notification delivers the answer once, including when the launch
   snapshot already reports terminal `assignment_status` and `child_state`.
 - Output and lifetime: terminal answers replace the stdout preview to avoid
-  repetition. Raw captured stdout remains available in inspection and
-  `job_read`. Each assignment owns fresh bounded stdout/stderr captures: replies
-  go to stdout, tool summaries/errors to stderr. Automatic foreground results,
+  repetition. Inspect raw captured stdout or use `job_read` while output is
+  cached. Each assignment owns fresh bounded stdout/stderr captures: replies go
+  to stdout, tool summaries/errors to stderr. Automatic foreground results,
   progress updates and background completion notifications omit captured stderr
   and edit-history logs. Handoffs include `tracked_file_count`; use
   [`child_diff`](#child_diff) to inspect those edits. Diagnostics remain in
@@ -569,7 +614,7 @@ Input: `{path, format?, scope?}`.
 ### `tmux_run`
 
 - Input:
-  `{command:string,record_dir:string,label?:string,workdir?:string,strip_ansi?:boolean}`.
+  `{command:string,record_dir:string,label?:string,workdir?:string,wait_capacity_seconds?:integer,strip_ansi?:boolean}`.
   `command` is a shell string run with `/bin/sh -eu`, without pipefail. Relative
   `record_dir` and `workdir` use the workspace, independently; `workdir`
   defaults to the workspace. The record parent must exist and its final
@@ -603,11 +648,12 @@ Input: `{path, format?, scope?}`.
 
 ### `tmux_run_reattach`
 
-- Input: `{record_dir:string,label?:string,strip_ansi?:boolean}`. Observe an
-  existing `tmux_run` record, even after completion, without starting a command
-  or changing the record. Relative paths use the workspace; the label defaults
-  to `External run`, `strip_ansi` to true. Returns a background `watch` job with
-  the same read/stop semantics as a launch watcher.
+- Input:
+  `{record_dir:string,label?:string,wait_capacity_seconds?:integer,strip_ansi?:boolean}`.
+  Observe an existing `tmux_run` record, even after completion, without starting
+  a command or changing the record. Relative paths use the workspace; the label
+  defaults to `External run`, `strip_ansi` to true. Returns a background `watch`
+  job with the same read/stop semantics as a launch watcher.
 - An observed command exit is `completed`, including nonzero exits and signal
   termination, unless cancellation or supervision failure determines the status.
   Stopping observation returns `cancelled`; wrapper/logging/observation failures
@@ -640,43 +686,74 @@ Input: `{path, format?, scope?}`.
 ### `job_list`
 
 - Input:
-  `{kind?:"shell"|"lsp"|"subagent"|"btw"|"watch"|"grep",state?:"running"|"all",details?:boolean}`.
-  Defaults to compact listings of running jobs of all kinds. Use `kind:"watch"`
-  for tmux watchers. Only `kind:"subagent"` or an omitted `kind` includes the
-  `children` listing.
+  `{job_ids?:string[],kind?:"shell"|"lsp"|"subagent"|"btw"|"watch"|"grep"|"list",state?:"running"|"unread"|"all",details?:boolean}`.
+  `state` defaults to `running`, or `all` with explicit IDs. Use `unread` for
+  finished jobs whose results are still unacknowledged. List snapshots are
+  excluded unless selected by `kind:"list"` or explicit IDs.
+- If filtering by ID, supply one or more IDs. Repeated IDs match once. Unknown,
+  expired or inaccessible IDs fail the whole call with `not_found`, even if
+  `kind` or `state` would exclude them. The error names unavailable IDs; main
+  can identify evicted IDs, but children cannot distinguish private jobs from
+  missing ones. The same IDs filter `children` by current or latest assignment
+  job ID. Selecting an older assignment does not return its child's newer state.
+- Use `kind:"watch"` for tmux watchers. Only `kind:"subagent"` or an omitted
+  `kind` includes the `children` listing.
 - Job read access is runtime-local: main can read all jobs; children can read
-  their own and descendant jobs plus jobs granted by main. Read access includes
-  listing metadata and `job_read`, including grep snapshots. A grant does not
-  authorize `job_stop` or `lsp_query`, subscribe the child to completion events,
-  or affect `await`.
+  their own and descendant jobs plus jobs granted by main. Grants allow listing
+  retained metadata. New grants require retained metadata. Existing grants still
+  allow `job_read` and grep after metadata expires but pin neither metadata nor
+  output. Grants do not authorize control, waits or `lsp_query`, or subscribe
+  the child to completion notifications.
 - `subagent` and `child_steer` accept up to 128 `job_read_grants` IDs per call,
   including duplicates. An invalid or inaccessible ID rejects the entire call.
   Grants take effect on delivery and accumulate across assignments for the
-  child's lifetime.
+  child's lifetime. Metadata and output can expire between validation and
+  delivery.
 - Result:
-  `{jobs:[{job_id:string, kind:"shell"|"lsp"|"subagent"|"btw"|"watch"|"grep", status:"running"|"completed"|"failed"|"cancelled"|"interrupted", owner_actor_id:string, label:string, started_at:string, finished_at?:string, exit_code?:integer}]}`.
-  `owner_actor_id` is `main` or a live child ID; it stays unchanged through
-  compaction. Times are ISO 8601 UTC. Jobs are sorted newest state change first
-  (finish time for terminal jobs, start time for running jobs), with ascending
-  job ID breaking ties.
+  `{jobs:[{job_id:string, kind:"shell"|"lsp"|"subagent"|"btw"|"watch"|"grep"|"list", status:"running"|"completed"|"failed"|"cancelled", owner_actor_id:string, label?:string, started_at:string, finished_at?:string, exit_code?:integer, unread?:true, promoted?:true, read_only?:true, command?:string}]}`.
+  `owner_actor_id` identifies main, a child (even if closed) or an aside. Times
+  are ISO 8601 UTC. Jobs are sorted newest state change first (finish time for
+  terminal jobs, start time for running jobs), with ascending job ID breaking
+  ties.
+- `jobs` includes all matching running jobs and the 64 most recently finished
+  matches. Only on overflow, `omitted_count` gives the number left out and
+  `list_job_id` identifies a snapshot of **all** matches, including inline rows.
+  Page through its stdout with `job_read`: one job metadata object per JSONL
+  line, frozen at listing time, without `children`. Granting access to a
+  detailed snapshot exposes its frozen commands, not control of the listed jobs.
+- `unread:true` marks an unacknowledged finished result. Listing does not mark
+  results read. With `state:"unread"`, `children` includes a child only if its
+  latest assignment matches, even if that job falls outside the inline rows.
 - `jobs`, runtime `live_jobs`, `job_read` and `job_stop(job_id)` use scheduler
   `status` even for `kind:"subagent"`. Child-specific results, notices and the
   separate `children` listing use semantic `assignment_status` and
   `child_state`.
 - Routine lists contain metadata only, never stdout/stderr. Labels are bounded
-  short names, not commands. `details=true` adds exact `command` values for jobs
-  the actor owns or controls. Grant-only entries have `read_only:true` and omit
-  commands even with `details=true`. Use `job_read` for captured output. Watch
+  short names, not commands. A child's own assignment label is omitted from both
+  job and child entries in `job_list` and runtime context. The parent still sees
+  it. `details=true` adds exact `command` values even for read-only jobs. Text
+  rows show true flags as `*read_only*`, `*unread*`, `*promoted*` or `*easy*`;
+  JSON retains boolean fields. Use `job_read` for captured output. Watch
   metadata also includes `record_dir`; terminal metadata may include `signal`.
 - Include
-  `children:[{child_id:string,label:string,easy?:boolean,child_state:"running"|"idle",assignment_status:"running"|"completed"|"failed"|"cancelled",job_id:string,child_turn_id:string}]`
+  `children:[{child_id:string,label?:string,easy?:boolean,child_state:"running"|"idle",assignment_status:"running"|"completed"|"failed"|"cancelled",job_id:string,child_turn_id:string}]`
   for retained coding children. The `running` filter excludes idle children;
-  `all` includes them. `child_state` describes the context at observation;
-  `assignment_status` describes its current/latest assignment. These snapshots
-  do not guarantee later state; generic job metadata retains `status`. `easy` is
-  present and true when easy routing was requested at child creation, including
-  fallback to the main model; it is omitted otherwise. It does not identify the
-  effective model and stays fixed for follow-ups.
+  `all` includes them. Without an ID filter, a parent still sees idle children
+  and their last job IDs even after job metadata expires. `child_state`
+  describes the context at observation; `assignment_status` describes its
+  current/latest assignment. These snapshots do not guarantee later state;
+  generic job metadata retains `status`. `easy` is present and true when easy
+  routing was requested at child creation, including fallback to the main model;
+  it is omitted otherwise. It does not identify the effective model and stays
+  fixed for follow-ups.
+
+### `job_mark_read`
+
+- Input: `{ids:string[]}` (nonempty). Acknowledge finished results without
+  reading them. Any running, unknown, expired, inaccessible or grant-only ID
+  rejects the whole call. Otherwise `{marked_count:integer}` counts distinct
+  requested IDs, including already-read retained jobs. Older metadata may
+  [expire immediately](#execution-and-jobs).
 
 ### `job_read`
 
@@ -700,7 +777,7 @@ Input: `{path, format?, scope?}`.
   starts at EOF). It selects a starting point, not an exception to the byte
   limit. Omit `cursor` and `grep` with `tail_lines` or `stream:"both"`.
 - `stream:"both"` returns separate `stdout` and `stderr` pages, not a merged
-  timeline. For example, `{"job_id":"job_123","stream":"both","tail_lines":20}`
+  timeline. For example, `{"job_id":"j-ab12-7","stream":"both","tail_lines":20}`
   starts at the last 20 physical lines of each stream. Pages share `limit_bytes`
   equally, redistributing spare bytes where possible. Continue each page with
   its own stream name and `next_cursor`, including an empty page when only the
@@ -740,16 +817,16 @@ Input: `{path, format?, scope?}`.
   source, rather than whether another page exists. EOF-relative requests
   extending before the original stream start clamp to zero without reporting
   loss; actual eviction still reports truncation. A running job always returns a
-  next cursor; a finished stream at EOF returns null. Memory-only capture
-  disappears when the runtime ends; saved stream files remain. Saved `job_read`
-  results remain inspectable after reload. Inspector paging is independent of
-  the capture cursor.
+  next cursor; a finished stream at EOF returns null. Saved `job_read` results
+  remain inspectable after reload. Inspector paging is independent of the
+  capture cursor.
 
 ### `job_stop`
 
-- Input: `{job_id?:string,child_id?:string}`; exactly one is required.
+- Main supplies exactly one of `job_id` or `child_id`. Coding children supply
+  `job_id` only.
 - Job result:
-  `{job_id:string,kind:string,label:string,status:"cancelled"|"completed"|"failed"|"interrupted"}`.
+  `{job_id:string,kind:string,label:string,status:"cancelled"|"completed"|"failed"}`.
   `label` is a bounded display identity: explicit label, then normalized command
   preview, then job ID. Already-finished jobs return their existing state.
   Stopping a `watch` job cancels observation only, not the external
@@ -1015,15 +1092,15 @@ completion; failed admission consumes nothing. Human steering remains separate
 from this output budget. Committed child-message delivery receipts also wake an
 awaiting main agent.
 
-Events arrive at the owning actor's next model boundary or resume awaiting
-inference. They use user-role typed metadata/raw-payload blocks or YAML inside
-`<runtime_notification>`. Payload text cannot change the event's authority.
-Projection omits `message_type` and source `event_seq`. See
-[message shapes](system_prompt.md#message-shapes).
+Events arrive at the owning actor's next model boundary. Which events resume
+inference depends on the [`await` options](#await). Events use user-role typed
+metadata/raw-payload blocks or YAML inside `<runtime_notification>`. Payload
+text cannot change the event's authority. Projection omits `message_type` and
+source `event_seq`. See [message shapes](system_prompt.md#message-shapes).
 
 ```xml
 <runtime_notification>
-job_id: job_7
+job_id: j-ab12-7
 status: completed
 type: job_exit
 </runtime_notification>

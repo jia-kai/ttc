@@ -15,7 +15,7 @@ payloads, not authored assets. Keep synthetic conversations in test fixtures.
 | Asset                          | Use it for                                                      |
 | ------------------------------ | --------------------------------------------------------------- |
 | [`system.yaml`](system.yaml)   | Shared and role-specific instructions.                          |
-| [`tools.yaml`](tools.yaml)     | Descriptions and reusable notes keyed by tool name.             |
+| [`tools.yaml`](tools.yaml)     | Tool descriptions and conditional description fragments.        |
 | `*-messages.yaml`              | Short guidance, diagnostics and message framing.                |
 | [`runtime.yaml`](runtime.yaml) | Failed-child caller guidance and fallback messages.             |
 | `*.md`                         | Long instructions: `compaction.md`, `naming.md`, `recovery.md`. |
@@ -35,6 +35,12 @@ keeps main's prefix but its appended `Btw` guidance overrides tool workflows it
 cannot run. See [request assembly and roles](../docs/system_prompt.md) and the
 [skill contract](../docs/tools.md#skill); tool permissions belong to the runtime
 registry, not skill frontmatter.
+
+For role-specific tool guidance, place `{{role}}` in the description and put the
+two alternatives in that tool's `notes` as `role_main` and `role_child`.
+Generation expands both variants. Each request gets only its own wording; asides
+keep main's descriptions. Reserve `notes` for description assembly. Put tool
+results and diagnostics in `*-messages.yaml` instead.
 
 ## Generate and check
 

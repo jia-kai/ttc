@@ -168,13 +168,14 @@ func TestAsideAdmissionReusesMainMeasuredPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	tools := r.Tools
-	messages := append(append([]llm.Message(nil), prefix...), llm.Message{Type: llm.TypeRuntimeInstruction, Content: btwInstruction}, llm.Message{Type: llm.TypeUserInput, Content: "Explain the research.", InputSource: "btw", InputTimeMS: 1000})
+	messages := append(append([]llm.Message(nil), prefix...), llm.Message{Type: llm.TypeRuntimeInstruction, Content: btwInstruction})
+	question := llm.Message{Type: llm.TypeUserInput, Content: "Explain the research.", InputSource: "btw"}
 	cm, _, err := r.runtimeContext(ctx, actor, r.selection, contextCursor{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := append(append([]llm.Message(nil), messages...), *cm)
-	asideRequest := llm.Request{ConversationID: actor, Selection: r.selection, System: systemTemplate, Tools: tools.Definitions(), Messages: input}
+	input := append(append([]llm.Message(nil), messages...), *cm, question)
+	asideRequest := llm.Request{ConversationID: actor, CacheKey: mainRequest.ProviderCacheKey(), Selection: r.selection, System: systemTemplate, Tools: tools.Definitions(), Messages: input}
 	asideEstimate, err := r.estimateInput(ctx, asideRequest)
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +195,7 @@ func TestAsideAdmissionReusesMainMeasuredPrefix(t *testing.T) {
 		t.Fatal("fixture must refuse the uncalibrated estimate", local)
 	}
 	asideRequest.Selection = selection
-	if _, _, err := r.admitChild(ctx, childTask{actor: actor, turn: turn, input: asideRequest, tools: tools, aside: true}, messages, contextCursor{}, llm.LivePrefix{}); err != nil {
+	if _, _, err := r.admitChild(ctx, childTask{actor: actor, turn: turn, input: asideRequest, tools: tools, aside: true, prompt: question.Content}, messages, contextCursor{}, llm.LivePrefix{}); err != nil {
 		t.Fatal("aside refused admission", err)
 	}
 }

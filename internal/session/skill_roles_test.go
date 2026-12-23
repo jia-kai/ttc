@@ -234,16 +234,25 @@ func TestSkillRolesAsideInheritsRealMainAdmission(t *testing.T) {
 			if !active {
 				prefix = llm.ContextFor(parent.Selection, before)
 			}
-			for range 2 {
+			for i := range 2 {
 				request := receive(t, requests)
+				if request.ConversationID != job.Owner || request.ConversationID == parent.ConversationID || request.ProviderCacheKey() != parent.ProviderCacheKey() {
+					t.Fatalf("aside identity %q, affinity %q; parent %q", request.ConversationID, request.ProviderCacheKey(), parent.ConversationID)
+				}
 				if request.System != parent.System || !reflect.DeepEqual(request.Tools, parent.Tools) || !reflect.DeepEqual(request.Selection, parent.Selection) || request.OutputTokens != parent.OutputTokens {
 					t.Fatal("aside changed main system, full tool schemas, selection, or output allowance")
 				}
 				if len(request.Messages) <= len(prefix) || !reflect.DeepEqual(prefix, request.Messages[:len(prefix)]) {
 					t.Fatal("aside changed inherited main prefix")
 				}
-				if request.Messages[len(prefix)].Content != btwInstruction {
-					t.Fatal("aside instruction did not follow the unchanged main prefix")
+				suffix := request.Messages[len(prefix):]
+				if len(suffix) < 3 || i == 0 && len(suffix) != 3 || suffix[0].Content != btwInstruction || suffix[1].Type != llm.TypeRuntimeContext || suffix[2].InputSource != "btw" || suffix[2].Content != "Aside question" || suffix[2].InputTimeMS == 0 {
+					t.Fatal("expected aside guidance, fresh baseline, then timestamped question")
+				}
+				for _, m := range suffix[3:] {
+					if m.InputSource == "btw" {
+						t.Fatal("aside question repeated on continuation")
+					}
 				}
 				assertRoleCatalog(t, "aside", request.Messages)
 				assertRoleCatalog(t, "aside", request.Messages[len(prefix)+1:])

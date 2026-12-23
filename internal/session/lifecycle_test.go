@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"ttc/internal/capture"
 	contextbuild "ttc/internal/context"
 	"ttc/internal/history"
 	"ttc/internal/historytest"
+	"ttc/internal/jobs"
 	"ttc/internal/llm"
 	"ttc/internal/tool"
 )
@@ -89,7 +89,7 @@ func TestLoadPreparationFailureLeavesLiveWorkRunning(t *testing.T) {
 			if err := r.Store.FinishTurn(turn, "completed"); err != nil {
 				t.Fatal(err)
 			}
-			job, err := r.jobs().Start("main", "sleep 30", r.Workspace.Root, 0, true, false, capture.OutputOptions{}, "keep running")
+			job, err := launchID(r.jobs().LaunchShell("main", jobs.ShellOptions{Command: "sleep 30", Workdir: r.Workspace.Root, Strict: true, Label: "keep running"}))
 			if err != nil {
 				t.Fatal(err)
 			}

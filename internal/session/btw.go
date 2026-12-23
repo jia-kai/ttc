@@ -67,7 +67,9 @@ func (r *Runtime) startBTW(question string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if input.Messages == nil {
+		// A manual compaction can change sessions before main admits another
+		// request. Never pair the new history with the previous session's key.
+		if input.Messages == nil || prefixSession != sessionID {
 			input = r.mainModelInput(selection, messages)
 		} else {
 			input.Selection, input.Messages = selection, messages
@@ -77,9 +79,9 @@ func (r *Runtime) startBTW(question string) (string, error) {
 		turn = "" // Idle asides belong to the session, not a completed turn.
 	}
 	actor := "main/" + history.NewID("btw")
-	// Fork the canonical input, not main's native preparation. The aside
-	// has its own identity and starts an independent live wire prefix;
-	// execution capabilities are separate from the inherited schemas.
+	// Freeze main's provider affinity before assigning the fork its own
+	// history identity and independent live prefix.
+	input.CacheKey = input.ProviderCacheKey()
 	input.ConversationID = actor
 	input.Prefix = nil
 	input.Prepared = nil
@@ -90,21 +92,15 @@ func (r *Runtime) startBTW(question string) (string, error) {
 		label = append(label[:63], '…')
 	}
 	task := childTask{actor: actor, turn: turn, prompt: question, input: input, tools: tools, aside: true}
-	count := len(r.coordinator.children)
 	manager := r.jobs()
-	for _, v := range manager.Live() {
-		if v.Kind == "btw" {
-			count++
-		}
-	}
-	if count >= maxChildSlots {
+	if r.childSlotsFullLocked() {
 		return "", fmt.Errorf("all %d child slots are occupied; close an idle child with job_stop or wait for a running aside to finish", maxChildSlots)
 	}
 	if err := r.Store.RecordActorPrefix(sessionID, turn, actor, prefixSession, prefixTip); err != nil {
 		return "", err
 	}
 	execution := r.coordinator.executions.begin(actor, "btw", "", r.Generation())
-	id, err := manager.StartTask(task.actor, jobs.TaskOptions{
+	launch, err := manager.StartTask(task.actor, jobs.TaskOptions{
 		Kind: "btw", Label: string(label), Background: true,
 		Inspector: btwInspector,
 	}, func(ctx context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
@@ -113,7 +109,33 @@ func (r *Runtime) startBTW(question string) (string, error) {
 	if err != nil {
 		r.coordinator.executions.finish(execution.ID)
 	}
-	return id, err
+	return launch.ID(), err
+}
+
+// The runner consumes its private copy of prompt when admission commits the
+// question. This is independent of later runtime-context updates.
+func (task childTask) pendingAsideQuestion() *llm.Message {
+	if !task.aside || task.prompt == "" {
+		return nil
+	}
+	return &llm.Message{Type: llm.TypeUserInput, Content: task.prompt, InputSource: "btw"}
+}
+
+func (r *Runtime) appendAsideMessage(task childTask, message llm.Message) error {
+	publications := r.reservePublications(1)
+	defer publications.release()
+	r.routeMu.RLock()
+	defer r.routeMu.RUnlock()
+	committed, err := r.Store.AppendMessage(r.Current(), task.turn, task.actor, message)
+	if err != nil {
+		return err
+	}
+	event := Event{Kind: "message", Actor: task.actor, MessageType: message.Type, EntryID: committed.EntryID}
+	if message.Type == llm.TypeUserInput {
+		event.Text = message.Content
+	}
+	r.emitReserved(publications, event)
+	return nil
 }
 
 // btwInspector keeps the answer as Markdown and diagnostics as bounded literal

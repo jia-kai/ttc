@@ -31,8 +31,8 @@ OpenAIImageFormatUnsupported: "model does not support images in this format"
 OpenAIBinaryMIMEUnsupported: "model does not support binary file MIME type %q"
 OpenAISelectionRequired: "OpenAI adapter requires an OpenAI model selection"
 OpenAIConversationIdentityRequired:
-  "OpenAI adapter requires a nonempty printable ASCII conversation identity
-  without whitespace"
+  "OpenAI conversation ID and cache key must be nonempty printable ASCII without
+  whitespace"
 OpenAIReplayBinaryUnsupported:
   "OpenAI replay state does not support canonical binary files"
 OpenAIToolBinaryFile: "tool output %q binary file: %w"

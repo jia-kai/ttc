@@ -249,7 +249,8 @@ const DefaultMaxAttempts = 9
 // including developer messages. Providers own transport/state codecs and map
 // roles to their API. NoTools prohibits executable calls, regardless of schemas.
 type Request struct {
-	ConversationID string        // Opaque, stable per conversation/actor; providers may use it for cache affinity.
+	ConversationID string        // Stable logical identity for history and live prefix ownership.
+	CacheKey       string        // Optional provider affinity override; never grants access to another conversation.
 	Prefix         PreparedInput // Optional immutable prior input; encode only the suffix or reject the request.
 	Prepared       PreparedInput // Optional provider-owned immutable preparation from this request's estimate.
 	Selection      Selection
@@ -261,6 +262,15 @@ type Request struct {
 	MaxAttempts    int                       // Zero selects DefaultMaxAttempts; positive values bound the entire response/recovery sequence.
 	PriorAttempts  int                       // Failed attempts already used in that sequence; nonnegative and less than the resolved MaxAttempts.
 	Observe        func(BoundaryEvent) error // Optional synchronous provider-boundary capture; failures abort without retry.
+}
+
+// ProviderCacheKey returns the affinity key to use on the wire. Independent
+// conversations can share this key without sharing mutable prefix state.
+func (r Request) ProviderCacheKey() string {
+	if r.CacheKey != "" {
+		return r.CacheKey
+	}
+	return r.ConversationID
 }
 
 // BoundaryEvent captures one provider-native boundary value, independently of

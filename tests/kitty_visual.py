@@ -350,30 +350,30 @@ def main():
             window_return('image-preview-cache-loss', reset=True)
             # A terminal reset clears Kitty/tmux's negotiated keyboard mode.
             # Inject into the test pane so this check isolates image recovery.
-            if args.tmux:
-                subprocess.run(['tmux', '-S', str(tmux_sock), 'send-keys', 'Escape'], check=True)
-            else:
-                key('esc')
+            def post_reset_key(name, tmux_name):
+                if args.tmux:
+                    subprocess.run(['tmux', '-S', str(tmux_sock), 'send-keys', tmux_name], check=True)
+                else:
+                    key(name)
+
+            post_reset_key('esc', 'Escape')
             wait('h/j/k/l pan', present=False)
             for _ in range(30):
-                key('ctrl+u')
+                post_reset_key('ctrl+u', 'C-u')
                 last_text = remote('get-text', '--extent', 'screen')
                 if 'Sample' in last_text and 'Value' in last_text:
                     break
             assert 'Sample' in last_text and 'Value' in last_text
             capture('table-palette')
             for _ in range(30):
-                key('ctrl+u')
+                post_reset_key('ctrl+u', 'C-u')
                 last_text = remote('get-text', '--extent', 'screen')
                 if 'Palette fixture verified' in last_text and 'shell' in last_text:
                     break
             assert 'Palette fixture verified' in last_text and 'shell' in last_text
             assert 'System prompt' not in last_text, last_text
             capture('tools-palette')
-            if args.tmux:
-                subprocess.run(['tmux', '-S', str(tmux_sock), 'send-keys', 'C-c'], check=True)
-            else:
-                key('ctrl+c')
+            post_reset_key('ctrl+c', 'C-c')
             terminal.wait(timeout=10)
             assert terminal.returncode == 0
             print(f'PASS: offline Kitty palette/image/math and highlighted multi-term search; tmux={args.tmux}: {root}')
@@ -566,12 +566,17 @@ def main():
         mouse(100, context_row)
         remote('resize-os-window', '--width', '80', '--height', '20', '--unit', 'cells')
         key('ctrl+x'); key('s')
-        sidebar_text = wait('Context usage')
-        narrow_context_row = next(i for i, row in enumerate(sidebar_text.splitlines(), 1) if 'Context usage' in row)
-        # Small panes expose only a few context rows; scroll within that list
-        # until its run-wide output totals are visible rather than assuming one notch.
-        for _ in range(12):
-            if 'Run output · all agents' in remote('get-text', '--extent', 'screen'):
+        # Resizing can briefly reflow the old wide frame. Locate the expanded
+        # section on each narrow frame before sending a wheel event.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            sidebar_text = remote('get-text', '--extent', 'screen')
+            rows = sidebar_text.splitlines()
+            narrow_context_row = next((i for i, row in enumerate(rows, 1) if '▾ Context usage' in row), None)
+            if not narrow_context_row or len(rows) > 20 or max(map(len, rows)) > 80:
+                time.sleep(0.05)
+                continue
+            if 'Run output · all agents' in sidebar_text:
                 break
             mouse(70, narrow_context_row + 1, 65)
             time.sleep(0.1)
@@ -581,7 +586,8 @@ def main():
         remote('resize-os-window', '--width', '120', '--height', '38', '--unit', 'cells')
         demo_root = Path(json.loads((root / 'demo.json').read_text())['root'])
         (demo_root / 'project/visual.ready').touch()
-        question_text = wait('Yes (Recommended)')
+        # Wait for the expanded form, not the first option on a stale narrow frame.
+        question_text = wait('←/→ tabs · Esc dismisses')
         assert question_text.index('Finish the Markdown report?') < question_text.index('Yes (Recommended)')
         assert question_text.index('Other · free-text input') < question_text.index('Up/Down choose')
         assert question_text.index('Up/Down choose') < question_text.index('←/→ tabs · Esc dismisses')

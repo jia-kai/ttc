@@ -16,7 +16,10 @@ func TestShellSelectedOutputMatchesCompletionNotification(t *testing.T) {
 			notified := make(chan Snapshot, 1)
 			m := New(context.Background(), func(v Snapshot) { notified <- v })
 			defer m.Close()
-			id, err := m.Start("main", "printf 0123456789; printf abcdefghij >&2", t.TempDir(), time.Second, true, true, capture.OutputOptions{Mode: mode, Bytes: 8}, "")
+			id, err := launchID(m.LaunchShell("main", ShellOptions{
+				Command: "printf 0123456789; printf abcdefghij >&2", Workdir: t.TempDir(), Timeout: time.Second,
+				Strict: true, Background: true, Output: capture.OutputOptions{Mode: mode, Bytes: 8},
+			}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -48,7 +51,10 @@ func TestShellSelectedOutputMatchesCompletionNotification(t *testing.T) {
 func TestModestOutputIsCompleteIncludingBlankLines(t *testing.T) {
 	m := New(context.Background(), nil)
 	defer m.Close()
-	id, err := m.Start("main", "i=0; while [ $i -lt 30 ]; do printf 'line-%s\\n' $i; i=$((i+1)); done; printf '\\n \\n'", t.TempDir(), time.Second, true, false, capture.OutputOptions{}, "")
+	id, err := launchID(m.LaunchShell("main", ShellOptions{
+		Command: "i=0; while [ $i -lt 30 ]; do printf 'line-%s\\n' $i; i=$((i+1)); done; printf '\\n \\n'",
+		Workdir: t.TempDir(), Timeout: time.Second, Strict: true,
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}

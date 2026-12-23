@@ -6,16 +6,35 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
-
-	"ttc/internal/capture"
 )
+
+func TestInventoryProjectionsOwnMetadata(t *testing.T) {
+	s := Snapshot{
+		Kind: "subagent", Owner: "child", Label: "review",
+		ExitCode: new(7), Grep: &GrepOrigin{MatchCount: 3},
+		TimeoutSeconds: new(10.0), ForegroundWaitSeconds: new(2.0),
+	}
+	view := cloneSnapshot(s)
+	row := s.Metadata("child")
+	if row.Label != "" || view.Label != "review" {
+		t.Fatal("incorrect assignment labels", row.Label, view.Label)
+	}
+	*view.ExitCode, view.Grep.MatchCount, *view.TimeoutSeconds, *view.ForegroundWaitSeconds = 0, 0, 0, 0
+	if *row.ExitCode != 7 || row.Grep.MatchCount != 3 || *row.TimeoutSeconds != 10 || *row.ForegroundWaitSeconds != 2 {
+		t.Fatal("snapshot mutation changed metadata")
+	}
+	*row.ExitCode, row.Grep.MatchCount, *row.TimeoutSeconds, *row.ForegroundWaitSeconds = 0, 0, 0, 0
+	if *s.ExitCode != 7 || s.Grep.MatchCount != 3 || *s.TimeoutSeconds != 10 || *s.ForegroundWaitSeconds != 2 {
+		t.Fatal("projection mutation changed the source")
+	}
+}
 
 func TestCompactLabelsAndExplicitCommandInspection(t *testing.T) {
 	m := New(context.Background(), nil)
 	defer m.Close()
 	command := "printf 'retained output'; printf 'diagnostics' >&2"
 	label := "  Check\n " + strings.Repeat("界", 100)
-	id, err := m.Start("main/child", command, t.TempDir(), 0, true, false, capture.OutputOptions{}, label)
+	id, err := launchID(m.LaunchShell("main/child", ShellOptions{Command: command, Workdir: t.TempDir(), Strict: true, Label: label}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,9 +49,9 @@ func TestCompactLabelsAndExplicitCommandInspection(t *testing.T) {
 		t.Fatal(view)
 	}
 	for _, details := range []bool{false, true} {
-		list := m.ListMetadata("main", "", true, details)
-		if len(list) != 1 {
-			t.Fatal(list)
+		list, err := m.ListMetadata("main", ListOptions{State: "all", Details: details})
+		if err != nil || len(list) != 1 {
+			t.Fatal(list, err)
 		}
 		data, err := json.Marshal(list)
 		if err != nil {
@@ -45,8 +64,8 @@ func TestCompactLabelsAndExplicitCommandInspection(t *testing.T) {
 			t.Fatal(list)
 		}
 	}
-	if got := m.ListMetadata("main/unrelated", "shell", true, true); len(got) != 0 {
-		t.Fatal(got)
+	if got, err := m.ListMetadata("main/unrelated", ListOptions{Kind: "shell", State: "all", Details: true}); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
 	}
 	inspection, err := m.Inspect(context.Background(), "main", id)
 	if err != nil || inspection.Spec.Fields[0].Value != command {

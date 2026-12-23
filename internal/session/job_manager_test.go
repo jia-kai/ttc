@@ -10,11 +10,15 @@ import (
 	"ttc/internal/jobs"
 )
 
+func startTaskID(m *jobs.Manager, owner string, options jobs.TaskOptions, run func(context.Context, io.Writer, io.Writer) (jobs.TaskResult, error)) (string, error) {
+	return launchID(m.StartTask(owner, options, run))
+}
+
 func TestJobManagerReadDuringSessionReset(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	seedRuntime(t, r, "Old session")
 	old := r.jobs()
-	id, err := old.StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "retiring job"}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
+	id, err := startTaskID(old, "main", jobs.TaskOptions{Kind: "shell", Label: "retiring job"}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
 		<-ctx.Done()
 		return jobs.TaskResult{}, ctx.Err()
 	})
@@ -54,7 +58,7 @@ func TestJobInspectionDuringCoordinatedSwitch(t *testing.T) {
 			close(release)
 		}
 	}()
-	id, err := r.jobs().StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "retiring job"}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
+	id, err := startTaskID(r.jobs(), "main", jobs.TaskOptions{Kind: "shell", Label: "retiring job"}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
 		<-ctx.Done()
 		close(closing)
 		<-release

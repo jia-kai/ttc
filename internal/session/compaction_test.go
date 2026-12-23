@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
-	"ttc/internal/capture"
 	"ttc/internal/historytest"
+	"ttc/internal/jobs"
 
 	contextbuild "ttc/internal/context"
 	"ttc/internal/llm"
@@ -165,7 +165,7 @@ func TestCompactionRejectsGenuinelyOversizedPrefixWithoutRequest(t *testing.T) {
 	compactionBudget(t, r)
 	seedCompactionHistory(t, r, strings.Repeat("Actual model history. ", 10000))
 	before := r.Current()
-	job, err := r.jobs().Start("main", "sleep 30", r.Workspace.Root, 0, true, false, capture.OutputOptions{}, "")
+	job, err := launchID(r.jobs().LaunchShell("main", jobs.ShellOptions{Command: "sleep 30", Workdir: r.Workspace.Root, Strict: true}))
 	if err != nil {
 		t.Fatal(err)
 	}

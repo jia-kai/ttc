@@ -87,6 +87,57 @@ func TestBTWUsesCapturedModelInputWithoutRebuildingHeader(t *testing.T) {
 	}
 }
 
+func TestBTWAfterManualCompactionUsesContinuationKey(t *testing.T) {
+	r, _ := runtimeFixture(t, []llm.ScriptResponse{{Text: strings.Repeat("Old research. ", 700)}, {Text: "Concise summary."}})
+	r.selection.Model.Budget.RecentTokensMin = 0
+	r.selection.Model.Budget.RecentTokensMax = 200
+	if _, err := r.Run(&llm.Message{Type: llm.TypeUserInput, Content: "Research"}); err != nil {
+		t.Fatal(err)
+	}
+	before := r.Current()
+	if _, err := r.Command("/compact"); err != nil || before == r.Current() {
+		t.Fatal("compaction failed", err)
+	}
+	requests := make(chan llm.Request, 1)
+	r.Provider = &childProvider{stream: func(_ context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
+		requests <- req
+		return emit(llm.StreamEvent{Kind: "text", Text: "Answer"})
+	}}
+	id, err := r.startBTW("What changed?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := r.jobs().Wait(t.Context(), "main", id, nil)
+	if err != nil || job.Status != "completed" {
+		t.Fatal(job, err)
+	}
+	if req := receive(t, requests); req.ProviderCacheKey() != r.Current() || req.ConversationID != job.Owner {
+		t.Fatalf("aside identity %q, key %q, want %q and %q", req.ConversationID, req.ProviderCacheKey(), job.Owner, r.Current())
+	}
+}
+
+func TestBTWFailedPreparationKeepsQuestion(t *testing.T) {
+	r, _ := runtimeFixture(t, nil)
+	seedRuntime(t, r, "Main")
+	r.Provider = &childProvider{estimate: func(context.Context, llm.Request) (llm.InputEstimate, error) {
+		return llm.InputEstimate{Input: -1}, errors.New("preparation failed")
+	}}
+	const question = "Unadmitted question"
+	id, err := r.startBTW(question)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := r.jobs().Wait(t.Context(), "main", id, nil)
+	if err != nil || job.Status != "failed" {
+		t.Fatal(job, err)
+	}
+	var count int
+	err = historytest.DB(t, r.Store).QueryRow(`SELECT count(*) FROM entries WHERE actor_id=? AND role='user' AND json_extract(content_json,'$.content')=?`, job.Owner, question).Scan(&count)
+	if err != nil || count != 1 {
+		t.Fatal("lost or duplicated aside question", count, err)
+	}
+}
+
 func TestBTWParallelFrozenPrefixReadOnlyAndCounters(t *testing.T) {
 	r, events := runtimeFixture(t, nil)
 	if err := os.WriteFile(filepath.Join(r.Workspace.Root, "fixture.txt"), []byte("evidence\n"), 0600); err != nil {

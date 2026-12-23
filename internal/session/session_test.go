@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"ttc/internal/capture"
 	"ttc/internal/history"
 	"ttc/internal/historytest"
 	"ttc/internal/jobs"
@@ -164,7 +163,7 @@ func TestTimerCoalescingAndSwitchStopsJobs(t *testing.T) {
 	if len(listed) != 1 || listed[0].ID != wake.ID || listed[0].Last != "delivered" {
 		t.Fatal(listed)
 	}
-	id, e := r.jobs().Start("main", "sleep 20", r.Workspace.Root, 0, true, true, capture.OutputOptions{}, "")
+	id, e := launchID(r.jobs().LaunchShell("main", jobs.ShellOptions{Command: "sleep 20", Workdir: r.Workspace.Root, Strict: true, Background: true}))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -285,7 +284,7 @@ func TestNamingClaimIsFirstTurnAndDoesNotBlockNextTurn(t *testing.T) {
 func TestBackgroundCompletionNotifiesAndPersistsOutput(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	seedRuntime(t, r, "Start a background research command")
-	id, e := r.jobs().Start("main", "printf retained-output", r.Workspace.Root, 0, true, true, capture.OutputOptions{}, "")
+	id, e := launchID(r.jobs().LaunchShell("main", jobs.ShellOptions{Command: "printf retained-output", Workdir: r.Workspace.Root, Strict: true, Background: true}))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -326,7 +325,7 @@ func TestEarlyBackgroundCompletionHasIndependentDurableCard(t *testing.T) {
 	r.Tools = tool.NewRegistry()
 	tool.Register(r.Tools, "shell", "gated background launch", map[string]any{}, nil, func(struct{}) error { return nil }, func(ctx context.Context, x tool.Execution, _ struct{}) (any, error) {
 		release := make(chan struct{})
-		id, err := r.jobs().StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "printf output", Background: true}, func(ctx context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
+		id, err := startTaskID(r.jobs(), "main", jobs.TaskOptions{Kind: "shell", Label: "printf output", Background: true}, func(ctx context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
 			select {
 			case <-release:
 			case <-ctx.Done():

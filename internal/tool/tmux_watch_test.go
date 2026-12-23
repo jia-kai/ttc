@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"ttc/internal/capture"
 	"ttc/internal/jobs"
+	"ttc/internal/prompts"
 	"ttc/internal/runlog"
 	"ttc/internal/watchrun"
 )
@@ -69,7 +69,8 @@ func TestTmuxWatchTool(t *testing.T) {
 	r, w, x, _ := toolFixture(t)
 	m := jobs.New(context.Background(), nil)
 	defer m.Close()
-	addTmuxRun(r, m, w, launcher)
+	addTmuxRun(r, m, w, launcher.Launch)
+	AddTmuxRunReattach(r, m, w)
 	tool, _ := r.Get("tmux_run")
 	for _, args := range []string{`{}`, `{"command":"true"}`, `{"command":"true","record_dir":"r","unknown":1}`, `{"command":"true","record_dir":"r","wake_on_exit":false}`, `{"command":"true","record_dir":"r","timeout_seconds":1}`} {
 		if _, err := tool.DecodeCall(1, []byte(args)); err == nil {
@@ -98,11 +99,12 @@ func TestTmuxWatchTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Watch stopping must not signal either external process. Reattach normally.
-	id, err := m.StartWatch(x.Actor, launch.RecordDir, "", capture.OutputOptions{})
-	if err != nil {
-		t.Fatal(err)
+	rec = r.Invoke(ctx, x, "tmux_run_reattach", []byte(`{"record_dir":"record","wait_capacity_seconds":0}`))
+	var watch jobs.Snapshot
+	if err := json.Unmarshal(rec.Result, &watch); err != nil || watch.ID == "" {
+		t.Fatalf("reattach %s: %v", rec.Result, err)
 	}
-	v, err := m.Wait(ctx, x.Actor, id, nil)
+	v, err := m.Wait(ctx, x.Actor, watch.ID, nil)
 	if err != nil || v.Stdout != "durable" || v.ExitCode == nil || *v.ExitCode != 9 {
 		t.Fatalf("reattached %+v %v", v, err)
 	}
@@ -112,12 +114,29 @@ func TestTmuxWatchTool(t *testing.T) {
 	}
 }
 
+func TestTmuxRunSealedActorFailsBeforeLaunch(t *testing.T) {
+	r, w, x, _ := toolFixture(t)
+	m := jobs.New(t.Context(), nil)
+	defer m.Close()
+	m.StopOwned(x.Actor)
+	addTmuxRun(r, m, w, func(context.Context, string, string, string, string) (watchrun.TmuxLaunch, error) {
+		t.Fatal("sealed actor reached tmux launch")
+		return watchrun.TmuxLaunch{}, nil
+	})
+	rec := r.Invoke(t.Context(), x, "tmux_run", []byte(`{"command":"true","record_dir":"record"}`))
+	assertToolMessage(t, rec, "execution_failed", prompts.RuntimeEnded)
+}
+
 func TestTmuxWatchAttachmentFailureDoesNotRelaunch(t *testing.T) {
 	launcher := toolTmuxLauncher(t)
 	r, w, x, _ := toolFixture(t)
 	m := jobs.New(context.Background(), nil)
-	m.Close() // The launch can succeed even when observation is closed.
-	addTmuxRun(r, m, w, launcher)
+	defer m.Close()
+	addTmuxRun(r, m, w, func(ctx context.Context, command, label, recordDir, workdir string) (watchrun.TmuxLaunch, error) {
+		run, err := launcher.Launch(ctx, command, label, recordDir, workdir)
+		m.StopOwned(x.Actor) // Revoke the ticket between external launch and watcher registration.
+		return run, err
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	rec := r.Invoke(ctx, x, "tmux_run", []byte(`{"command":"printf once","record_dir":"record"}`))
@@ -142,7 +161,7 @@ func TestTmuxRunStopTool(t *testing.T) {
 	r, w, x, _ := toolFixture(t)
 	m := jobs.New(context.Background(), nil)
 	defer m.Close()
-	addTmuxRun(r, m, w, launcher)
+	addTmuxRun(r, m, w, launcher.Launch)
 	AddTmuxRunStop(r, w)
 	stop, _ := r.Get("tmux_run_stop")
 	for _, input := range []string{`{}`, `{"record_dir":""}`, `{"record_dir":"record","signal":"KILL"}`} {

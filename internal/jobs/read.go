@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strconv"
 
@@ -17,12 +18,23 @@ type readSource struct {
 	log          *capture.FileLog
 }
 
-func (m *Manager) readSourceLocked(owner, id, stream string) (*job, readSource, error) {
-	j, ok := m.jobs[id]
-	if !ok || !m.canReadLocked(owner, j) {
+// Only main can distinguish an expired output handle from an unknown ID.
+type evictedOutput string
+
+func (id evictedOutput) Error() string { return fmt.Sprintf(prompts.JobOutputEvicted, string(id)) }
+func (evictedOutput) Unwrap() error    { return ErrNotFound }
+
+// On success the caller must defer j.removeListSnapshot to release any spool
+// pin after opening and reading the requested streams outside the manager lock.
+func (m *Manager) readSourceLocked(owner, id, stream string) (*content, readSource, error) {
+	j := m.acquireContentLocked(owner, id)
+	if j == nil {
+		if m.evictedLocked(owner, id) {
+			return nil, readSource{}, evictedOutput(id)
+		}
 		return nil, readSource{}, ErrNotFound
 	}
-	protocol := j.client != nil || j.view.Kind == "lsp"
+	protocol := j.kind == "lsp"
 	if stream == "" {
 		stream = "stdout"
 		if protocol {
@@ -35,14 +47,16 @@ func (m *Manager) readSourceLocked(owner, id, stream string) (*job, readSource, 
 	return j, j.readSource(stream), nil
 }
 
-func (j *job) readSource(stream string) readSource {
+func (j *content) readSource(stream string) readSource {
 	s := readSource{stream: stream, buffer: j.stdout}
 	if stream == "stderr" {
 		s.buffer = j.stderr
 	}
-	if j.view.RecordDir != "" && (j.view.Kind == "shell" || j.view.Kind == "watch") {
-		s.path = filepath.Join(j.view.RecordDir, stream)
-		s.log = j.recordLog(stream)
+	if j.dir != "" {
+		s.path = filepath.Join(j.dir, stream)
+		s.log = j.logs.stream(stream)
+	} else if j.entry == nil {
+		s.buffer.Touch()
 	}
 	return s
 }
@@ -74,11 +88,12 @@ type ReadResult struct {
 	Status string `json:"status"`
 	Stream string `json:"stream"`
 	*ReadPage
-	Stdout      *ReadPage   `json:"stdout,omitempty"`
-	Stderr      *ReadPage   `json:"stderr,omitempty"`
-	ExitCode    *int        `json:"exit_code,omitempty"`
-	RecordError string      `json:"record_error,omitempty"`
-	GrepOrigin  *GrepOrigin `json:"grep_origin,omitempty"`
+	Stdout         *ReadPage   `json:"stdout,omitempty"`
+	Stderr         *ReadPage   `json:"stderr,omitempty"`
+	ExitCode       *int        `json:"exit_code,omitempty"`
+	RecordError    string      `json:"record_error,omitempty"`
+	GrepOrigin     *GrepOrigin `json:"grep_origin,omitempty"`
+	finishedSource string      // Set only on the initial grep read of a finished source.
 }
 
 // ReadPage presents a stream range. StartByte and NextCursor refer to raw
@@ -118,11 +133,14 @@ func (m *Manager) Read(ctx context.Context, owner, id string, options ReadOption
 		m.mu.Unlock()
 		return nil, err
 	}
-	view := cloneSnapshot(j.view)
+	defer j.removeListSnapshot()
 	strip := capture.StripEnabled(options.StripANSI)
 	var pages [2]capture.Page
 	if source.log == nil {
 		if both {
+			if j.entry == nil {
+				j.stderr.Touch()
+			}
 			pages, err = capture.ReadViews(j.stdout, j.stderr, cursor, options.Limit, strip)
 		} else {
 			pages[0], err = source.buffer.ReadView(cursor, options.Limit, strip)
@@ -153,25 +171,33 @@ func (m *Manager) Read(ctx context.Context, owner, id string, options ReadOption
 	if err != nil {
 		return nil, err
 	}
+	return j.readResult(options, source.stream, pages), nil
+}
+
+func (j *content) readResult(options ReadOptions, stream string, pages [2]capture.Page) *ReadResult {
 	out := &ReadResult{
-		JobID: id, Kind: view.Kind, Status: view.Status, Stream: source.stream,
-		ExitCode: view.ExitCode, RecordError: view.RecordError, GrepOrigin: view.Grep,
+		JobID: j.id, Kind: j.kind, Status: j.status, Stream: stream,
+		RecordError: j.recordError,
 	}
-	if view.Grep != nil {
-		pages[0].Truncated = pages[0].Truncated || view.Grep.Truncated
+	if j.exitCode != nil {
+		out.ExitCode = new(*j.exitCode)
+	}
+	if j.grep != nil {
+		out.GrepOrigin = new(*j.grep)
+		pages[0].Truncated = pages[0].Truncated || j.grep.Truncated
 	}
 	readPage := func(page capture.Page) *ReadPage {
 		p := &ReadPage{Output: page.Output, StartByte: page.Start, Truncated: page.Truncated, Parts: page.Parts}
-		if view.Status == "running" || page.NextCursor != strconv.FormatInt(page.End, 10) {
+		if j.status == "running" || page.NextCursor != strconv.FormatInt(page.End, 10) {
 			p.NextCursor = new(page.NextCursor)
 		}
 		return p
 	}
-	if both {
+	if options.Stream == "both" {
 		out.Stream = "both"
 		out.Stdout, out.Stderr = readPage(pages[0]), readPage(pages[1])
 	} else {
 		out.ReadPage = readPage(pages[0])
 	}
-	return out, nil
+	return out
 }

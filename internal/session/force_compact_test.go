@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"ttc/internal/capture"
 	contextbuild "ttc/internal/context"
 	"ttc/internal/history"
 	"ttc/internal/historytest"
+	"ttc/internal/jobs"
 	"ttc/internal/llm"
 	"ttc/internal/prompts"
 )
@@ -87,7 +87,7 @@ func TestForceCompactCommandPreservesStructuredRequestAndPendingChildAnswer(t *t
 			return err
 		}
 		r.orderMu.Lock()
-		err = r.queueCommittedNotificationLocked(finish)
+		err = r.queueCommittedNotificationLocked(finish, noticeKind{Type: completion.Type})
 		if err == nil {
 			notices := pendingMainNotices(t, r)
 			notice = notices[len(notices)-1]
@@ -353,7 +353,7 @@ func testForceCompactContextRejection(t *testing.T, partialSSE bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, err := r.jobs().Start("main", "sleep 30", r.Workspace.Root, 0, true, false, capture.OutputOptions{}, "")
+	job, err := launchID(r.jobs().LaunchShell("main", jobs.ShellOptions{Command: "sleep 30", Workdir: r.Workspace.Root, Strict: true}))
 	if err != nil {
 		t.Fatal(err)
 	}

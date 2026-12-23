@@ -52,7 +52,7 @@ func TestWatchCompletionReadAndNotification(t *testing.T) {
 	defer m.Close()
 	launches := make(chan Snapshot, 2)
 	m.OnState = func(s Snapshot) { launches <- s }
-	id, err := m.StartWatch("main/child", dir, "", capture.OutputOptions{})
+	id, err := launchID(m.StartWatch("main/child", dir, "", capture.OutputOptions{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestWatchUsesIdentityFromReadBeforeObserverStarts(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	id, err := m.StartWatch("main", dir, "", capture.OutputOptions{})
+	id, err := launchID(m.StartWatch("main", dir, "", capture.OutputOptions{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,16 +123,16 @@ func TestWatchLabelAndDetailedCommand(t *testing.T) {
 	dir, identity := watchFixture(t, true)
 	m := New(context.Background(), nil)
 	defer m.Close()
-	id, err := m.StartWatch("main", dir, "Training run", capture.OutputOptions{})
+	id, err := launchID(m.StartWatch("main", dir, "Training run", capture.OutputOptions{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = m.Wait(context.Background(), "main", id, nil); err != nil {
 		t.Fatal(err)
 	}
-	list := m.ListMetadata("main", "watch", true, true)
-	if len(list) != 1 || list[0].Label != "Training run" || list[0].Command != watchCommand(identity.Command) {
-		t.Fatal(list)
+	list, err := m.ListMetadata("main", ListOptions{Kind: "watch", State: "all", Details: true})
+	if err != nil || len(list) != 1 || list[0].Label != "Training run" || list[0].Command != watchCommand(identity.Command) {
+		t.Fatal(list, err)
 	}
 	inspection, err := m.Inspect(context.Background(), "main", id)
 	if err != nil || inspection.Spec.Fields[1].Value != watchCommand(identity.Command) {
@@ -165,7 +165,7 @@ func TestWatchIncompleteOutputPreservesStatusButFails(t *testing.T) {
 	}
 	m := New(context.Background(), nil)
 	defer m.Close()
-	id, err := m.StartWatch("main", dir, "", capture.OutputOptions{})
+	id, err := launchID(m.StartWatch("main", dir, "", capture.OutputOptions{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestWatchStopAndCloseOnlyObservation(t *testing.T) {
 			dir, _ := watchFixture(t, false)
 			m := New(context.Background(), nil)
 			defer m.Close()
-			id, err := m.StartWatch("main", dir, "", capture.OutputOptions{})
+			id, err := launchID(m.StartWatch("main", dir, "", capture.OutputOptions{}, nil))
 			if err != nil {
 				t.Fatal(err)
 			}

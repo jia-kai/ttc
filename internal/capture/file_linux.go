@@ -15,16 +15,80 @@ import (
 	"ttc/internal/runlog"
 )
 
-const fileReadChunk = 32 << 10
+// FileIndexCharge budgets retained checkpoint storage in bytes per FileLog:
+// two dense windows with bounded parsers and one sparse table. It excludes
+// the FileLog itself and temporary read buffers.
+const FileIndexCharge = 4 << 10
+
+const (
+	fileReadChunk         = 32 << 10
+	fileCheckpoints       = 64
+	fileSparseCheckpoints = 224
+	fileSparseStride      = 16 * cleanCheckpointBytes
+)
 
 // FileLog tracks one append-only stream and lazily indexes trusted ANSI restart
 // positions. Its zero value is ready to use and must not be copied after first use.
 type FileLog struct {
-	source  runlog.Source
-	indexMu sync.Mutex
+	source        runlog.Source
+	indexMu       sync.Mutex
+	latest, older *fileIndex
+}
+
+type fileIndex struct {
 	indexed int64
 	lexer   *prefixLexer
-	ground  []int64 // Ground-state offsets, spaced at least cleanCheckpointBytes apart.
+	ground  []int64 // Consecutive trusted checkpoints in the current window.
+	sparse  []int64 // Only the append frontier samples the full stream.
+	stride  int64   // Minimum bytes between sparse checkpoints.
+}
+
+func newFileIndex(start int64) *fileIndex {
+	ground := make([]int64, 1, fileCheckpoints)
+	ground[0] = start
+	return &fileIndex{indexed: start, lexer: newCleanParser(), ground: ground}
+}
+
+func (idx *fileIndex) sample() {
+	if idx.indexed-idx.sparse[len(idx.sparse)-1] < idx.stride {
+		return
+	}
+	if len(idx.sparse) == cap(idx.sparse) {
+		// Keep zero and every other trusted restart. The new point is
+		// already two strides past the last survivor.
+		kept := len(idx.sparse) / 2
+		for i := range kept {
+			idx.sparse[i] = idx.sparse[2*i]
+		}
+		idx.sparse = idx.sparse[:kept]
+		idx.stride *= 2
+	}
+	idx.sparse = append(idx.sparse, idx.indexed)
+}
+
+func checkpointBefore(points []int64, target int64) int64 {
+	n := sort.Search(len(points), func(i int) bool { return points[i] > target })
+	return points[n-1]
+}
+
+func (idx *fileIndex) advance(data []byte) {
+	last := idx.ground[len(idx.ground)-1]
+	for _, b := range data {
+		idx.lexer.advance(b)
+		idx.indexed++
+		if idx.indexed-last >= cleanCheckpointBytes && idx.lexer.ground() {
+			if len(idx.ground) == fileCheckpoints {
+				// Evict in batches to amortize the copy.
+				kept := copy(idx.ground, idx.ground[fileCheckpoints/2:])
+				idx.ground = idx.ground[:kept]
+			}
+			idx.ground = append(idx.ground, idx.indexed)
+			if idx.sparse != nil {
+				idx.sample()
+			}
+			last = idx.indexed
+		}
+	}
 }
 
 // Source returns the stream identity shared by snapshots and external
@@ -220,18 +284,32 @@ func (f *FileSnapshot) cleanPage(ctx context.Context, page Page, data []byte, st
 
 func (f *FileSnapshot) groundBefore(ctx context.Context, target int64) (int64, error) {
 	log := f.log
+	var idx *fileIndex
 	var scratch []byte
 	for {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
 		log.indexMu.Lock()
-		if target <= log.indexed {
-			n := sort.Search(len(log.ground), func(i int) bool { return log.ground[i] > target })
-			var ground int64
-			if n > 0 {
-				ground = log.ground[n-1]
+		if idx == nil {
+			if log.latest == nil {
+				log.latest = newFileIndex(0)
+				log.latest.sparse = make([]int64, 1, fileSparseCheckpoints)
+				log.latest.stride = fileSparseStride
 			}
+			idx = log.latest
+		}
+		if target < idx.ground[0] {
+			// Rebuild dense history from a sampled ground state, without
+			// disturbing the append frontier or its stream-wide samples.
+			start := checkpointBefore(log.latest.sparse, target)
+			if log.older == nil || target < log.older.ground[0] || start > log.older.indexed {
+				log.older = newFileIndex(start)
+			}
+			idx = log.older
+		}
+		if target <= idx.indexed {
+			ground := checkpointBefore(idx.ground, target)
 			log.indexMu.Unlock()
 			if target-ground > MaxCleanReplayBytes {
 				return 0, errCleanReplay
@@ -240,30 +318,16 @@ func (f *FileSnapshot) groundBefore(ctx context.Context, target int64) (int64, e
 		}
 		// Release the lock between chunks so another page need not wait for
 		// this entire seek, and cancellable calls can recheck their context.
-		n := min(target-log.indexed, fileReadChunk)
-		if len(scratch) == 0 {
+		n := min(target-idx.indexed, fileReadChunk)
+		if int64(len(scratch)) < n {
 			scratch = make([]byte, n)
 		}
 		data := scratch[:n]
-		if _, err := f.ReadAt(data, log.indexed); err != nil {
+		if _, err := f.ReadAt(data, idx.indexed); err != nil {
 			log.indexMu.Unlock()
 			return 0, err
 		}
-		if log.lexer == nil {
-			log.lexer = newCleanParser()
-		}
-		var last int64
-		if n := len(log.ground); n > 0 {
-			last = log.ground[n-1]
-		}
-		for _, b := range data {
-			log.lexer.advance(b)
-			log.indexed++
-			if log.indexed-last >= cleanCheckpointBytes && log.lexer.ground() {
-				log.ground = append(log.ground, log.indexed)
-				last = log.indexed
-			}
-		}
+		idx.advance(data)
 		log.indexMu.Unlock()
 	}
 }

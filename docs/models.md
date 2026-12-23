@@ -233,8 +233,10 @@ admission and handoff inequalities, retention defaults and failure behavior.
   [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
 - Send stable `prompt_cache_key` and matching `session-id`: main uses its local
   session ID across turns and tool cycles. Writable loads and compaction
-  continuations get new IDs; children keep actor IDs through parent compaction.
-  The [compaction summary](compaction.md#summary-and-history-retrieval) uses the
+  continuations get new IDs; coding children keep actor IDs through parent
+  compaction. Each `/btw` aside keeps main's cache key from the time it forked,
+  independently of its own conversation ID. The
+  [compaction summary](compaction.md#summary-and-history-retrieval) uses the
   compacting actor's coding identity for its selected history cut. Naming uses a
   purpose-suffixed identity. Identities expose no paths/credentials; OpenAI
   rejects empty, whitespace/control/non-ASCII IDs before auth/network.

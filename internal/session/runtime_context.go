@@ -187,9 +187,7 @@ func (r *Runtime) runtimeContextLocked(ctx context.Context, actor string, select
 	if previous.snapshot == nil || previous.snapshot.Actor != actor {
 		v.Children = r.committedChildren(actor)
 		for _, job := range r.committedJobs(actor) {
-			if job.Status == "running" {
-				v.Jobs = append(v.Jobs, job.Metadata())
-			}
+			v.Jobs = append(v.Jobs, job.Metadata(actor))
 		}
 		for _, timer := range r.committedTimers() {
 			if timer.Status == "scheduled" && (timer.actor == actor || strings.HasPrefix(timer.actor, actor+"/")) {

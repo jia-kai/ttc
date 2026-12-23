@@ -10,7 +10,6 @@ import (
 	"time"
 	"ttc/internal/historytest"
 
-	"ttc/internal/capture"
 	"ttc/internal/jobs"
 	"ttc/internal/llm"
 	"ttc/internal/render"
@@ -26,7 +25,7 @@ func TestJobReadInspectionPreservesRequestedPageWithoutLiveTails(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
 			r.Emit = nil
 			seedRuntime(t, r, "Captured job history")
-			id, err := r.jobs().StartTask("main", jobs.TaskOptions{Kind: "shell", Label: "captured fixture"}, func(_ context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
+			id, err := startTaskID(r.jobs(), "main", jobs.TaskOptions{Kind: "shell", Label: "captured fixture"}, func(_ context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
 				if _, err := io.WriteString(stdout, "first-output\nunselected-current-tail\n"); err != nil {
 					return jobs.TaskResult{}, err
 				}
@@ -84,7 +83,7 @@ func TestQuietChildShellInspectionIncludesLiveMetadata(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	const actor = "main/child_quiet"
 	const command = "sleep 30"
-	id, err := r.jobs().Start(actor, command, r.Workspace.Root, 0, false, true, capture.OutputOptions{}, "")
+	id, err := launchID(r.jobs().LaunchShell(actor, jobs.ShellOptions{Command: command, Workdir: r.Workspace.Root, Background: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +145,7 @@ func TestJobRunningTime(t *testing.T) {
 func TestInspectionTailDoesNotReduceCapture(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	for _, kind := range []string{"shell", "subagent"} {
-		id, err := r.jobs().StartTask("main", jobs.TaskOptions{Kind: kind, Label: "large output"}, func(ctx context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
+		id, err := startTaskID(r.jobs(), "main", jobs.TaskOptions{Kind: kind, Label: "large output"}, func(ctx context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
 			_, err := io.WriteString(stdout, "stdout-prefix\n"+strings.Repeat("o", 12<<10)+"stdout-end")
 			if err != nil {
 				return jobs.TaskResult{}, err
@@ -182,7 +181,7 @@ func TestInspectionTailDoesNotReduceCapture(t *testing.T) {
 func TestLSPInspectorShowsStderrWithoutReadingProtocol(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
-	id, err := r.jobs().StartLSP("main", "printf 'server diagnostic' >&2", r.Workspace.Root, 0, true, capture.OutputOptions{}, "")
+	id, err := launchID(r.jobs().LaunchShell("main", jobs.ShellOptions{Command: "printf 'server diagnostic' >&2", Workdir: r.Workspace.Root, Strict: true, LSP: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +204,7 @@ func TestCustomJobInspectionIsMaterializedWithoutHistoricalCallbacks(t *testing.
 		}
 	}
 	var calls atomic.Int64
-	id, err := r.jobs().StartTask("main", jobs.TaskOptions{
+	id, err := startTaskID(r.jobs(), "main", jobs.TaskOptions{
 		Kind: "custom", Label: "custom task", Background: true,
 		Inspector: func(snapshot jobs.Snapshot) jobs.InspectionSpec {
 			calls.Add(1)
@@ -270,7 +269,7 @@ func TestBTWInspectionDisclosesTruncatedFeedbackInSavedDetail(t *testing.T) {
 			saved <- event
 		}
 	}
-	id, err := r.jobs().StartTask("main/btw_fixture", jobs.TaskOptions{
+	id, err := startTaskID(r.jobs(), "main/btw_fixture", jobs.TaskOptions{
 		Kind: "btw", Label: "Explain evidence", Background: true, Inspector: btwInspector,
 	}, func(_ context.Context, stdout, stderr io.Writer) (jobs.TaskResult, error) {
 		if _, err := io.WriteString(stdout, "## Aside answer\n\nVerified **evidence**.\n"); err != nil {

@@ -149,15 +149,52 @@ func TestCacheAffinityIsRequestScopedAndKeepsStorageDisabled(t *testing.T) {
 	}
 }
 
-func TestCacheAffinityRejectsInvalidIdentityBeforeNetwork(t *testing.T) {
+func TestSharedCacheAffinityAcrossConversations(t *testing.T) {
+	const key = "shared"
+	a := adapterFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var body nativeRequestHeader
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if session := r.Header.Get("session-id"); session != key || body.PromptCacheKey != key {
+			t.Errorf("session-id=%q prompt_cache_key=%q, want %q", session, body.PromptCacheKey, key)
+		}
+		fmt.Fprint(w, sseFrames(map[string]any{"type": "response.completed"}))
+	})
+	for _, id := range []string{"main", "main/child"} {
+		req := tokenRequest("hello")
+		req.ConversationID, req.CacheKey = id, key
+		if id == "main/child" {
+			req.Prepared = estimated(t, a, req).Prepared
+		}
+		if err := a.Stream(t.Context(), req, func(llm.StreamEvent) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCacheAffinityRejectsInvalidIdentityBeforeAuth(t *testing.T) {
 	a := adapterFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("invalid identity reached transport") })
-	for _, id := range []string{"", " ", "two words", "bad\r\nheader", "bad\tkey", "bad\x00key", "bad\x7fkey", "非ASCII"} {
-		err := a.Stream(context.Background(), llm.Request{ConversationID: id, Selection: llm.Selection{Provider: "openai", Model: llm.ScriptModel()}}, func(llm.StreamEvent) error {
+	a.tokenSource = func(context.Context) (AccessTokens, error) {
+		t.Fatal("invalid identity reached auth")
+		return AccessTokens{}, nil
+	}
+	reject := func(id, key string) {
+		t.Helper()
+		req := tokenRequest("hello")
+		req.ConversationID, req.CacheKey = id, key
+		if err := a.Stream(t.Context(), req, func(llm.StreamEvent) error {
 			t.Error("invalid identity emitted output")
 			return nil
-		})
-		if err == nil {
-			t.Errorf("accepted invalid identity %q", id)
+		}); err == nil {
+			t.Errorf("accepted conversation ID %q, cache key %q", id, key)
+		}
+	}
+	for _, id := range []string{"", " ", "two words", "bad\r\nheader", "bad\tkey", "bad\x00key", "bad\x7fkey", "非ASCII"} {
+		reject(id, "")
+		reject(id, "shared")
+		if id != "" {
+			reject("main", id)
 		}
 	}
 }

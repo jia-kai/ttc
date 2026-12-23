@@ -247,6 +247,51 @@ func TestForegroundFinishAcknowledgmentIsOnceOnly(t *testing.T) {
 	}
 }
 
+func TestAsideInheritsForegroundResultWithoutAcknowledgingMainFinish(t *testing.T) {
+	s, v, turn, request := historyFixture(t)
+	_, calls, err := s.Assistant(v.ID, turn, "main", request, llm.Message{Type: llm.TypeAssistant, Calls: []llm.ToolCall{{ID: "child", Name: "subagent", Arguments: []byte(`{}`)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := appendRecoveryChild(t, s, v.ID)
+	result := json.RawMessage(fmt.Sprintf(`{"ok":true,"finish_event_seq":%d}`, finish))
+	if _, err := s.CallResult(v.ID, turn, "main", calls[0], result, nil, nil, render.Markdown{}, true); err != nil {
+		t.Fatal(err)
+	}
+	prefix, err := s.Messages(v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := prefix[len(prefix)-1]; got.Type != llm.TypeToolResult || got.ToolFinishEventSeq != finish {
+		t.Fatalf("missing foreground finish in main history: %+v", got)
+	}
+	aside, err := s.AdmitRequest(RequestAdmission{SessionID: v.ID, TurnID: turn, Actor: "main/btw_test", Selection: v.Model, ChildInput: prefix,
+		Context: &llm.Message{Type: llm.TypeRuntimeContext, Content: "Aside context"}, AsideQuestion: &llm.Message{Type: llm.TypeUserInput, InputSource: "btw", Content: "Explain this"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(aside.Messages) != len(prefix)+2 || !reflect.DeepEqual(aside.Messages[:len(prefix)], prefix) {
+		t.Fatalf("changed inherited messages: %+v", aside.Messages)
+	}
+	checkDelivery := func(request int64, wantEvents string, wantOwner sql.NullInt64) {
+		t.Helper()
+		var events string
+		var owner sql.NullInt64
+		if err := s.db.QueryRow(`SELECT delivered_events_json,delivered_request_id FROM model_requests,entries WHERE model_requests.id=? AND entries.id=?`, request, finish).Scan(&events, &owner); err != nil {
+			t.Fatal(err)
+		}
+		if events != wantEvents || owner != wantOwner {
+			t.Fatalf("request %d: got events %s, owner %v; want %s, %v", request, events, owner, wantEvents, wantOwner)
+		}
+	}
+	checkDelivery(aside.RequestID, "[]", sql.NullInt64{})
+	main, err := s.AdmitRequest(RequestAdmission{SessionID: v.ID, TurnID: turn, Actor: "main", Selection: v.Model})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkDelivery(main.RequestID, fmt.Sprintf("[%d]", finish), sql.NullInt64{Int64: main.RequestID, Valid: true})
+}
+
 func TestLoadedContextDoesNotAcknowledgeSourceEvents(t *testing.T) {
 	s, source, turn, request := historyFixture(t)
 	finish, err := s.Append(source.ID, turn, "main/child", "status", "", false, map[string]string{"type": "child_turn_finished"})

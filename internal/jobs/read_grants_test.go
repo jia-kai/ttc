@@ -14,7 +14,7 @@ func TestReadGrantsAreReadOnlyAndActorScoped(t *testing.T) {
 	m := New(ctx, nil)
 	defer m.Close()
 	release := make(chan struct{})
-	id, err := m.StartTask("main", TaskOptions{Kind: "fixture"}, func(ctx context.Context, out, _ io.Writer) (TaskResult, error) {
+	id, err := m.startTaskID("main", TaskOptions{Kind: "fixture"}, func(ctx context.Context, out, _ io.Writer) (TaskResult, error) {
 		io.WriteString(out, "hello\n")
 		select {
 		case <-release:
@@ -36,11 +36,17 @@ func TestReadGrantsAreReadOnlyAndActorScoped(t *testing.T) {
 	m.mu.Lock()
 	m.jobs[id].view.command = "private command"
 	m.mu.Unlock()
-	if got := m.ListMetadata(actor, "", true, true); len(got) != 1 || got[0].ID != id || !got[0].ReadOnly || got[0].Command != "" {
-		t.Fatal(got)
+	for _, ids := range []map[string]struct{}{nil, {id: {}}} {
+		opts := ListOptions{IDs: ids, State: "all", Details: true}
+		if got, err := m.ListMetadata(actor, opts); err != nil || len(got) != 1 || got[0].ID != id || !got[0].ReadOnly || got[0].Command != "private command" {
+			t.Fatal(got, err)
+		}
+		if got, err := m.ListMetadata("main", opts); err != nil || len(got) != 1 || got[0].ReadOnly || got[0].Command != "private command" {
+			t.Fatal(got, err)
+		}
 	}
-	if got := m.ListMetadata("main", "", true, true); len(got) != 1 || got[0].ReadOnly || got[0].Command != "private command" {
-		t.Fatal(got)
+	if got, err := m.ListMetadata("main/child_other", ListOptions{IDs: map[string]struct{}{id: {}}, Kind: "shell"}); !errors.Is(err, ErrNotFound) || got != nil {
+		t.Fatal("kind filter masked inaccessible ID", got, err)
 	}
 	if _, err := m.Read(ctx, actor, id, ReadOptions{Limit: 100}); err != nil {
 		t.Fatal(err)
@@ -63,11 +69,27 @@ func TestReadGrantsAreReadOnlyAndActorScoped(t *testing.T) {
 	if _, err := m.Wait(ctx, "main", id, nil); err != nil {
 		t.Fatal(err)
 	}
+	opts := ListOptions{State: "unread", Details: true, IDs: map[string]struct{}{id: {}}}
+	if got, err := m.ListMetadata(actor, opts); err != nil || len(got) != 1 || !got[0].ReadOnly || !got[0].Unread || got[0].Command != "private command" {
+		t.Fatal(got, err)
+	}
+	if err := m.MarkRead("main", opts.IDs); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.ListMetadata(actor, opts); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+	if got, err := m.ListMetadata(actor, ListOptions{State: "all"}); err != nil || len(got) != 1 || got[0].Unread {
+		t.Fatal("acknowledged result should remain listed without unread", got, err)
+	}
 	result, err := m.Read(ctx, actor, id, ReadOptions{Limit: 100, Grep: "hello"})
 	if err != nil || result.Output != "hello\n" {
 		t.Fatal(result, err)
 	}
 	m.ClearReadGrants(actor)
+	if got, err := m.ListMetadata(actor, opts); !errors.Is(err, ErrNotFound) || got != nil {
+		t.Fatal("unread filter masked inaccessible ID", got, err)
+	}
 	if _, err := m.Read(ctx, actor, id, ReadOptions{Limit: 100}); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}

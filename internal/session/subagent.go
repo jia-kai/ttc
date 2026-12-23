@@ -22,6 +22,37 @@ import (
 // running /btw asides in one runtime.
 const maxChildSlots = 16
 
+// Specialize only the child's request copy. The shared registry and the
+// identical main/aside prefix retain the registered descriptions.
+func childToolDefinitions(tools *tool.Registry) []llm.ToolDefinition {
+	defs := tools.Definitions()
+	for i := range defs {
+		defs[i].Description = prompts.ChildToolDescription(defs[i].Name, defs[i].Description)
+	}
+	return defs
+}
+
+func (r *Runtime) codingChildTools(actor string) *tool.Registry {
+	tools := r.Tools.Filter(func(name string) bool {
+		switch name {
+		case "subagent", "child_steer", "child_diff", "question", "job_stop":
+			return false
+		}
+		return true
+	})
+	if _, ok := r.Tools.Get("job_stop"); ok {
+		tool.AddChildJobStop(tools, r.jobs())
+	}
+	r.addNotifyParentTool(tools, actor)
+	return tools
+}
+
+// childSlotsFullLocked checks both types of admission under childMu. Idle
+// children hold their slots; completed asides have no resumable child state.
+func (r *Runtime) childSlotsFullLocked() bool {
+	return len(r.coordinator.children)+r.jobs().RunningAsides() >= maxChildSlots
+}
+
 func (r *Runtime) addSubagentTool() {
 	r.addChildSteerTool()
 	tool.AddChildDiff(r.Tools, r.Store)
@@ -90,20 +121,12 @@ func (r *Runtime) addSubagentTool() {
 			}
 		}
 		if child == nil {
-			asideCount := 0
-			for _, job := range r.jobs().Live() {
-				if job.Kind == "btw" {
-					asideCount++
-				}
-			}
-			if len(r.coordinator.children)+asideCount >= maxChildSlots {
+			if r.childSlotsFullLocked() {
 				r.coordinator.childMu.Unlock()
 				return nil, tool.Fail("capacity", fmt.Sprintf(prompts.ChildCapacity, maxChildSlots))
 			}
-			child = &codingChild{id: "main/" + history.NewID("child"), label: strings.Join(strings.Fields(a.Label), " "), easy: easy, tools: r.Tools.Filter(func(name string) bool {
-				return name != "subagent" && name != "child_steer" && name != "child_diff" && name != "question"
-			})}
-			r.addNotifyParentTool(child.tools, child.id)
+			id := "main/" + history.NewID("child")
+			child = &codingChild{id: id, label: strings.Join(strings.Fields(a.Label), " "), easy: easy, tools: r.codingChildTools(id)}
 			r.coordinator.children[child.id] = child
 		}
 		turn, err := r.Store.BeginChildTurn(r.Current(), child.id, selection)
@@ -139,11 +162,11 @@ func (r *Runtime) addSubagentTool() {
 		r.actorAssignments[child.id] = assignment
 		r.orderMu.Unlock()
 		input := llm.Request{ConversationID: child.id, Selection: child.selection, System: childSystemTemplate,
-			Tools: child.tools.Definitions(), Messages: child.messages, OutputTokens: child.selection.Model.Budget.OutputAllowance}
+			Tools: childToolDefinitions(child.tools), Messages: child.messages, OutputTokens: child.selection.Model.Budget.OutputAllowance}
 		task := childTask{assignment: assignment, actor: child.id, turn: turn, prompt: a.Prompt, input: input, cursor: child.cursor, tools: child.tools, child: child}
 		ready := make(chan struct{})
 		r.coordinator.childMu.Unlock()
-		id, err := r.jobs().StartTask(child.id, jobs.TaskOptions{Kind: "subagent", Label: child.label, Background: a.Background, Easy: child.easy, Inspector: assignment.inspection.inspect}, func(childCtx context.Context, stdout, stderr io.Writer) (result jobs.TaskResult, runErr error) {
+		launch, err := r.jobs().StartTask(child.id, jobs.TaskOptions{Kind: "subagent", Label: child.label, Background: a.Background, Easy: child.easy, Inspector: assignment.inspection.inspect}, func(childCtx context.Context, stdout, stderr io.Writer) (result jobs.TaskResult, runErr error) {
 			<-ready
 			defer func() {
 				task.cancelled = childCtx.Err() != nil
@@ -153,6 +176,7 @@ func (r *Runtime) addSubagentTool() {
 			}()
 			return jobs.TaskResult{}, r.runChild(childCtx, task, stdout, stderr)
 		})
+		id := launch.ID()
 		r.coordinator.childMu.Lock()
 		child.job = id
 		assignment.job = id
@@ -175,15 +199,16 @@ func (r *Runtime) addSubagentTool() {
 			return nil, err
 		}
 		if a.Background {
-			v, e := r.jobs().View("main", id)
-			return r.childResult(child, assignment, v), e
+			return r.childResult(child, assignment, launch.Snapshot()), nil
 		}
-		v, err := r.jobs().Wait(ctx, "main", id, func(v jobs.Snapshot) {
+		v, err := launch.Wait(ctx, func(v jobs.Snapshot) {
 			if x.Update != nil {
 				x.Update(r.childResult(child, assignment, v))
 			}
 		})
-		return r.childResult(child, assignment, v), err
+		result := r.childResult(child, assignment, v)
+		receipt := jobs.CompletionReceipt(result.JobID, result.AssignmentStatus, result.Truncated || result.childCompletionFields.Truncated, result.Answer)
+		return tool.Output{Value: result, JobReceipt: receipt}, err
 	}, func(a *args) []tool.InputWarning {
 		if a.ChildID == "" {
 			return nil
@@ -240,7 +265,7 @@ type childTask struct {
 }
 
 func (r *Runtime) runChild(ctx context.Context, task childTask, stdout, stderr io.Writer) error {
-	actor, turn, prompt := task.actor, task.turn, task.prompt
+	actor, turn := task.actor, task.turn
 	actorContext := &assignmentAgentContext{runtime: r, task: task, cursor: task.cursor}
 	if task.child != nil {
 		// Only the worker owns the live prefix while running; neither the
@@ -250,54 +275,9 @@ func (r *Runtime) runChild(ctx context.Context, task childTask, stdout, stderr i
 		task.child.prefix.Reset()
 		r.coordinator.childMu.Unlock()
 	}
-	messages := append([]llm.Message(nil), task.input.Messages...)
-	var grantNotice *llm.Message
-	if task.assignment != nil && len(task.assignment.initialReadGrants) != 0 {
-		notice := llm.NewJobReadGrantNotice(task.assignment.initialReadGrants)
-		grantNotice = &notice
-	}
-	var publications *publicationReservation
-	if task.aside {
-		publications = r.reservePublications(1)
-		defer publications.release()
-	}
-	r.routeMu.RLock()
-	if task.aside {
-		instruction := llm.Message{Type: llm.TypeRuntimeInstruction, Content: btwInstruction}
-		committed, err := r.Store.AppendMessage(r.Current(), turn, actor, instruction)
-		if err != nil {
-			r.routeMu.RUnlock()
-			return err
-		}
-		r.emitReserved(publications, Event{Kind: "message", Actor: actor, MessageType: instruction.Type, EntryID: committed.EntryID})
-		messages = append(messages, instruction)
-	}
-	question := llm.Message{Type: llm.TypeUserInput, Content: prompt, InputSource: "task"}
-	if task.aside {
-		question.InputSource = "btw"
-	}
-	committed, err := r.Store.AppendMessage(r.Current(), turn, actor, question)
-	if err == nil {
-		question.InputTimeMS = committed.CreatedMS
-	}
-	var grant history.CommittedMessage
-	if err == nil && grantNotice != nil {
-		// Assignment metadata has no source event to acknowledge. Persist it
-		// beside the task, once, rather than queueing it for request retries.
-		grant, err = r.Store.AppendMessage(r.Current(), turn, actor, *grantNotice)
-	}
-	r.routeMu.RUnlock()
-	if publications != nil {
-		publications.release()
-	}
+	messages, err := r.startAssignmentMessages(task)
 	if err != nil {
 		return err
-	}
-	messages = append(messages, question)
-	r.emit(Event{Kind: "message", Actor: actor, Text: prompt, EntryID: committed.EntryID, MessageType: question.Type})
-	if grantNotice != nil {
-		messages = append(messages, *grantNotice)
-		r.emit(Event{Kind: "message", Actor: actor, Text: grantNotice.Content, EntryID: grant.EntryID, MessageType: grantNotice.Type})
 	}
 	actorContext.messages = messages
 	var policy agentPolicy = &assignmentAgentPolicy{runtime: r, context: actorContext}
@@ -312,5 +292,51 @@ func (r *Runtime) runChild(ctx context.Context, task childTask, stdout, stderr i
 	}
 	runner := AgentRunner{runtime: r, actor: actor, turn: turn, tools: executionTools, context: actorContext, policy: policy, output: output, saveEmpty: true}
 	_, err = runner.run(ctx)
+	if question := actorContext.task.pendingAsideQuestion(); question != nil {
+		// A cancellation or failed preparation before the first admission
+		// must not lose the accepted question from isolated history.
+		return errors.Join(err, r.appendAsideMessage(task, *question))
+	}
 	return err
+}
+
+func (r *Runtime) startAssignmentMessages(task childTask) ([]llm.Message, error) {
+	actor, turn, prompt := task.actor, task.turn, task.prompt
+	messages := append([]llm.Message(nil), task.input.Messages...)
+	if task.aside {
+		// The question is committed with the first runtime snapshot, after it.
+		instruction := llm.Message{Type: llm.TypeRuntimeInstruction, Content: btwInstruction}
+		if err := r.appendAsideMessage(task, instruction); err != nil {
+			return nil, err
+		}
+		return append(messages, instruction), nil
+	}
+	var grantNotice *llm.Message
+	if task.assignment != nil && len(task.assignment.initialReadGrants) != 0 {
+		notice := llm.NewJobReadGrantNotice(task.assignment.initialReadGrants)
+		grantNotice = &notice
+	}
+	r.routeMu.RLock()
+	question := llm.Message{Type: llm.TypeUserInput, Content: prompt, InputSource: "task"}
+	committed, err := r.Store.AppendMessage(r.Current(), turn, actor, question)
+	if err == nil {
+		question.InputTimeMS = committed.CreatedMS
+	}
+	var grant history.CommittedMessage
+	if err == nil && grantNotice != nil {
+		// Assignment metadata has no source event to acknowledge. Persist it
+		// beside the task, once, rather than queueing it for request retries.
+		grant, err = r.Store.AppendMessage(r.Current(), turn, actor, *grantNotice)
+	}
+	r.routeMu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	messages = append(messages, question)
+	r.emit(Event{Kind: "message", Actor: actor, Text: prompt, EntryID: committed.EntryID, MessageType: question.Type})
+	if grantNotice != nil {
+		messages = append(messages, *grantNotice)
+		r.emit(Event{Kind: "message", Actor: actor, Text: grantNotice.Content, EntryID: grant.EntryID, MessageType: grantNotice.Type})
+	}
+	return messages, nil
 }

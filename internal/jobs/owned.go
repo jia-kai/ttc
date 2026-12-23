@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"strings"
+
 	"ttc/internal/managed"
 )
 
@@ -11,8 +12,13 @@ func (m *Manager) scopeLocked(actor string) *managed.Scope {
 		scope = &managed.Scope{}
 		// A previously unseen descendant must not bypass an ancestor's
 		// registration fence after a concurrent ownership sweep.
-		for owner, ancestor := range m.scopes {
-			if strings.HasPrefix(actor, owner+"/") && ancestor.Closed() {
+		for parent := actor; ; {
+			i := strings.LastIndexByte(parent, '/')
+			if i < 0 {
+				break
+			}
+			parent = parent[:i]
+			if ancestor := m.scopes[parent]; ancestor != nil && ancestor.Closed() {
 				scope.Seal()
 				break
 			}

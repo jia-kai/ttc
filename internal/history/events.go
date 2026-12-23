@@ -26,6 +26,7 @@ type Admission struct {
 	EntryTip      int64
 	NoticeEntries []CommittedMessage
 	SteerEntries  []CommittedMessage
+	AsideEntry    *CommittedMessage // First /btw question, committed after the aside baseline.
 	Messages      []llm.Message
 	// Notifications are committed parent delivery reports, ready for in-memory
 	// publication after admission succeeds. Failure returns no committed reports.
@@ -55,21 +56,26 @@ type RequestAdmission struct {
 	// Context is an optional nonempty runtime-context message. Admission copies
 	// it and assigns the committed request ID without changing the caller's value.
 	Context *llm.Message
+	// Instruction is an optional nonempty runtime instruction committed after
+	// Context with the same request ID, even when no new context is needed.
+	Instruction *llm.Message
 	// Notices are undelivered source events acknowledged and persisted for Actor.
 	Notices []llm.Message
 	// ChildInput is the isolated child projection; main uses stored history instead.
 	ChildInput []llm.Message
+	// AsideQuestion is the initial /btw input, admitted after the fresh context.
+	AsideQuestion *llm.Message
 	// Steers are main-only human inputs persisted with independent undo ownership.
 	Steers []llm.Message
 }
 
-// AdmitRequest atomically snapshots main input, records an optional new runtime
-// context and notification acknowledgments, and admits a request before network I/O.
+// AdmitRequest atomically snapshots main input, records runtime messages and
+// notification acknowledgments, and admits a request before network I/O.
 // Notices are persisted for the receiving actor; isolated child deliveries do not
 // enter the main projection or change human undo ownership. Messages contains the
 // admitted main projection or the caller's isolated child input plus notices, with
-// any new runtime context appended. A nonnil checkpoint is validated before any
-// writes and persisted with the admission; only main requests accept it.
+// optional context, instruction and aside question appended in that order. Only main requests
+// accept a checkpoint, validated before writes and persisted with admission.
 func (s *Store) AdmitRequest(input RequestAdmission) (v Admission, err error) {
 	session, turn, actor := input.SessionID, input.TurnID, input.Actor
 	model, checkpoint, contextMessage := input.Selection, input.Checkpoint, input.Context
@@ -84,6 +90,12 @@ func (s *Store) AdmitRequest(input RequestAdmission) (v Admission, err error) {
 	}
 	if contextMessage != nil && (contextMessage.Type != llm.TypeRuntimeContext || contextMessage.Content == "") {
 		return v, errors.New(prompts.HistoryRuntimeContext)
+	}
+	if m := input.Instruction; m != nil && (m.Type != llm.TypeRuntimeInstruction || m.Content == "") {
+		return v, errors.New(prompts.HistoryRuntimeInstruction)
+	}
+	if q := input.AsideQuestion; q != nil && (actor == "main" || contextMessage == nil || q.Type != llm.TypeUserInput || q.InputSource != "btw" || q.Content == "") {
+		return v, errors.New(prompts.HistoryAsideQuestion)
 	}
 	data, err := json.Marshal(model)
 	if err != nil {
@@ -167,17 +179,40 @@ func (s *Store) AdmitRequest(input RequestAdmission) (v Admission, err error) {
 		if err != nil {
 			return err
 		}
-		if contextMessage != nil {
-			message := *contextMessage
+		if actor != "main" {
+			v.Messages = append([]llm.Message(nil), childInput...)
+			v.Messages = append(v.Messages, notices...)
+		}
+		for _, runtime := range []*llm.Message{contextMessage, input.Instruction} {
+			if runtime == nil {
+				continue
+			}
+			message := *runtime
 			message.RequestID = v.RequestID
 			b, err := json.Marshal(message)
 			if err != nil {
 				return err
 			}
-			v.ContextEntry, err = appendTx(tx, session, turn, actor, "message", "developer", actor == "main", b, 0)
+			id, err := appendTx(tx, session, turn, actor, "message", message.Role(), actor == "main", b, 0)
 			if err != nil {
 				return err
 			}
+			if message.Type == llm.TypeRuntimeContext {
+				v.ContextEntry = id
+			}
+			if actor != "main" {
+				v.Messages = append(v.Messages, message)
+			}
+		}
+		if q := input.AsideQuestion; q != nil {
+			committed, err := appendMessageTx(tx, session, turn, actor, *q)
+			if err != nil {
+				return err
+			}
+			v.AsideEntry = &committed
+			question := committed.Message
+			question.InputTimeMS = committed.CreatedMS
+			v.Messages = append(v.Messages, question)
 		}
 		v.EntryTip, err = appendTx(tx, session, turn, actor, "status", "", false, json.RawMessage(fmt.Sprintf(`{"type":"request_admitted","request_id":%d,"event_cutoff":%d}`, v.RequestID, v.Cutoff)), 0)
 		if err != nil {
@@ -185,17 +220,9 @@ func (s *Store) AdmitRequest(input RequestAdmission) (v Admission, err error) {
 		}
 		if actor == "main" {
 			v.Messages, err = messagesWith(tx, session, 0)
-		} else {
-			v.Messages = append([]llm.Message(nil), childInput...)
-			v.Messages = append(v.Messages, notices...)
-			if contextMessage != nil {
-				message := *contextMessage
-				message.RequestID = v.RequestID
-				v.Messages = append(v.Messages, message)
+			if err != nil {
+				return err
 			}
-		}
-		if err != nil {
-			return err
 		}
 		v.Messages = llm.ContextFor(model, v.Messages)
 		// Foreground children carry their finish event in an immutable tool
@@ -207,7 +234,11 @@ func (s *Store) AdmitRequest(input RequestAdmission) (v Admission, err error) {
 			if m.ToolFinishEventSeq > v.Cutoff {
 				return errors.New(prompts.HistoryChildFinishCutoff)
 			}
-			delivered = append(delivered, m.ToolFinishEventSeq)
+			// Only main can launch subagents. An aside may inherit the result
+			// before main's next request, but it doesn't own the delivery.
+			if actor == "main" {
+				delivered = append(delivered, m.ToolFinishEventSeq)
+			}
 		}
 		// A source event is delivered once within its runtime's compaction chain,
 		// including foreground results still present in later request history.

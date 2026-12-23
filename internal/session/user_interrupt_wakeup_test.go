@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"ttc/internal/capture"
 	"ttc/internal/history"
 	"ttc/internal/historytest"
+	"ttc/internal/jobs"
 	"ttc/internal/llm"
 	"ttc/internal/prompts"
 	"ttc/internal/tool"
@@ -103,7 +103,10 @@ func TestUserInterruptNoticePrecedesNextNotificationRun(t *testing.T) {
 			case "job":
 				kind, key = "job_exit", "job_id"
 				var err error
-				id, err = r.jobs().Start("main", "printf 'completed after interruption\\n'", r.Workspace.Root, time.Second, true, true, capture.OutputOptions{}, "interrupt completion")
+				id, err = launchID(r.jobs().LaunchShell("main", jobs.ShellOptions{
+					Command: "printf 'completed after interruption\\n'", Workdir: r.Workspace.Root,
+					Timeout: time.Second, Strict: true, Background: true, Label: "interrupt completion",
+				}))
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -8,9 +8,11 @@ Dynamic identity belongs in runtime context. For authoring and generation, see
 the [prompt source index](../prompt/README.md#choose-a-source).
 
 - Main and coding children start with `System` + `Coding`, then add `Main` or
-  `Child` from [system.yaml](../prompt/system.yaml). An aside inherits main's
-  instructions and advertised schemas; its appended `Btw` developer message
-  overrides workflows it cannot execute.
+  `Child` from [system.yaml](../prompt/system.yaml). Shared tools describe
+  permissions for the receiving role only. An aside inherits main's instructions
+  and advertised schemas; its appended `Btw` developer message overrides
+  workflows it cannot execute. A fresh aside runtime context follows that
+  instruction, then the user's question.
 - Naming uses separate instructions.
   [Compaction](compaction.md#summary-and-history-retrieval) temporarily adds its
   summary instruction to the actor's input.
@@ -60,9 +62,9 @@ zero-based.
 
 Inside `job_output`, a self-closing frame with the same delimiter ID marks
 previously delivered bytes. The ID is chosen against the unmodified payload.
-`bytes` is a half-open range in the named source stream. To reread it, use
-`job_read` with the enclosing `job_id` and `stream`, starting at the first
-offset.
+`bytes` is a half-open range in the named source stream. While the bytes are
+available, even after job metadata expires, reread them with `job_read` using
+the enclosing `job_id` and `stream` and the first offset as `cursor`.
 
 ```text
 <<<ttc:
@@ -85,6 +87,13 @@ bytes: [14, 3841]
   provider captures preserve exact historical sent text.
 
 ## Runtime snapshots
+
+On the next model request, a developer reminder lists up to 16 unread job IDs
+with at least 64 later completions, oldest first. It appears at most once per
+five minutes per responsible agent and does not wake the agent. Main handles its
+own jobs, subagent assignments, asides and closed children's jobs. Running or
+idle children handle only their own work. See
+[job retention](tools.md#execution-and-jobs).
 
 Each actor receives a baseline for fresh, loaded or compacted context. The
 baseline bootstraps actor/workspace identity, capabilities, project context and

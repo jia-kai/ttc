@@ -129,7 +129,7 @@ func TestIsolatedCompactionHandoffBudgetsPendingGuidanceAndRuntimeNotices(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := assignment.runtimeNotices.enqueue(source, ""); err != nil {
+			if err := assignment.runtimeNotices.enqueue(source, noticeKind{}); err != nil {
 				t.Fatal(err)
 			}
 			notices, _, err := a.r.childNoticeBatchLocked(assignment, true)
@@ -384,6 +384,10 @@ func newSummaryBudgetActor(t *testing.T, role string) *summaryBudgetActor {
 	a.task = &childTask{actor: actor, turn: turn, input: childModelInput(actor, r.selection, r.Tools, nil, role == "aside"), tools: r.Tools, aside: role == "aside", assignment: &childAssignment{accepting: true}}
 	r.actorAssignments[actor] = a.task.assignment
 	a.messages = []llm.Message{{Type: llm.TypeUserInput, Content: "Continue the isolated research.", InputTimeMS: 1000}}
+	if a.task.aside {
+		a.task.prompt = "Explain the research."
+		a.messages = append(a.messages, llm.Message{Type: llm.TypeRuntimeInstruction, Content: btwInstruction})
+	}
 	seedIsolatedHistory(t, r, actor, turn, a.messages)
 	return a
 }
@@ -400,6 +404,9 @@ func (a *summaryBudgetActor) admit() (requestAdmission, error) {
 		return admitted, err
 	}
 	admitted, next, err := a.r.admitChild(context.Background(), *a.task, a.messages, a.cursor, a.prefix)
+	if admitted.AsideEntry != nil {
+		a.task.prompt = ""
+	}
 	if err == nil {
 		a.messages, a.cursor, a.prefix = admitted.Messages, next, admitted.prefix
 	}
@@ -441,6 +448,9 @@ func (a *summaryBudgetActor) snapshot(t *testing.T) llm.Request {
 	}
 	if cm != nil {
 		messages = append(messages, *cm)
+	}
+	if a.task != nil && a.task.aside && a.task.prompt != "" {
+		messages = append(messages, llm.Message{Type: llm.TypeUserInput, InputSource: "btw", Content: a.task.prompt})
 	}
 	messages, err = contextbuild.ProjectRetainedInputs(llm.ContextFor(*a.selection(), messages))
 	if err != nil {

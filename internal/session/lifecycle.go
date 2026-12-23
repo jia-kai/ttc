@@ -63,13 +63,11 @@ func (r *Runtime) prepareSession(id string, mode sessionOpenMode) (preparedSessi
 		return preparedSession{}, fmt.Errorf("read recovered notifications: %w", err)
 	}
 	for _, event := range pending {
-		var timer struct {
-			ID string `json:"wakeup_id"`
-		}
-		if err := json.Unmarshal(event.Body, &timer); err != nil {
+		var kind noticeKind
+		if err := json.Unmarshal(event.Body, &kind); err != nil {
 			return preparedSession{}, fmt.Errorf("read recovered notification: %w", err)
 		}
-		if err := target.notices.enqueue(event.EventSeq, timer.ID); err != nil {
+		if err := target.notices.enqueue(event.EventSeq, kind); err != nil {
 			return preparedSession{}, fmt.Errorf("queue recovered notification: %w", err)
 		}
 	}

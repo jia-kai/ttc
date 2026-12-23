@@ -22,6 +22,26 @@ BinaryEmpty: binary file is empty; provide a nonempty original file
 BinaryInvalidDocument:
   "invalid %s document: %v; provide an original file matching its extension and
   supported native format"
+JobIDsNotFound:
+  "Unknown or inaccessible job IDs: %q. Check job_list(state=all)."
+JobIDsEvicted:
+  "Job metadata evicted: %q. Cached output may still be available by ID with
+  job_read."
+JobOutputEvicted: "Job metadata and cached output evicted: %q."
+JobMarkRunning:
+  "Only finished jobs can be marked read. Check job_list for running IDs."
+JobRetentionReminder: >-
+  Check older results with job_list(state=unread, job_ids=%s). If any IDs
+  expired, retry without them. Read the output you need or skip it with
+  job_mark_read(ids=[...]). Acknowledging these older jobs removes their
+  metadata immediately.
+JobCapacity: >-
+  No slot available among %d shared non-agent jobs. Use job_list and job_stop to
+  release unneeded jobs you control, or retry with a longer
+  wait_capacity_seconds.
+JobCapacityWaitNegative: "wait_capacity_seconds must be nonnegative"
+JobTicketInvalid:
+  "Job reservation is invalid or already used. Retry the launch."
 JobNotFound:
   unknown or inaccessible job_id; use job_list(state=all) to choose an
   accessible job
@@ -49,6 +69,10 @@ JobBothConflict: omit cursor and grep with stream=both
 RuntimeEnded: runtime ended
 JobLSPPipeFailure: "create LSP pipes: %w"
 JobSupervisionFailure: "Shell supervision failed: %v\n"
+JobDescendantPipes: >
+  Descendants kept output pipes open after the shell exited. Run the long
+  command directly with background=true, or use tmux_run for work that must
+  outlive TTC.
 JobOutputGrepFailure: "invalid output grep: %w"
 CapturePositiveReadLimit: read limit must be positive
 CaptureCleanReplayLimit:

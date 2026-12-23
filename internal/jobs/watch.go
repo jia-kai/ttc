@@ -17,18 +17,27 @@ import (
 // is "External run". Inspect and detailed metadata retain the exact recorded argv.
 // output selects cleaned or raw model views without changing externally owned
 // record files. ReadOptions can override the view per page.
-func (m *Manager) StartWatch(owner, dir string, label string, output capture.OutputOptions) (string, error) {
+// Reserve before launching an external run. Nil tries immediately.
+func (m *Manager) StartWatch(owner, dir, label string, output capture.OutputOptions, ticket *Ticket) (Launch, error) {
+	ticket, err := m.launchTicket(owner, ticket)
+	if err != nil {
+		return Launch{}, err
+	}
+	defer ticket.Release()
 	identity, err := watchrun.ReadIdentity(dir)
 	if err != nil {
-		return "", err
+		return Launch{}, err
 	}
 	command := watchCommand(identity.Command)
 	logs := new(recordLogs)
-	options := TaskOptions{Kind: "watch", Label: label, defaultLabel: prompts.JobLabelWatch, command: command, Background: true, recordDir: dir, recordLogs: logs, Inspector: func(Snapshot) InspectionSpec {
-		return InspectionSpec{Fields: []InspectionField{{Name: "Record dir", Value: dir}, {Name: "Command", Value: command, Language: "sh"}}, Streams: defaultInspectionStreams(false)}
-	}}
-	options.Output = &output
-	return m.StartTask(owner, options, func(ctx context.Context, _, _ io.Writer) (TaskResult, error) {
+	options := TaskOptions{
+		Kind: "watch", Label: label, defaultLabel: prompts.JobLabelWatch, command: command,
+		Background: true, recordDir: dir, recordLogs: logs, Output: &output,
+		Inspector: func(Snapshot) InspectionSpec {
+			return InspectionSpec{Fields: []InspectionField{{Name: "Record dir", Value: dir}, {Name: "Command", Value: command, Language: "sh"}}, Streams: defaultInspectionStreams(false)}
+		},
+	}
+	return m.startTask(owner, options, ticket, func(ctx context.Context, _, _ io.Writer) (TaskResult, error) {
 		completion, err := watchrun.Observe(ctx, dir, identity, logs.stdout.Source(), logs.stderr.Source())
 		result := TaskResult{}
 		if completion.ID != "" {

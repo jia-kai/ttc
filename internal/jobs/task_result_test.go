@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+func (m *Manager) startTaskID(owner string, options TaskOptions, run func(context.Context, io.Writer, io.Writer) (TaskResult, error)) (string, error) {
+	return launchID(m.StartTask(owner, options, run))
+}
+
 func TestTaskResultPublishesMetadataWithTerminalCapture(t *testing.T) {
 	started, release, published, commit := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var releaseOnce, commitOnce sync.Once
@@ -27,7 +31,7 @@ func TestTaskResultPublishesMetadataWithTerminalCapture(t *testing.T) {
 		}
 	}
 	code := 7
-	id, err := m.StartTask("main", TaskOptions{Kind: "fixture", Label: "result", Background: true}, func(ctx context.Context, stdout, stderr io.Writer) (TaskResult, error) {
+	id, err := m.startTaskID("main", TaskOptions{Kind: "fixture", Label: "result", Background: true}, func(ctx context.Context, stdout, stderr io.Writer) (TaskResult, error) {
 		close(started)
 		select {
 		case <-release:
@@ -80,7 +84,7 @@ func TestTaskResultPublishesMetadataWithTerminalCapture(t *testing.T) {
 func TestTaskResultPreservesObservedOutcomeOnWorkerFailure(t *testing.T) {
 	m := New(context.Background(), nil)
 	defer m.Close()
-	id, err := m.StartTask("main", TaskOptions{Kind: "fixture", Label: "failure"}, func(context.Context, io.Writer, io.Writer) (TaskResult, error) {
+	id, err := m.startTaskID("main", TaskOptions{Kind: "fixture", Label: "failure"}, func(context.Context, io.Writer, io.Writer) (TaskResult, error) {
 		return TaskResult{Signal: "terminated"}, errors.New("supervision failed")
 	})
 	if err != nil {

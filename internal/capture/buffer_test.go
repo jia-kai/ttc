@@ -43,6 +43,93 @@ func TestRingWrapEOFCursorsAndEviction(t *testing.T) {
 	}
 }
 
+func TestPoolReleaseAndClear(t *testing.T) {
+	p := NewPool(33)
+	check := func(wantBytes, wantRings int) {
+		t.Helper()
+		used, limit := p.Stats()
+		if used != wantBytes || limit != 33 || p.allocated.Len() != wantRings {
+			t.Fatalf("pool: %d/%d bytes, %d rings; want %d/33 bytes, %d rings", used, limit, p.allocated.Len(), wantBytes, wantRings)
+		}
+	}
+	a, b, empty := p.NewBuffer(64), p.NewBuffer(8), p.NewBuffer(1)
+	empty.Write(nil)
+	check(0, 0)
+	a.Write([]byte("\x1b[31mred\x1b[0m"))
+	b.Write([]byte("b"))
+	check(24, 2)
+	empty.Release()
+	empty.Release()
+	a.Release()
+	a.Release()
+	check(8, 1)
+	p.Clear()
+	p.Clear()
+	check(0, 0)
+	p.NewBuffer(16).Write([]byte("new"))
+	b.Release()
+	a.Release()
+	check(16, 1)
+	if page, err := b.Read("", 8); err != nil || !page.Truncated || page.Output != "" || page.Start != 1 {
+		t.Fatal(page, err)
+	}
+	if page, err := a.ReadView("", 16, true); err != nil || page.Truncated || page.Output != "red" || !a.Equals("\x1b[31mred\x1b[0m") {
+		t.Fatal(page, err)
+	}
+}
+
+func TestBufferEqualsOriginalBytes(t *testing.T) {
+	b := NewPool(8).NewBuffer(4)
+	if !b.Equals("") || b.Equals("x") {
+		t.Fatal("empty stream mismatch")
+	}
+	b.Write([]byte("a\x00"))
+	b.Write([]byte("\xffb"))
+	if !b.Equals("a\x00\xffb") || b.Equals("a\x00\xffc") || b.Equals("a\x00") {
+		t.Fatal("expected an exact raw byte match only")
+	}
+	b.Write([]byte("c"))
+	if b.Equals("\x00\xffbc") || b.Equals("a\x00\xffbc") {
+		t.Fatal("wrapped stream matched after prefix loss")
+	}
+}
+
+func TestPoolLeastRecentlyWritten(t *testing.T) {
+	p := NewPool(12)
+	a, b, c, d := p.NewBuffer(4), p.NewBuffer(4), p.NewBuffer(4), p.NewBuffer(4)
+	a.Write([]byte("a"))
+	b.Write([]byte("b"))
+	c.Write([]byte("c"))
+	a.Write([]byte("!")) // Refresh without growing. Reads and empty writes must not refresh b.
+	b.Tail(1, 4)
+	b.Write(nil)
+	d.Write([]byte("d"))
+	if !a.Equals("a!") || b.Equals("") || b.Equals("b") || !c.Equals("c") || !d.Equals("d") {
+		t.Fatal("expected only b to be evicted")
+	}
+	b.Write([]byte("B"))
+	if b.Tail(1, 4) != "B" || b.Equals("B") || c.Equals("c") || !a.Equals("a!") || !d.Equals("d") {
+		t.Fatal("reallocating b should evict c without losing b's truncation state")
+	}
+}
+
+func TestPoolGrowthReservesOldAndNewRings(t *testing.T) {
+	p := NewPool(16384)
+	a, b, c, d := p.NewBuffer(8192), p.NewBuffer(4096), p.NewBuffer(4096), p.NewBuffer(4096)
+	a.Write([]byte("a"))
+	b.Write([]byte("b"))
+	c.Write([]byte("c"))
+	d.Write([]byte("d"))
+	more := strings.Repeat("x", 4096)
+	a.Write([]byte(more)) // The old 4096 bytes still count while allocating 8192.
+	if !a.Equals("a"+more) || b.Equals("b") || c.Equals("c") || !d.Equals("d") {
+		t.Fatal("growth should evict b and c, not the growing writer or d")
+	}
+	if used, limit := p.Stats(); used != 12288 || limit != 16384 {
+		t.Fatal(used, limit)
+	}
+}
+
 func TestTailCursorAcrossLineCheckpoints(t *testing.T) {
 	// A newline exactly at a checkpoint, then several checkpoints with
 	// identical counts. Wrap the ring mid-line, dropping earlier checkpoints.

@@ -72,6 +72,10 @@ HistoryNotificationSource: "notification source: %w"
 HistoryInvalidChildNotificationSource: "invalid child notification source %d"
 HistoryRuntimeContext:
   "runtime context must be a nonempty developer runtime message"
+HistoryRuntimeInstruction:
+  "runtime instruction must be a nonempty developer instruction"
+HistoryAsideQuestion:
+  "an aside requires a nonempty /btw question after its runtime context"
 HistorySessionReadOnly: "session is read-only"
 HistorySteeringActor: "only main requests accept human steering"
 HistorySystemPromptTooLarge: "instruction snapshot exceeds 1 MiB"

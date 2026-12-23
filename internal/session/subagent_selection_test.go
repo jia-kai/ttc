@@ -19,7 +19,7 @@ func TestSubagentRequiresExplicitPersistence(t *testing.T) {
 		if !strings.Contains(string(record.Result), "persistent must be explicitly true or false") {
 			t.Fatalf("missing persistence: %s", record.Result)
 		}
-		if len(r.ChildViews("main")) != 0 || len(r.jobs().List("main", true)) != 0 {
+		if len(r.ChildViews("main")) != 0 || len(r.JobMetadata()) != 0 {
 			t.Fatal("invalid assignment created live state")
 		}
 	}

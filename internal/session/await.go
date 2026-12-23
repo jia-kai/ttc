@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"ttc/internal/jobs"
 	"ttc/internal/prompts"
 	"ttc/internal/render"
 	"ttc/internal/tool"
@@ -52,19 +53,17 @@ func (r *Runtime) queueActorNotificationLocked(actor, content string) error {
 		return err
 	}
 	// Both actors use the same durable-reference ordering and coalescing.
-	var incoming struct {
-		ID string `json:"wakeup_id"`
-	}
+	var incoming noticeKind
 	_ = json.Unmarshal([]byte(content), &incoming)
 	if assignment != nil {
-		if err := assignment.runtimeNotices.enqueue(id, incoming.ID); err != nil {
+		if err := assignment.runtimeNotices.enqueue(id, incoming); err != nil {
 			r.orderError = errors.Join(r.orderError, err)
 			return err
 		}
 		r.signalActorLocked(actor)
 		return nil
 	}
-	err = r.enqueueMainNotificationLocked(id, incoming.ID)
+	err = r.enqueueMainNotificationLocked(id, incoming)
 	r.orderError = errors.Join(r.orderError, err)
 	return err
 }
@@ -77,8 +76,24 @@ func (r *Runtime) Awaiting(actor string) bool {
 }
 
 type awaitRequest struct {
-	duration time.Duration
-	timed    bool // Distinguishes an explicit zero from an indefinite wait.
+	duration       time.Duration
+	timed          bool                // Distinguishes an explicit zero from an indefinite wait.
+	pending        map[string]struct{} // Nil for ordinary waits. Protected by orderMu.
+	allowedRunning int                 // Wake when at most this many selected jobs remain.
+}
+
+// Only the owner and main can wait on a job. Update both after queuing any
+// completion notice, even if the actor would not receive that notice itself.
+func (r *Runtime) completeAwaitJobLocked(v jobs.Snapshot) {
+	for _, actor := range []string{"main", v.Owner} {
+		request := r.awaitRequests[actor]
+		if _, selected := request.pending[v.ID]; selected {
+			delete(request.pending, v.ID)
+			if len(request.pending) == request.allowedRunning {
+				r.signalActorLocked(actor)
+			}
+		}
+	}
 }
 
 // settleAwait waits after sibling foreground calls settle. The caller persists
@@ -86,7 +101,6 @@ type awaitRequest struct {
 func (r *Runtime) settleAwait(ctx context.Context, actor string) error {
 	r.orderMu.Lock()
 	request, ok := r.awaitRequests[actor]
-	delete(r.awaitRequests, actor)
 	r.orderMu.Unlock()
 	if !ok {
 		return tool.Fail("await_missing", prompts.AwaitRequestMissing)
@@ -96,10 +110,11 @@ func (r *Runtime) settleAwait(ctx context.Context, actor string) error {
 		deadline = time.Now().Add(request.duration)
 	}
 	reason, err := r.awaitActor(ctx, actor, deadline)
+	r.orderMu.Lock()
+	defer r.orderMu.Unlock()
+	delete(r.awaitRequests, actor)
 	if err == nil && reason == "deadline" {
-		r.orderMu.Lock()
 		err = r.queueActorNotificationLocked(actor, `{"type":"await_deadline"}`)
-		r.orderMu.Unlock()
 	}
 	return err
 }
@@ -131,6 +146,25 @@ func completeAwait(record tool.Record, elapsed time.Duration, waitErr error) (to
 	return record, nil
 }
 
+func (r *Runtime) awaitPendingLocked(actor string) bool {
+	backlog, steering := &r.notifications, len(r.steers)
+	if actor != "main" {
+		assignment := r.actorAssignments[actor]
+		if assignment == nil {
+			return true
+		}
+		backlog, steering = &assignment.runtimeNotices, len(assignment.queued)
+	}
+	if r.orderError != nil || steering > 0 {
+		return true
+	}
+	request := r.awaitRequests[actor]
+	if request.pending == nil {
+		return backlog.len() > 0
+	}
+	return len(request.pending) <= request.allowedRunning || backlog.len() > backlog.completions
+}
+
 func (r *Runtime) awaitActor(ctx context.Context, actor string, deadline time.Time) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -141,17 +175,12 @@ func (r *Runtime) awaitActor(ctx context.Context, actor string, deadline time.Ti
 		return "", tool.Fail("assignment_inactive", prompts.AwaitActorInactive)
 	}
 	ch := r.actorSignalLocked(actor)
-	// Clear stale hints; only unadmitted input can resume a new wait.
+	// Clear stale hints and recheck pending input and the group threshold.
 	select {
 	case <-ch:
 	default:
 	}
-	pending := r.notifications.len() != 0 || len(r.steers) != 0
-	if actor != "main" {
-		assignment := r.actorAssignments[actor]
-		pending = len(assignment.queued) != 0 || assignment.runtimeNotices.len() != 0
-	}
-	if pending {
+	if r.awaitPendingLocked(actor) {
 		r.orderMu.Unlock()
 		return "pending_input", nil
 	}
@@ -170,23 +199,41 @@ func (r *Runtime) awaitActor(ctx context.Context, actor string, deadline time.Ti
 		defer timer.Stop()
 		timeout = timer.C
 	}
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case <-ch:
-		return "event", nil
-	case <-timeout:
-		return "deadline", nil
+	for {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-ch:
+			// Hints coalesce. Check the entire pending set so a completion
+			// cannot mask a simultaneous timer or message.
+			r.orderMu.Lock()
+			pending := r.awaitPendingLocked(actor)
+			r.orderMu.Unlock()
+			if pending {
+				return "event", nil
+			}
+		case <-timeout:
+			return "deadline", nil
+		}
 	}
 }
 
 func (r *Runtime) addAwaitTool() {
 	type args struct {
-		Deadline *int `json:"deadline_seconds,omitempty"`
+		Deadline *int     `json:"deadline_seconds,omitempty"`
+		JobIDs   []string `json:"job_ids,omitempty"`
+		Minimum  *int     `json:"min_completed,omitempty"`
 	}
-	tool.Register(r.Tools, "await", prompts.ToolDescription("await"), map[string]any{"deadline_seconds": tool.IntegerRange(0, maxWakeupSeconds)}, nil, func(a args) error {
+	tool.Register(r.Tools, "await", prompts.ToolDescription("await"), map[string]any{
+		"deadline_seconds": tool.IntegerRange(0, maxWakeupSeconds),
+		"job_ids":          map[string]any{"type": "array", "items": tool.Property("string"), "minItems": 1, "uniqueItems": true},
+		"min_completed":    map[string]any{"type": "integer", "minimum": 1},
+	}, nil, func(a args) error {
 		if a.Deadline != nil && (*a.Deadline < 0 || *a.Deadline > maxWakeupSeconds) {
 			return tool.Fail("invalid_arguments", prompts.AwaitInvalidDeadline)
+		}
+		if a.JobIDs != nil && len(a.JobIDs) == 0 || a.Minimum != nil && (*a.Minimum < 1 || *a.Minimum > len(a.JobIDs)) {
+			return tool.Fail("invalid_arguments", prompts.AwaitThreshold)
 		}
 		return nil
 	}, func(ctx context.Context, x tool.Execution, a args) (any, error) {
@@ -199,6 +246,29 @@ func (r *Runtime) addAwaitTool() {
 			return nil, tool.Fail("await_pending", prompts.AwaitAlreadyRequested)
 		}
 		request := awaitRequest{}
+		if a.JobIDs != nil {
+			if a.Minimum != nil {
+				request.allowedRunning = len(a.JobIDs) - *a.Minimum
+			}
+			// Registration and terminal state publication share orderMu. Check
+			// duplicates before discarding jobs whose notices may be long gone.
+			request.pending = make(map[string]struct{}, len(a.JobIDs))
+			for _, id := range a.JobIDs {
+				if assignment := r.actorAssignments[x.Actor]; assignment != nil && id == assignment.job {
+					return nil, tool.Fail("invalid_arguments", fmt.Sprintf(prompts.AwaitSelf, id))
+				}
+				if _, duplicate := request.pending[id]; duplicate {
+					return nil, tool.Fail("invalid_arguments", prompts.AwaitDuplicate)
+				}
+				request.pending[id] = struct{}{}
+			}
+			if err := r.jobs().PendingJobs(x.Actor, request.pending); err != nil {
+				if errors.Is(err, jobs.ErrAwaitReadOnly) {
+					return nil, tool.Fail("permission_denied", err.Error())
+				}
+				return nil, tool.Fail("not_found", err.Error())
+			}
+		}
 		if a.Deadline != nil {
 			request.duration = time.Duration(*a.Deadline) * time.Second
 			request.timed = true

@@ -1,5 +1,15 @@
 AwaitActorInactive: This actor has no active coding assignment.
 AwaitRequestMissing: No registered await request exists for this actor.
 AwaitInvalidDeadline: deadline_seconds must be between 0 and 31536000.
+AwaitThreshold:
+  Supply nonempty job_ids and set min_completed between 1 and the number of
+  jobs, or omit it to wait for all.
+AwaitDuplicate: Each job_id may appear only once in job_ids.
+AwaitSelf:
+  You cannot wait for yourself to finish. Remove your own assignment's job ID %q
+  from job_ids.
+AwaitReadOnly:
+  You have read-only access to one or more selected jobs. You cannot await them.
+  Ask your parent agent to coordinate the wait.
 AwaitAlreadyRequested:
   Only one await request may be active at a tool-result boundary.

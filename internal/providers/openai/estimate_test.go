@@ -371,6 +371,7 @@ func (foreignPreparedInput) NativeSequence() llm.NativeSequence { return llm.Nat
 func TestPreparedInputRejectsForeignAndModifiedRequests(t *testing.T) {
 	a := &Adapter{}
 	req := tokenRequest("one")
+	req.CacheKey = "shared"
 	req.Tools = []llm.ToolDefinition{{Name: "read", Parameters: json.RawMessage(`{"type":"object"}`)}}
 	first := estimated(t, a, req)
 	req.Prepared = first.Prepared
@@ -393,6 +394,7 @@ func TestPreparedInputRejectsForeignAndModifiedRequests(t *testing.T) {
 		func(r *llm.Request) { r.Prepared = foreignPreparedInput{} },
 		func(r *llm.Request) { r.System += "changed" },
 		func(r *llm.Request) { r.ConversationID += "changed" },
+		func(r *llm.Request) { r.CacheKey += "changed" },
 		func(r *llm.Request) { r.Selection.Variant = "high" },
 		func(r *llm.Request) { r.NoTools = true },
 		func(r *llm.Request) { r.Messages = []llm.Message{{Type: llm.TypeUserInput, Content: "changed"}} },

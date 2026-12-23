@@ -10,7 +10,6 @@ import (
 	"time"
 	"ttc/internal/historytest"
 
-	"ttc/internal/capture"
 	"ttc/internal/jobs"
 	"ttc/internal/llm"
 	"ttc/internal/tool"
@@ -280,7 +279,7 @@ func TestAdmissionUsesPublishedJobStateAtItsCutoff(t *testing.T) {
 		}
 		r.publishJob(v)
 	}
-	id, err := r.jobs().Start("main", "true", r.Workspace.Root, time.Second, true, false, capture.OutputOptions{}, "")
+	id, err := launchID(r.jobs().LaunchShell("main", jobs.ShellOptions{Command: "true", Workdir: r.Workspace.Root, Timeout: time.Second, Strict: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +369,7 @@ func TestClosingChildJoinsItsBackgroundCommands(t *testing.T) {
 					t.Fatal("closed child left an owned process running", job)
 				}
 			}
-			all := r.jobs().List("main", true)
+			all := r.JobMetadata()
 			found := false
 			for _, job := range all {
 				if job.Owner == childID && job.Kind == "shell" {

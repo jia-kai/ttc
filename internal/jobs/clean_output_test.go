@@ -19,7 +19,10 @@ func TestShellCleanViewsAndRawReads(t *testing.T) {
 			m := New(context.Background(), func(s Snapshot) { notified <- s })
 			defer m.Close()
 			strip := !rawView
-			id, err := m.Start("main", "printf '\\033[31m10%%\\r100%%\\033[K\\033[0m\\n'; printf '\\033[32merror\\033[0m\\n' >&2", t.TempDir(), time.Second, true, true, capture.OutputOptions{StripANSI: &strip}, "")
+			id, err := launchID(m.LaunchShell("main", ShellOptions{
+				Command: "printf '\\033[31m10%%\\r100%%\\033[K\\033[0m\\n'; printf '\\033[32merror\\033[0m\\n' >&2",
+				Workdir: t.TempDir(), Timeout: time.Second, Strict: true, Background: true, Output: capture.OutputOptions{StripANSI: &strip},
+			}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -65,7 +68,7 @@ func TestCleanGrepRawOriginsAndInspection(t *testing.T) {
 	m := New(context.Background(), nil)
 	defer m.Close()
 	raw := "\x1b[31mfirst\x1b[0m\n\x1b[32msecond\x1b[0m\n"
-	id, err := m.StartTask("main", TaskOptions{Kind: "watch"}, func(ctx context.Context, out, stderr io.Writer) (TaskResult, error) {
+	id, err := m.startTaskID("main", TaskOptions{Kind: "watch"}, func(ctx context.Context, out, stderr io.Writer) (TaskResult, error) {
 		_, err := io.WriteString(out, raw)
 		return TaskResult{}, err
 	})
@@ -98,7 +101,7 @@ func TestWatchCleanPresentationLeavesRecordRaw(t *testing.T) {
 	}
 	m := New(context.Background(), nil)
 	defer m.Close()
-	id, err := m.StartWatch("main", dir, "", capture.OutputOptions{})
+	id, err := launchID(m.StartWatch("main", dir, "", capture.OutputOptions{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +120,7 @@ func TestWatchCleanPresentationLeavesRecordRaw(t *testing.T) {
 		t.Fatal(inspection, err)
 	}
 	strip := false
-	rawID, err := m.StartWatch("main", dir, "", capture.OutputOptions{StripANSI: &strip})
+	rawID, err := launchID(m.StartWatch("main", dir, "", capture.OutputOptions{StripANSI: &strip}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

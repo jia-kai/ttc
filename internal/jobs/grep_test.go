@@ -67,6 +67,18 @@ func TestGrepScanAdmissionBoundAndCancellation(t *testing.T) {
 	}
 }
 
+func TestGrepFirstPageFailureDoesNotPublish(t *testing.T) {
+	m := New(t.Context(), nil)
+	defer m.Close()
+	id := grepFixture(t, m, "main", "界\n")
+	if _, err := m.Read(t.Context(), "main", id, ReadOptions{Grep: "界", Limit: 1}); err == nil {
+		t.Fatal("expected a page too small for a UTF-8 rune")
+	}
+	if got := m.Metadata("main"); len(got) != 1 || got[0].ID != id {
+		t.Fatalf("failed page published an orphan: %+v", got)
+	}
+}
+
 type grepTestWriter func([]byte) (int, error)
 
 func (w grepTestWriter) Write(p []byte) (int, error) { return w(p) }
@@ -110,7 +122,7 @@ func TestGrepChunkFlushCancellation(t *testing.T) {
 
 func grepFixture(t *testing.T, m *Manager, owner, raw string) string {
 	t.Helper()
-	id, err := m.StartTask(owner, TaskOptions{Kind: "test"}, func(_ context.Context, out, _ io.Writer) (TaskResult, error) {
+	id, err := m.startTaskID(owner, TaskOptions{Kind: "test"}, func(_ context.Context, out, _ io.Writer) (TaskResult, error) {
 		_, err := io.WriteString(out, raw)
 		return TaskResult{}, err
 	})
@@ -221,7 +233,7 @@ func TestGrepRunningSnapshotImmutableAndSilent(t *testing.T) {
 	m := New(context.Background(), func(s Snapshot) { notifications <- s })
 	defer m.Close()
 	ready, next := make(chan struct{}), make(chan struct{})
-	id, err := m.StartTask("main/child", TaskOptions{Kind: "test"}, func(ctx context.Context, out, _ io.Writer) (TaskResult, error) {
+	id, err := m.startTaskID("main/child", TaskOptions{Kind: "test"}, func(ctx context.Context, out, _ io.Writer) (TaskResult, error) {
 		io.WriteString(out, "hit first\n")
 		close(ready)
 		select {

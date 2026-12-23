@@ -15,6 +15,10 @@ import (
 	"ttc/internal/tool"
 )
 
+func launchID(launch jobs.Launch, err error) (string, error) {
+	return launch.ID(), err
+}
+
 func TestJobReadBeforeNoticeAdmission(t *testing.T) {
 	for _, stream := range []string{"stdout", "both"} {
 		t.Run(stream, func(t *testing.T) {
@@ -24,7 +28,7 @@ func TestJobReadBeforeNoticeAdmission(t *testing.T) {
 			defer cancel()
 			out, diag := strings.Repeat("out", 100), strings.Repeat("err", 100)
 			command := fmt.Sprintf("printf 'early\\n%s\\n'; printf '\\033[31m%s\\033[0m\\n' >&2; exit 7", out, diag)
-			id, err := r.jobs().Start("main", command, r.Workspace.Root, time.Second, true, true, capture.OutputOptions{}, "")
+			id, err := launchID(r.jobs().LaunchShell("main", jobs.ShellOptions{Command: command, Workdir: r.Workspace.Root, Timeout: time.Second, Strict: true, Background: true}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -131,7 +135,7 @@ func TestJobOutputPreviewProjection(t *testing.T) {
 	if len(r.mainOutput.views) != 0 || len(child.output.views) != 2 {
 		t.Fatal("actor isolation")
 	}
-	if err := child.runtimeNotices.enqueue(seq, ""); err != nil {
+	if err := child.runtimeNotices.enqueue(seq, noticeKind{}); err != nil {
 		t.Fatal(err)
 	}
 	messages, _, err := r.childNoticeBatchLocked(child, false)

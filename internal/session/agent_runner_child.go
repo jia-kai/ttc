@@ -30,6 +30,9 @@ func (c *assignmentAgentContext) admit(ctx context.Context, recovery *llm.Messag
 		}
 		r.routeMu.RLock()
 		admitted, next, err := r.admitChild(ctx, c.task, c.messages, c.cursor, c.prefix)
+		if admitted.AsideEntry != nil {
+			c.task.prompt = ""
+		}
 		if !c.task.aside && errors.Is(err, errNeedsCompaction) {
 			r.routeMu.RUnlock()
 			if compacted {
@@ -51,10 +54,12 @@ func (c *assignmentAgentContext) admit(ctx context.Context, recovery *llm.Messag
 		c.cursor, c.messages, c.prefix = next, admitted.Messages, admitted.prefix
 		_, err = r.Store.RecordSystemPrompt(r.Current(), c.task.turn, c.task.actor, admitted.RequestID, admitted.input.System)
 		r.routeMu.RUnlock()
-		if err != nil {
-			return agentRequest{}, err
+		if q := admitted.AsideEntry; q != nil {
+			r.emit(Event{Kind: "message", Actor: c.task.actor, Text: q.Message.Content, EntryID: q.EntryID, MessageType: q.Message.Type})
 		}
-		if err := r.deliverNoticeEntries(c.task.actor, admitted.NoticeEntries); err != nil {
+		// Admission already consumed these notices. A separate prompt artifact
+		// failure cannot roll that back. Keep event delivery outside routeMu.
+		if err := errors.Join(err, r.deliverNoticeEntries(c.task.actor, admitted.NoticeEntries)); err != nil {
 			return agentRequest{}, err
 		}
 		return agentRequest{id: admitted.RequestID, Request: admitted.input}, nil

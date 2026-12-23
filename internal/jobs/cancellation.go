@@ -15,7 +15,10 @@ func (m *Manager) cleanupCancel(j *job) func() {
 // cancelJob must be called with Manager.mu held. Preserve the first cause,
 // including an execution deadline that fired before an explicit stop.
 func cancelJob(j *job, reason string) {
-	if j.view.Status == "running" && j.cancelReason == "" && j.ctx.Err() == nil {
+	if j.view.Status != "running" {
+		return
+	}
+	if j.cancelReason == "" && j.ctx.Err() == nil {
 		j.cancelReason = reason
 	}
 	j.cancel()

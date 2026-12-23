@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"ttc/internal/jobs"
 	"ttc/internal/llm"
 	"ttc/internal/prompts"
 	"ttc/internal/render"
@@ -36,22 +37,23 @@ type Execution struct {
 	BinaryFiles              []llm.BinaryFileType // Binary capabilities frozen for the producing request; callers own an immutable copy.
 }
 
-// Output separates JSON metadata from native binary files. File references retain
-// a checksum for verified request-time loading, rather than storing original bytes.
+// Output separates the encoded result from native files and live delivery state.
 type Output struct {
-	Value any
-	Files []llm.BinaryFile
+	Value      any
+	Files      []llm.BinaryFile
+	JobReceipt *jobs.Receipt // Forwarded only when the final result has ok: true.
 }
 
 // Record holds exact arguments/result/presentation; decoding it never starts work.
 type Record struct {
-	Name      string           `json:"name"`
-	Arguments json.RawMessage  `json:"arguments"`
-	Result    json.RawMessage  `json:"result"`
-	Markdown  render.Markdown  `json:"markdown"`
-	Files     []llm.BinaryFile `json:"files,omitempty"` // Native binary files, separate from textual Result.
-	ModelText *string          `json:"-"`               // Live projection; history stores delivery separately.
-	JobOutput []JobOutput      `json:"-"`               // Stream maps in ModelText, before delivery limits.
+	Name       string           `json:"name"`
+	Arguments  json.RawMessage  `json:"arguments"`
+	Result     json.RawMessage  `json:"result"`
+	Markdown   render.Markdown  `json:"markdown"`
+	Files      []llm.BinaryFile `json:"files,omitempty"` // Native binary files, separate from textual Result.
+	ModelText  *string          `json:"-"`               // Live projection; history stores delivery separately.
+	JobOutput  []JobOutput      `json:"-"`               // Stream maps in ModelText, before delivery limits.
+	JobReceipt *jobs.Receipt    `json:"-"`               // Apply only after successful delivery, never on replay.
 }
 
 // Encode serializes the historical record at version one.
@@ -368,103 +370,6 @@ func (r *Registry) Filter(allow func(string) bool) *Registry {
 		}
 	}
 	return out
-}
-
-// Invoke returns exact execution records, including oversized output and native
-// file references. It does not persist or replay calls; the runtime owns bounded
-// model delivery separately from this execution evidence.
-func (r *Registry) Invoke(ctx context.Context, x Execution, name string, args json.RawMessage) Record {
-	var value any
-	var err error
-	var warnings []InputWarning
-	t, ok := r.tools[name]
-	if !ok {
-		err = Fail("unknown_tool", fmt.Sprintf(prompts.ToolUnknown, name))
-	} else {
-		var call Call
-		call, err = t.DecodeCall(1, args)
-		if call != nil {
-			warnings = call.InputWarnings()
-		}
-		if err != nil {
-			err = Fail("invalid_input", err.Error())
-		} else {
-			value, err = call.Run(ctx, x)
-		}
-	}
-	var file *fileResult
-	var files []llm.BinaryFile
-	if output, ok := value.(Output); ok {
-		value, files = output.Value, output.Files
-	}
-	if err != nil {
-		files = nil
-	}
-	if presented, ok := value.(fileResult); ok {
-		file, value = &presented, presented.value
-	}
-	result := map[string]json.RawMessage{"ok": json.RawMessage(`true`)}
-	if err != nil {
-		var te *Error
-		if !errors.As(err, &te) {
-			code := "execution_failed"
-			if errors.Is(err, context.Canceled) {
-				code = "cancelled"
-			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				code = "timeout"
-			}
-			if strings.Contains(err.Error(), "no such file") {
-				code = "not_found"
-			}
-			te = Fail(code, err.Error())
-		}
-		result = failureFields(te)
-	} else if value != nil {
-		b, e := json.Marshal(value)
-		if e == nil {
-			e = json.Unmarshal(b, &result)
-		}
-		if e != nil {
-			result = failureFields(Fail("execution_failed", e.Error()))
-			files = nil
-		}
-	}
-	marshalResult := func(result map[string]json.RawMessage) ([]byte, error) {
-		if len(warnings) > 0 {
-			if result == nil {
-				result = map[string]json.RawMessage{}
-			}
-			b, err := json.Marshal(warnings)
-			if err != nil {
-				return nil, err
-			}
-			result["warnings"] = b
-		}
-		return json.Marshal(result)
-	}
-	b, e := marshalResult(result)
-	if e != nil {
-		result = failureFields(Fail("execution_failed", prompts.ToolResultEncodingFailed))
-		b, _ = json.Marshal(result)
-		files = nil
-	}
-	md := render.Tool(name, args, b)
-	if file != nil {
-		md.Summary += file.summary
-		md.Detail = file.detail + md.Detail
-	}
-	record := Record{Name: name, Arguments: args, Result: b, Markdown: md, Files: files}
-	r.projectRecord(&record, value, result)
-	return record
-}
-
-func failureFields(failure *Error) map[string]json.RawMessage {
-	b, err := json.Marshal(failure)
-	if err != nil {
-		b, _ = json.Marshal(Fail("execution_failed", prompts.ToolResultEncodingFailed))
-	}
-	return map[string]json.RawMessage{"ok": json.RawMessage(`false`), "error": b}
 }
 
 // Required validates nonempty required text without changing whitespace semantics.

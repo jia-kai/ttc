@@ -171,7 +171,7 @@ func requestHeader(req llm.Request) nativeRequestHeader {
 	for _, t := range req.Tools {
 		tools = append(tools, nativeTool{Type: "function", Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
-	body := nativeRequestHeader{Model: req.Selection.Model.RequestID(), ServiceTier: "default", Instructions: req.System, Tools: tools, ToolChoice: "auto", ParallelToolCalls: true, Stream: true, PromptCacheKey: req.ConversationID, Include: []string{"reasoning.encrypted_content"}}
+	body := nativeRequestHeader{Model: req.Selection.Model.RequestID(), ServiceTier: "default", Instructions: req.System, Tools: tools, ToolChoice: "auto", ParallelToolCalls: true, Stream: true, PromptCacheKey: req.ProviderCacheKey(), Include: []string{"reasoning.encrypted_content"}}
 	if req.Selection.Model.ServiceTier != "" {
 		body.ServiceTier = req.Selection.Model.ServiceTier
 	}
@@ -278,8 +278,11 @@ func projectInput(ctx context.Context, selection llm.Selection, messages []llm.M
 	return ctx.Err()
 }
 
-func validateConversationID(id string) error {
-	if id == "" || strings.IndexFunc(id, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+func validateRequestIDs(req llm.Request) error {
+	valid := func(id string) bool {
+		return id != "" && strings.IndexFunc(id, func(r rune) bool { return r < 33 || r > 126 }) < 0
+	}
+	if !valid(req.ConversationID) || (req.CacheKey != "" && !valid(req.CacheKey)) {
 		return errors.New(prompts.OpenAIConversationIdentityRequired)
 	}
 	return nil
@@ -319,7 +322,7 @@ func (a *Adapter) Stream(ctx context.Context, req llm.Request, emit func(llm.Str
 	if req.PriorAttempts < 0 || req.PriorAttempts >= maxAttempts {
 		return errors.New(prompts.OpenAIPriorAttemptsRange)
 	}
-	if err := validateConversationID(req.ConversationID); err != nil {
+	if err := validateRequestIDs(req); err != nil {
 		return err
 	}
 	prepared, e := a.preparedInput(ctx, req)
@@ -357,7 +360,7 @@ func (a *Adapter) Stream(ctx context.Context, req llm.Request, emit func(llm.Str
 		}
 		headers(h, tokens)
 		// ChatGPT uses session-id for cache affinity; keep it aligned with the body key.
-		h.Header.Set("session-id", req.ConversationID)
+		h.Header.Set("session-id", req.ProviderCacheKey())
 		tier := req.Selection.Model.ServiceTier
 		if tier == "" {
 			tier = "default"

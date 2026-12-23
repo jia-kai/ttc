@@ -7,15 +7,14 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"ttc/internal/capture"
 )
 
 func TestForegroundBudgetPromotesSameProcessAndPreservesDeadline(t *testing.T) {
 	notices := make(chan Snapshot, 2)
 	m := New(context.Background(), func(v Snapshot) { notices <- v })
 	defer m.Close()
-	id, err := m.Start("main", "printf ready; sleep 30", t.TempDir(), 200*time.Millisecond, true, false, capture.OutputOptions{}, "")
+	launch, err := m.LaunchShell("main", ShellOptions{Command: "printf ready; sleep 30", Workdir: t.TempDir(), Timeout: 200 * time.Millisecond, Strict: true})
+	id := launch.ID()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +22,7 @@ func TestForegroundBudgetPromotesSameProcessAndPreservesDeadline(t *testing.T) {
 	process := m.jobs[id].cmd.Process
 	deadline, _ := m.jobs[id].ctx.Deadline()
 	m.mu.Unlock()
-	v, err := m.WaitForeground(context.Background(), "main", id, 5*time.Millisecond, nil)
+	v, err := launch.WaitForeground(context.Background(), 5*time.Millisecond, nil)
 	if err != nil || v.Status != "running" || !v.Promoted || !v.Background || v.ForegroundWaitSeconds == nil || *v.ForegroundWaitSeconds != 0.005 {
 		t.Fatal(v, err)
 	}
@@ -65,7 +64,7 @@ func TestCancellationReasons(t *testing.T) {
 				timeout = 5 * time.Millisecond
 			}
 			background := reason != "caller_cancelled"
-			id, err := m.Start("main", "sleep 30", t.TempDir(), timeout, true, background, capture.OutputOptions{}, "")
+			id, err := launchID(m.LaunchShell("main", ShellOptions{Command: "sleep 30", Workdir: t.TempDir(), Timeout: timeout, Strict: true, Background: background}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -111,11 +110,11 @@ func TestCompletionPromotionRaceHasOneTerminalDelivery(t *testing.T) {
 		var mu sync.Mutex
 		var notices []Snapshot
 		m := New(context.Background(), func(v Snapshot) { mu.Lock(); notices = append(notices, v); mu.Unlock() })
-		id, err := m.Start("main", "true", t.TempDir(), time.Second, true, false, capture.OutputOptions{}, "")
+		launch, err := m.LaunchShell("main", ShellOptions{Command: "true", Workdir: t.TempDir(), Timeout: time.Second, Strict: true})
 		if err != nil {
 			t.Fatal(err)
 		}
-		v, err := m.WaitForeground(context.Background(), "main", id, time.Microsecond, nil)
+		v, err := launch.WaitForeground(context.Background(), time.Microsecond, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +136,7 @@ func TestCompletionPromotionRaceHasOneTerminalDelivery(t *testing.T) {
 func TestCloseReportsCleanupReason(t *testing.T) {
 	notices := make(chan Snapshot, 1)
 	m := New(context.Background(), func(v Snapshot) { notices <- v })
-	_, err := m.Start("main", "sleep 30", t.TempDir(), 0, true, true, capture.OutputOptions{}, "")
+	_, err := m.LaunchShell("main", ShellOptions{Command: "sleep 30", Workdir: t.TempDir(), Strict: true, Background: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +155,8 @@ func TestUserPromotionWinsTerminalAndCallerCancellationRace(t *testing.T) {
 	notices := make(chan Snapshot, 2)
 	m := New(context.Background(), func(v Snapshot) { notices <- v })
 	defer m.Close()
-	id, err := m.Start("main", "sleep 30", t.TempDir(), time.Second, true, false, capture.OutputOptions{}, "")
+	launch, err := m.LaunchShell("main", ShellOptions{Command: "sleep 30", Workdir: t.TempDir(), Timeout: time.Second, Strict: true})
+	id := launch.ID()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestUserPromotionWinsTerminalAndCallerCancellationRace(t *testing.T) {
 	defer cancel()
 	result := make(chan Snapshot, 1)
 	go func() {
-		v, err := m.WaitForeground(ctx, "main", id, 5*time.Millisecond, func(Snapshot) { close(entered); <-release })
+		v, err := launch.WaitForeground(ctx, 5*time.Millisecond, func(Snapshot) { close(entered); <-release })
 		if err != nil {
 			t.Error(err)
 		}
@@ -205,7 +205,7 @@ func TestCancellationBeforePromotionKeepsForegroundTerminalOwnership(t *testing.
 	notices := make(chan Snapshot, 1)
 	m := New(context.Background(), func(v Snapshot) { notices <- v })
 	defer m.Close()
-	id, err := m.Start("main", "sleep 30", t.TempDir(), 0, true, false, capture.OutputOptions{}, "")
+	id, err := launchID(m.LaunchShell("main", ShellOptions{Command: "sleep 30", Workdir: t.TempDir(), Strict: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,11 +229,14 @@ func TestPromotionAndCompletionBeforeForegroundWaitKeepsOneTerminalDelivery(t *t
 	m := New(context.Background(), func(v Snapshot) { notices <- v })
 	defer m.Close()
 	root := t.TempDir()
-	id, err := m.Start("main", "while [ ! -e release ]; do sleep 0.01; done; printf done; exit 7", root, time.Second, true, false, capture.OutputOptions{}, "")
+	launch, err := m.LaunchShell("main", ShellOptions{
+		Command: "while [ ! -e release ]; do sleep 0.01; done; printf done; exit 7", Workdir: root, Timeout: time.Second, Strict: true,
+	})
+	id := launch.ID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The shell tool can be preempted between Start and waiter registration.
+	// The shell tool can be preempted between LaunchShell and waiter registration.
 	// Complete the entire promotion/publication sequence in that window.
 	if _, err := m.Promote("main", id); err != nil {
 		t.Fatal(err)
@@ -250,7 +253,7 @@ func TestPromotionAndCompletionBeforeForegroundWaitKeepsOneTerminalDelivery(t *t
 	default:
 		t.Fatal("background terminal notification missing")
 	}
-	v, err := m.WaitForeground(context.Background(), "main", id, time.Second, nil)
+	v, err := launch.WaitForeground(context.Background(), time.Second, nil)
 	if err != nil || v.Status != "running" || !v.Promoted || !v.Background || v.ExitCode != nil || v.FinishedAt != "" || v.Signal != "" || v.CancellationReason != "" {
 		t.Fatal("original foreground result duplicated terminal notification", v, err)
 	}

@@ -3,13 +3,19 @@ package jobs
 import (
 	"context"
 	"io"
-	"reflect"
 	"slices"
 	"testing"
 	"time"
 
 	"ttc/internal/capture"
 )
+
+func addOrderFixture(m *Manager, j *job) {
+	m.jobs[j.view.ID] = j
+	if j.view.Status == "running" {
+		m.active[j.view.ID] = j
+	}
+}
 
 func TestLiveStableStartOrderAndSnapshotListsKeepIDOrder(t *testing.T) {
 	m := New(context.Background(), nil)
@@ -23,14 +29,15 @@ func TestLiveStableStartOrderAndSnapshotListsKeepIDOrder(t *testing.T) {
 		at := base.Add(fixture.delta)
 		done := make(chan struct{})
 		close(done)
-		m.jobs[fixture.id] = &job{
+		addOrderFixture(m, &job{
 			ctx:       m.ctx,
 			startedAt: at,
 			view:      Snapshot{ID: fixture.id, Owner: "main", Status: fixture.status, StartedAt: at.Format(time.RFC3339Nano)},
 			stdout:    m.pool.NewBuffer(capture.CallLimit / 2), stderr: m.pool.NewBuffer(capture.CallLimit / 2),
 			cancel: func() {}, done: done,
-		}
+		})
 	}
+	addOrderFixture(m, &job{view: Snapshot{ID: "hidden", Kind: "list", Status: "completed", Owner: "main"}})
 	ids := func(snapshots []Snapshot) []string {
 		out := make([]string, len(snapshots))
 		for i, v := range snapshots {
@@ -41,15 +48,16 @@ func TestLiveStableStartOrderAndSnapshotListsKeepIDOrder(t *testing.T) {
 	for refresh := range 100 {
 		m.jobs["z"].stdout.Write([]byte("output"))
 		m.jobs["c"].view.Label = "refreshed label"
-		if got := ids(m.Live()); !reflect.DeepEqual(got, []string{"z", "b", "c", "a"}) {
+		if got := ids(m.Live()); !slices.Equal(got, []string{"z", "b", "c", "a"}) {
 			t.Fatalf("refresh %d reordered jobs: %v", refresh, got)
 		}
 	}
-	if got := ids(m.List("main", false)); !reflect.DeepEqual(got, []string{"a", "b", "c", "z"}) {
-		t.Fatal("List no longer uses ID order", got)
+	want := []string{"a", "b", "c", "f", "z"}
+	if got := m.ListPreviews("main"); !slices.Equal(ids(got), want) || got[4].Stdout == "" {
+		t.Fatal("unexpected preview inventory", got)
 	}
-	if got := ids(m.Metadata("main")); !reflect.DeepEqual(got, []string{"a", "b", "c", "f", "z"}) {
-		t.Fatal("Metadata no longer uses ID order", got)
+	if got := m.Metadata("main"); !slices.Equal(ids(got), want) || got[4].Stdout != "" {
+		t.Fatal("unexpected metadata inventory", got)
 	}
 }
 
@@ -76,29 +84,35 @@ func TestListMetadataNewestSchedulerChangeFirst(t *testing.T) {
 	} {
 		done := make(chan struct{})
 		close(done)
-		m.jobs[fixture.id] = &job{
+		addOrderFixture(m, &job{
 			ctx: m.ctx, cancel: func() {}, done: done,
 			startedAt: fixture.started, finishedAt: fixture.finished,
 			view: Snapshot{ID: fixture.id, Kind: fixture.kind, Status: fixture.status, Owner: "main", StartedAt: format(fixture.started), FinishedAt: format(fixture.finished)},
-		}
+		})
 	}
 	for _, tc := range []struct {
 		kind    string
-		all     bool
+		state   string
 		wantIDs []string
 	}{
-		{"", false, []string{"b", "c", "r"}},
-		{"", true, []string{"f", "q", "b", "c", "t", "r"}},
-		{"shell", false, []string{"b", "r"}},
-		{"subagent", true, []string{"c", "t"}},
+		{"", "", []string{"b", "c", "r"}},
+		{"", "all", []string{"f", "q", "b", "c", "t", "r"}},
+		{"shell", "running", []string{"b", "r"}},
+		{"subagent", "all", []string{"c", "t"}},
+		{"", "unread", []string{"f", "q", "t"}},
+		{"shell", "unread", []string{"f", "q"}},
 	} {
 		for _, details := range []bool{false, true} {
 			var gotIDs []string
-			for _, v := range m.ListMetadata("main", tc.kind, tc.all, details) {
+			list, err := m.ListMetadata("main", ListOptions{Kind: tc.kind, State: tc.state, Details: details})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, v := range list {
 				gotIDs = append(gotIDs, v.ID)
 			}
 			if !slices.Equal(gotIDs, tc.wantIDs) {
-				t.Errorf("ListMetadata(kind=%q, all=%v, details=%v) = %v, want %v", tc.kind, tc.all, details, gotIDs, tc.wantIDs)
+				t.Errorf("ListMetadata(kind=%q, state=%q, details=%v) = %v, want %v", tc.kind, tc.state, details, gotIDs, tc.wantIDs)
 			}
 		}
 	}
@@ -112,11 +126,11 @@ func TestLaunchTimestampRetainsPrecision(t *testing.T) {
 		return TaskResult{}, ctx.Err()
 	}
 	before := time.Now().UTC()
-	task, err := m.StartTask("main", TaskOptions{Kind: "subagent", Label: "task", Background: true}, worker)
+	task, err := m.startTaskID("main", TaskOptions{Kind: "subagent", Label: "task", Background: true}, worker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	shell, err := m.Start("main", "sleep 10", t.TempDir(), 0, true, true, capture.OutputOptions{}, "")
+	shell, err := launchID(m.LaunchShell("main", ShellOptions{Command: "sleep 10", Workdir: t.TempDir(), Strict: true, Background: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,9 +156,9 @@ func TestCompletionTimestampRetainsPrecision(t *testing.T) {
 		var id string
 		var err error
 		if kind == "shell" {
-			id, err = m.Start("main", "true", t.TempDir(), 0, true, true, capture.OutputOptions{}, "")
+			id, err = launchID(m.LaunchShell("main", ShellOptions{Command: "true", Workdir: t.TempDir(), Strict: true, Background: true}))
 		} else {
-			id, err = m.StartTask("main", TaskOptions{Kind: "subagent", Label: "task", Background: true}, func(context.Context, io.Writer, io.Writer) (TaskResult, error) {
+			id, err = m.startTaskID("main", TaskOptions{Kind: "subagent", Label: "task", Background: true}, func(context.Context, io.Writer, io.Writer) (TaskResult, error) {
 				return TaskResult{}, nil
 			})
 		}

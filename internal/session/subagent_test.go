@@ -253,7 +253,7 @@ func TestBackgroundChildFrozenSelectionAcrossCompaction(t *testing.T) {
 		t.Fatal("compaction did not continue")
 	}
 	close(release)
-	list := r.jobs().List("main", true)
+	list := r.JobMetadata()
 	if len(list) != 1 {
 		t.Fatal(list)
 	}

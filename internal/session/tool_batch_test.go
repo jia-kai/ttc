@@ -578,7 +578,7 @@ func testChildParallelAdmissionAndSlotRelease(t *testing.T, asides int) {
 		t.Fatal(records, err)
 	}
 	receive(t, started)
-	if len(r.jobs().List("main", false)) != maxChildSlots {
+	if len(r.LiveJobs()) != maxChildSlots {
 		t.Fatal("released slot did not admit exactly one child")
 	}
 }

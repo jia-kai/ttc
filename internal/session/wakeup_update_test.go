@@ -138,6 +138,33 @@ func TestWakeupUpdateToolValidation(t *testing.T) {
 	}
 }
 
+func TestWakeupCancelRejectsEmptySuppliedIdentity(t *testing.T) {
+	r, states := timerInspectionFixture(t)
+	initial, err := r.timers.schedule(wakeupSchedule{Name: "check", Message: "keep"}, "main", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	timerState(t, states)
+
+	record := r.Tools.Invoke(context.Background(), tool.Execution{Actor: "main", CallID: "timer-call"}, "wakeup_cancel", []byte(`{"wakeup_id":"","name":"check"}`))
+	var result map[string]any
+	if err := json.Unmarshal(record.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["ok"] != false {
+		t.Fatalf("accepted conflicting empty identity: %#v", result)
+	}
+	current := r.timers.list()[0]
+	if current.ID != initial.ID || current.Status != "scheduled" {
+		t.Fatalf("invalid cancellation changed reminder: %+v", current)
+	}
+	select {
+	case v := <-states:
+		t.Fatalf("invalid cancellation published state: %+v", v)
+	default:
+	}
+}
+
 func TestWakeupUpdateReadyOldTimerDoesNotFire(t *testing.T) {
 	// Hold the mutation lock across the old deadline. Update it before allowing
 	// the worker to commit; even a ready old timer must respect the new deadline.

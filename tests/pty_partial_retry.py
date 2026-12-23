@@ -19,6 +19,8 @@ from scratch import private_scratch
 from mock_naming import respond_to_naming
 from model_schema import scalar_field, successful_builtin_outputs
 
+RECOVERY_MARKER = 'Your previous reply was interrupted'
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -85,7 +87,7 @@ def main():
                 elif step == 3:
                     assert result.read_text() == 'after\n'
                     warnings = [item for item in body['input'] if item.get('role') == 'developer'
-                                and 'TTC is retrying' in item['content'][0]['text']]
+                                and RECOVERY_MARKER in item['content'][0]['text']]
                     assert len(warnings) == 1, 'missing or duplicate recovery warning'
                     warning = warnings[0]['content'][0]['text']
                     assert 'Do not restart the task' in warning
@@ -161,7 +163,9 @@ def main():
             assert [row[1] for row in rows] == ['completed', 'failed', 'completed'], rows
             assert 'interrupted' in json.loads(rows[1][2])[0]['error']
             assert db.execute('SELECT count(*) FROM tool_calls').fetchone()[0] == 1
-            warning, visible = db.execute("SELECT content_json,model_visible FROM entries WHERE role='developer' AND json_extract(content_json,'$.content') LIKE '%TTC is retrying%'").fetchone()
+            warning, visible = db.execute(
+                "SELECT content_json,model_visible FROM entries WHERE role='developer' "
+                "AND json_extract(content_json,'$.content') LIKE ?", (f'%{RECOVERY_MARKER}%',)).fetchone()
             warning = json.loads(warning)
             assert visible and warning['type'] == 'runtime_instruction' and warning['request_id'] == rows[1][0]
             assert 'role' not in warning and 'runtime' not in warning

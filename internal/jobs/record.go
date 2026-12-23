@@ -34,7 +34,7 @@ func prepareShellRecord(cmd *exec.Cmd, j *job) (*shellRecord, error) {
 	record := &shellRecord{dir: j.view.RecordDir, pipes: pipes, recorder: recorder}
 	j.recordLogs = new(recordLogs)
 	for _, name := range []string{runlog.Stdout, runlog.Stderr} {
-		file, err := j.recordLog(name).Open(filepath.Join(record.dir, name))
+		file, err := j.recordLogs.stream(name).Open(filepath.Join(record.dir, name))
 		if err != nil {
 			return record, err
 		}
@@ -45,15 +45,15 @@ func prepareShellRecord(cmd *exec.Cmd, j *job) (*shellRecord, error) {
 	return record, nil
 }
 
-func (j *job) recordLog(stream string) *capture.FileLog {
+func (logs *recordLogs) stream(stream string) *capture.FileLog {
 	if stream == runlog.Stderr {
-		return &j.recordLogs.stderr
+		return &logs.stderr
 	}
-	return &j.recordLogs.stdout
+	return &logs.stdout
 }
 
 func (j *job) recordTail(ctx context.Context, dir, stream string, limit int) (text string, omitted bool, err error) {
-	file, err := j.recordLog(stream).Open(filepath.Join(dir, stream))
+	file, err := j.recordLogs.stream(stream).Open(filepath.Join(dir, stream))
 	if err != nil {
 		return "", false, err
 	}
@@ -67,18 +67,6 @@ func (r *shellRecord) start() {
 	r.pipes.Start(out, errout)
 }
 
-type recordedPreview struct {
-	stdout, stderr capture.Selection
-}
-
-func (p recordedPreview) apply(view Snapshot) Snapshot {
-	view.Stdout, view.Stderr = p.stdout.Output, p.stderr.Output
-	view.StdoutSelection, view.StderrSelection = &p.stdout, &p.stderr
-	view.StdoutTruncated = p.stdout.OmittedBytes > 0 || p.stdout.CleaningError != ""
-	view.Truncated = view.StdoutTruncated || p.stderr.OmittedBytes > 0 || p.stderr.CleaningError != ""
-	return view
-}
-
 func (j *job) recordTailOptions(limit int) capture.OutputOptions {
 	options := capture.OutputOptions{Mode: "tail", Bytes: limit}
 	if j.output != nil {
@@ -87,12 +75,12 @@ func (j *job) recordTailOptions(limit int) capture.OutputOptions {
 	return options
 }
 
-func (j *job) selectRecordOutput(ctx context.Context, dir string, options capture.OutputOptions) recordedPreview {
-	stdout, outErr := j.recordLog(runlog.Stdout).Open(filepath.Join(dir, runlog.Stdout))
+func (j *job) selectRecordOutput(ctx context.Context, dir string, options capture.OutputOptions) outputPreview {
+	stdout, outErr := j.recordLogs.stream(runlog.Stdout).Open(filepath.Join(dir, runlog.Stdout))
 	if stdout != nil {
 		defer stdout.Close()
 	}
-	stderr, errErr := j.recordLog(runlog.Stderr).Open(filepath.Join(dir, runlog.Stderr))
+	stderr, errErr := j.recordLogs.stream(runlog.Stderr).Open(filepath.Join(dir, runlog.Stderr))
 	if stderr != nil {
 		defer stderr.Close()
 	}
@@ -103,7 +91,7 @@ func (j *job) selectRecordOutput(ctx context.Context, dir string, options captur
 	if errErr != nil {
 		b.CleaningError = errErr.Error()
 	}
-	return recordedPreview{stdout: a, stderr: b}
+	return outputPreview{stdout: a, stderr: b}
 }
 
 func (r *shellRecord) launchFailed(view Snapshot, launchErr error) error {

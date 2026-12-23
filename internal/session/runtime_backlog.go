@@ -19,11 +19,18 @@ type runtimeNoticeBacklog struct {
 	first, last *runtimeNoticeRef
 	sources     map[int64]*runtimeNoticeRef
 	timers      map[string]*runtimeNoticeRef
+	completions int // Group waits ignore these without scanning or consuming the backlog.
+}
+
+type noticeKind struct {
+	TimerID string `json:"wakeup_id"`
+	Type    string `json:"type"`
 }
 
 type runtimeNoticeRef struct {
 	seq        int64
 	timerID    string
+	completion bool
 	prev, next *runtimeNoticeRef
 }
 
@@ -35,7 +42,8 @@ func (q *runtimeNoticeBacklog) len() int { return len(q.sources) }
 // Timers retain only their newest source, at that source's position rather than
 // the first firing's position. Otherwise a recent firing could jump older
 // sources across a bounded admission boundary. Stale firings cannot replace it.
-func (q *runtimeNoticeBacklog) enqueue(seq int64, timerID string) error {
+func (q *runtimeNoticeBacklog) enqueue(seq int64, kind noticeKind) error {
+	timerID := kind.TimerID
 	if seq <= 0 {
 		return errors.New(prompts.SessionNotificationSource)
 	}
@@ -49,6 +57,10 @@ func (q *runtimeNoticeBacklog) enqueue(seq int64, timerID string) error {
 		q.remove(old)
 	}
 	node := &runtimeNoticeRef{seq: seq, timerID: timerID}
+	if kind.Type == "job_exit" || kind.Type == "child_turn_finished" {
+		node.completion = true
+		q.completions++
+	}
 	previous := q.last
 	for previous != nil && previous.seq > seq {
 		previous = previous.prev
@@ -79,6 +91,9 @@ func (q *runtimeNoticeBacklog) enqueue(seq int64, timerID string) error {
 }
 
 func (q *runtimeNoticeBacklog) remove(node *runtimeNoticeRef) {
+	if node.completion {
+		q.completions--
+	}
 	if node.prev == nil {
 		q.first = node.next
 	} else {

@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"ttc/internal/capture"
 	"ttc/internal/lsp"
 )
 
@@ -38,7 +37,7 @@ func TestLSPJobsOwnProtocolAndCancelQueries(t *testing.T) {
 	}
 	m := New(context.Background(), nil)
 	defer m.Close()
-	id, err := m.StartLSP("main/child", serverCommand(t), root, 0, true, capture.OutputOptions{}, "")
+	id, err := launchID(m.LaunchShell("main/child", ShellOptions{Command: serverCommand(t), Workdir: root, Strict: true, LSP: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +75,7 @@ func TestLSPJobsOwnProtocolAndCancelQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Stop must interrupt a request stalled waiting for the server.
-	id, err = m.StartLSP("main", "TTC_LSP_MODE=slow "+serverCommand(t), root, 0, true, capture.OutputOptions{}, "")
+	id, err = launchID(m.LaunchShell("main", ShellOptions{Command: "TTC_LSP_MODE=slow " + serverCommand(t), Workdir: root, Strict: true, LSP: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +130,7 @@ func TestStatePublicationPrecedesWorkerAndWait(t *testing.T) {
 		}
 	}
 	for _, background := range []bool{false, true} {
-		id, err := m.Start("main", "true", t.TempDir(), time.Second, true, background, capture.OutputOptions{}, "")
+		id, err := launchID(m.LaunchShell("main", ShellOptions{Command: "true", Workdir: t.TempDir(), Timeout: time.Second, Strict: true, Background: background}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,7 +139,7 @@ func TestStatePublicationPrecedesWorkerAndWait(t *testing.T) {
 		}
 		check(id)
 	}
-	id, err := m.StartTask("main", TaskOptions{Kind: "subagent", Label: "test", Background: true}, func(ctx context.Context, out, stderr io.Writer) (TaskResult, error) {
+	id, err := m.startTaskID("main", TaskOptions{Kind: "subagent", Label: "test", Background: true}, func(ctx context.Context, out, stderr io.Writer) (TaskResult, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if len(states) != 3 {
@@ -155,7 +154,7 @@ func TestStatePublicationPrecedesWorkerAndWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(id)
-	id, err = m.StartLSP("main", serverCommand(t), t.TempDir(), 0, true, capture.OutputOptions{}, "")
+	id, err = launchID(m.LaunchShell("main", ShellOptions{Command: serverCommand(t), Workdir: t.TempDir(), Strict: true, LSP: true}))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -322,7 +322,7 @@ func TestChildSteerDeliveryReportFailureRollsBackAdmission(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
 	seedRuntime(t, r, "parent")
-	grant, err := r.jobs().StartTask("main", jobs.TaskOptions{Kind: "fixture"}, func(context.Context, io.Writer, io.Writer) (jobs.TaskResult, error) { return jobs.TaskResult{}, nil })
+	grant, err := startTaskID(r.jobs(), "main", jobs.TaskOptions{Kind: "fixture"}, func(context.Context, io.Writer, io.Writer) (jobs.TaskResult, error) { return jobs.TaskResult{}, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

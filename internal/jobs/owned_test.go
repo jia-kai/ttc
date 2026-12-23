@@ -12,7 +12,7 @@ func TestOwnedCleanupJoinsPublicationAndClosesRegistration(t *testing.T) {
 	m := New(context.Background(), func(Snapshot) { close(notifying); <-release })
 	defer m.Close()
 	m.BeginOwned("main/child")
-	id, err := m.StartTask("main/child", TaskOptions{Kind: "fixture", Background: true}, func(ctx context.Context, _, _ io.Writer) (TaskResult, error) { return TaskResult{}, nil })
+	id, err := m.startTaskID("main/child", TaskOptions{Kind: "fixture", Background: true}, func(ctx context.Context, _, _ io.Writer) (TaskResult, error) { return TaskResult{}, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

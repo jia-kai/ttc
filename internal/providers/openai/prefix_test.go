@@ -112,6 +112,7 @@ func TestNativePrefixFreezesPriorWireItems(t *testing.T) {
 func TestNativePrefixRejectsDivergence(t *testing.T) {
 	a := &Adapter{}
 	base := tokenRequest("first", "second")
+	base.CacheKey = "shared"
 	base.Tools = []llm.ToolDefinition{{Name: "read", Parameters: json.RawMessage(`{"type":"object"}`)}}
 	prior := estimated(t, a, base).Prepared
 	for _, tc := range []struct {
@@ -126,6 +127,7 @@ func TestNativePrefixRejectsDivergence(t *testing.T) {
 		{"effort", "configuration changed", func(r *llm.Request) { r.Selection.Variant = "high" }},
 		{"system", "configuration changed", func(r *llm.Request) { r.System += "new" }},
 		{"conversation", "configuration changed", func(r *llm.Request) { r.ConversationID += "new" }},
+		{"cache key", "configuration changed", func(r *llm.Request) { r.CacheKey += "new" }},
 		{"tools", "configuration changed", func(r *llm.Request) { r.Tools = nil }},
 		{"foreign", "foreign prepared input", func(r *llm.Request) { r.Prefix = foreignPreparedInput{} }},
 		{"both handles", "both prefix and prepared", func(r *llm.Request) { r.Prepared = prior }},

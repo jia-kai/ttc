@@ -22,7 +22,7 @@ func fixture(t *testing.T) string {
 		"prompt/compaction.md":            "Summarize.\n",
 		"prompt/compaction-messages.yaml": fixtureCompactionFocus,
 		"prompt/naming.md":                "Name it.\r\n\n",
-		"prompt/tools.yaml":               "read:\n  description: Read a file.\n  notes:\n    missing: Try another path.\n",
+		"prompt/tools.yaml":               "read:\n  description: Read a file. {{role}}\n  notes:\n    role_main: Main.\n    role_child: Child.\n",
 		"prompt/runtime.yaml":             "RuntimeWarning: 'Synthetic warning: %s'\n",
 		"prompt/tool-messages.yaml":       "ToolMissing: Synthetic missing input.\n",
 		"internal/tool/register.go":       "package tool\nfunc setup() { Register(r, \"read\", description, properties) }\n",
@@ -59,7 +59,10 @@ func TestGenerationPreservesTextAndIsDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(first, []byte(`"Stable instructions.\r\n\n"`)) || !bytes.Contains(first, []byte(`"Try another path."`)) || !bytes.Contains(first, []byte(`const RuntimeWarning = "Synthetic warning: %s"`)) || !bytes.Contains(first, []byte(`const Child = "Child instructions.\n"`)) || !bytes.Contains(first, []byte(`const ChildMessageNonempty = "message must be nonempty UTF-8"`)) {
+	if !bytes.Contains(first, []byte(`Description: "Read a file. Main.", ChildDescription: "Read a file. Child."`)) || bytes.Contains(first, []byte("Notes:")) {
+		t.Fatal("expected only assembled tool descriptions", string(first))
+	}
+	if !bytes.Contains(first, []byte(`"Stable instructions.\r\n\n"`)) || !bytes.Contains(first, []byte(`const RuntimeWarning = "Synthetic warning: %s"`)) || !bytes.Contains(first, []byte(`const Child = "Child instructions.\n"`)) || !bytes.Contains(first, []byte(`const ChildMessageNonempty = "message must be nonempty UTF-8"`)) {
 		t.Fatal("lost original text", string(first))
 	}
 	if !bytes.Contains(first, []byte(`const Naming = "Name it.\r\n\n"`)) {
@@ -132,7 +135,11 @@ func TestInvalidAssetsLeaveOutputUntouched(t *testing.T) {
 		{"extra tool", "prompt/tools.yaml", "write:\n  description: Write.\nread:\n  description: Read.\n", "unregistered"},
 		{"unknown field", "prompt/tools.yaml", "read:\n  description: Read.\n  typo: bad\n", "field typo"},
 		{"empty description", "prompt/tools.yaml", "read:\n  description: ''\n", "empty/invalid"},
-		{"empty note", "prompt/tools.yaml", "read:\n  description: Read.\n  notes:\n    missing: ''\n", "invalid note"},
+		{"result note", "prompt/tools.yaml", "read:\n  description: Read.\n  notes:\n    missing: Try another path.\n", "field missing"},
+		{"empty note", "prompt/tools.yaml", "read:\n  description: Read. {{role}}\n  notes:\n    role_main: Main.\n    role_child: '  '\n", "requires role_main and role_child"},
+		{"missing role", "prompt/tools.yaml", "read:\n  description: Read. {{role}}\n  notes:\n    role_main: Main.\n", "requires role_main and role_child"},
+		{"unused role", "prompt/tools.yaml", "read:\n  description: Read.\n  notes:\n    role_child: Child.\n", "unused role notes"},
+		{"unknown placeholder", "prompt/tools.yaml", "read:\n  description: Read. {{other}}\n", "unresolved placeholder"},
 		{"duplicate", "prompt/tools.yaml", "read:\n  description: Read.\nread:\n  description: Other.\n", "already defined"},
 		{"multiple documents", "prompt/tools.yaml", "read:\n  description: Read.\n---\n{}\n", "exactly one"},
 		{"obsolete naming yaml", "prompt/naming.yaml", "text: Name.\noutput_tokens: 32\ntimeout_seconds: 15\n", "unsupported prompt asset naming.yaml"},

@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"ttc/internal/capture"
 	contextbuild "ttc/internal/context"
 	"ttc/internal/historytest"
+	"ttc/internal/jobs"
 	"ttc/internal/llm"
 	"ttc/internal/render"
 	"ttc/internal/resultdelivery"
@@ -101,6 +101,41 @@ func TestToolResultDeliveryPreservesExecutionAndSuppressesNativeFiles(t *testing
 	}
 	if len(original.Files) != 1 || !strings.Contains(delivery.Text, "Native attachments withheld: 1") {
 		t.Fatal("execution evidence or attachment count lost")
+	}
+}
+
+func TestWithheldJobResultPreservesHandleNotReceipt(t *testing.T) {
+	r, _ := runtimeFixture(t, nil)
+	original := r.Tools.Invoke(t.Context(), tool.Execution{Actor: "main"}, "shell", []byte(`{"command":"printf complete"}`))
+	if original.JobReceipt == nil {
+		t.Fatal(string(original.Result))
+	}
+	withheld, delivery := testDelivery(t, &toolResultBudget{limit: 1}, original)
+	if withheld.JobReceipt != nil || !strings.Contains(delivery.Text, "job_id:") {
+		t.Fatalf("withheld output must keep only the handle: %s", delivery.Text)
+	}
+	visible, _ := testDelivery(t, &toolResultBudget{limit: 4096}, original)
+	if visible.JobReceipt != original.JobReceipt {
+		t.Fatal("lost receipt for complete delivery")
+	}
+}
+
+func TestToolResultDeliveryKeepsJobListSnapshot(t *testing.T) {
+	original := tool.Record{
+		Name:      "job_list",
+		Arguments: json.RawMessage(`{}`),
+		Result:    json.RawMessage(`{"ok":true,"jobs":[{"job_id":"job_inline"}],"omitted_count":17,"list_job_id":"job_snapshot"}`),
+	}
+	withheld, delivery := testDelivery(t, &toolResultBudget{limit: 1}, original)
+	var notice struct {
+		ID      string `json:"list_job_id"`
+		Omitted int    `json:"omitted_count"`
+	}
+	if err := json.Unmarshal(withheld.Result, &notice); err != nil || notice.ID != "job_snapshot" || notice.Omitted != 17 {
+		t.Fatal(string(withheld.Result), err)
+	}
+	if delivery.Overflow == nil || !strings.Contains(delivery.Text, "list_job_id: job_snapshot") || !strings.Contains(delivery.Text, "omitted_count: 17") {
+		t.Fatal(delivery.Text)
 	}
 }
 
@@ -287,7 +322,7 @@ func TestToolDeliveryCompactsEarlierHistoryBeforeFreshBatch(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			job, err := r.jobs().Start("main", "sleep 30", r.Workspace.Root, 0, true, true, capture.OutputOptions{}, "unrelated work")
+			job, err := launchID(r.jobs().LaunchShell("main", jobs.ShellOptions{Command: "sleep 30", Workdir: r.Workspace.Root, Strict: true, Background: true, Label: "unrelated work"}))
 			if err != nil {
 				t.Fatal(err)
 			}

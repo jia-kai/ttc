@@ -43,7 +43,7 @@ func TestRetainedChildAdmissionFailurePreservesIdleState(t *testing.T) {
 	}
 	requireChildLifecycle(t, first, "completed", "idle")
 	id := first["child_id"].(string)
-	_, err := r.jobs().StartTask(id, jobs.TaskOptions{Kind: "fixture", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
+	_, err := startTaskID(r.jobs(), id, jobs.TaskOptions{Kind: "fixture", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
 		<-ctx.Done()
 		return jobs.TaskResult{}, ctx.Err()
 	})
@@ -121,7 +121,7 @@ func TestStopChildSweepsOwnedJobsAfterLateClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owned, err := r.jobs().StartTask(id, jobs.TaskOptions{Kind: "fixture", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
+	owned, err := startTaskID(r.jobs(), id, jobs.TaskOptions{Kind: "fixture", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
 		<-ctx.Done()
 		return jobs.TaskResult{}, ctx.Err()
 	})
@@ -132,7 +132,7 @@ func TestStopChildSweepsOwnedJobsAfterLateClose(t *testing.T) {
 	child := &codingChild{id: id, label: "late close", state: "running", turn: turn, assignment: assignment}
 	ready := make(chan struct{})
 	workerErr := make(chan error, 1)
-	job, err := r.jobs().StartTask(id, jobs.TaskOptions{Kind: "subagent", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
+	job, err := startTaskID(r.jobs(), id, jobs.TaskOptions{Kind: "subagent", Background: true}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
 		<-ready
 		// Model a successful persistent worker that already decided not to clean
 		// up owned jobs. StopChild sets closing after that decision but before

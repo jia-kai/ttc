@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"ttc/internal/history"
@@ -87,6 +88,15 @@ func (child *codingChild) view() tool.ChildView {
 	return tool.ChildView{ID: child.id, Label: child.label, Easy: child.easy, ChildState: child.state, AssignmentStatus: status, TurnID: child.turn, JobID: child.job}
 }
 
+// Expose the child's own lifecycle but not the parent's display label.
+func childViewFor(actor string, view tool.ChildView) (tool.ChildView, bool) {
+	if actor == "main" {
+		return view, true
+	}
+	view.Label = ""
+	return view, actor == view.ID
+}
+
 // ChildViews returns current coding contexts, including idle contexts. Children
 // cannot inspect sibling contexts; the main actor sees all of them.
 func (r *Runtime) ChildViews(actor string) []tool.ChildView {
@@ -94,8 +104,8 @@ func (r *Runtime) ChildViews(actor string) []tool.ChildView {
 	defer r.coordinator.childMu.Unlock()
 	out := []tool.ChildView{}
 	for _, child := range r.coordinator.children {
-		if actor == "main" || actor == child.id {
-			out = append(out, child.view())
+		if view, ok := childViewFor(actor, child.view()); ok {
+			out = append(out, view)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -126,13 +136,14 @@ func (r *Runtime) StopChild(ctx context.Context, actor, id string) (any, error) 
 		r.coordinator.childMu.Lock()
 		child.state = "closed"
 		view := child.view()
-		if err := r.publishChild(view); err != nil {
-			r.coordinator.childMu.Unlock()
-			return nil, err
-		}
+		// Teardown is irreversible, even if the history write fails.
+		err := r.publishChild(view)
 		delete(r.coordinator.children, id)
 		r.jobs().ClearReadGrants(id)
 		r.coordinator.childMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
 		return view, nil
 	}
 	if job == "" {
@@ -226,7 +237,7 @@ func (r *Runtime) finishChild(child *codingChild, task childTask, err error) err
 		}
 		commitErr = r.publishChildLocked(child.view())
 		if commitErr == nil && task.assignment.background {
-			commitErr = r.queueCommittedNotificationLocked(id)
+			commitErr = r.queueCommittedNotificationLocked(id, noticeKind{Type: finish.Type})
 		}
 	}
 	if commitErr != nil {
@@ -334,6 +345,16 @@ func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm
 		if cm != nil {
 			input = append(input, *cm)
 		}
+		var reminder *llm.Message
+		question := task.pendingAsideQuestion()
+		if question != nil {
+			input = append(input, *question)
+		} else if !task.aside {
+			reminder = r.jobReminderLocked(task.actor, time.Now(), notices)
+			if reminder != nil {
+				input = append(input, *reminder)
+			}
+		}
 		request := task.input
 		request.Messages = input
 		prepared, estimate, nextPrefix, e := r.prepareContinuation(ctx, request, prefix)
@@ -347,7 +368,7 @@ func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm
 		}
 		admitted.Admission, e = r.Store.AdmitRequest(history.RequestAdmission{
 			SessionID: r.Current(), TurnID: task.turn, Actor: task.actor, Selection: task.input.Selection,
-			Context: cm, Notices: notices, ChildInput: messages,
+			Context: cm, Instruction: reminder, Notices: notices, ChildInput: messages, AsideQuestion: question,
 		})
 		if e == nil {
 			prepared.Messages, e = projectInputMessages(task.input.Selection, admitted.Messages)
@@ -355,6 +376,9 @@ func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm
 				return e
 			}
 			admitted.input = prepared
+			if reminder != nil {
+				r.lastJobReminder[task.actor] = time.Now()
+			}
 			if task.assignment != nil {
 				r.jobs().AddReadGrants(task.actor, task.assignment.initialReadGrants)
 				task.assignment.initialReadGrants = nil
@@ -368,7 +392,7 @@ func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm
 			}
 			next = candidate
 			for _, notice := range admitted.Notifications {
-				if err := r.enqueueMainNotificationLocked(notice.EventSeq, ""); err != nil {
+				if err := r.enqueueMainNotificationLocked(notice.EventSeq, noticeKind{}); err != nil {
 					r.orderError = errors.Join(r.orderError, err)
 					return err
 				}

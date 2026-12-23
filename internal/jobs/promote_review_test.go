@@ -7,8 +7,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"ttc/internal/capture"
 )
 
 func TestPromotedWaitJoinsTerminalPublication(t *testing.T) {
@@ -25,7 +23,7 @@ func TestPromotedWaitJoinsTerminalPublication(t *testing.T) {
 	defer m.Close()
 	defer unblock()
 	root := t.TempDir()
-	id, err := m.Start("main", "while [ ! -e release ]; do sleep 0.01; done", root, 0, true, false, capture.OutputOptions{}, "")
+	id, err := launchID(m.LaunchShell("main", ShellOptions{Command: "while [ ! -e release ]; do sleep 0.01; done", Workdir: root, Strict: true}))
 	if err != nil {
 		t.Fatal(err)
 	}

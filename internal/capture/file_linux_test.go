@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"unsafe"
 )
 
 func fileFixture(t *testing.T, raw string) string {
@@ -188,6 +189,79 @@ func TestFileOutputSelectionMatchesFullRing(t *testing.T) {
 	gotA, _ = SelectFileOutput(ctx, stdout, nil, OutputOptions{})
 	if gotA.CleaningError == "" || gotA.OmittedBytes != int64(len(out)) {
 		t.Fatal(gotA)
+	}
+}
+
+func TestFileBoundedCheckpointsRebuildEvictedHistory(t *testing.T) {
+	ctx := context.Background()
+	span := strings.Repeat("x", 2*fileCheckpoints*cleanCheckpointBytes)
+	raw := span + "\x1b]0;hidden\x07ok\x1b]0;" + strings.Repeat("y", MaxCleanReplayBytes) + "\x07" + span + "end"
+	f, err := OpenFile(fileFixture(t, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	read := func(pos, limit int, want string) {
+		t.Helper()
+		page, err := f.ReadView(ctx, strconv.Itoa(pos), limit, true)
+		if err != nil || page.Output != want {
+			t.Fatalf("read at %d: got %q, %v; want %q", pos, page.Output, err, want)
+		}
+	}
+	read(len(raw)-3, 3, "end")
+	read(len(span)+4, 9, "ok")
+	cursor := strconv.Itoa(strings.IndexByte(raw, 'y') + MaxCleanReplayBytes - 1)
+	if _, err := f.ReadView(ctx, cursor, 1, true); !errors.Is(err, errCleanReplay) {
+		t.Fatalf("evicted long control: %v", err)
+	}
+	for _, idx := range []*fileIndex{f.log.latest, f.log.older} {
+		if idx == nil || cap(idx.ground) > fileCheckpoints || idx.ground[0] == 0 {
+			t.Fatalf("expected bounded, rolled checkpoint window: %+v", idx)
+		}
+	}
+	read(MaxCleanReplayBytes+1, 2, "xx")
+	read(len(raw)-3, 3, "end")
+}
+
+func TestFileSparseCheckpointsBackwardPaging(t *testing.T) {
+	// A sparse file gives predictable (all ground) offsets through compaction.
+	const size = fileSparseCheckpoints * fileSparseStride
+	path := fileFixture(t, "")
+	if err := os.Truncate(path, size); err != nil {
+		t.Fatal(err)
+	}
+	f, err := OpenFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	seek := func(pos int64) {
+		t.Helper()
+		got, err := f.groundBefore(t.Context(), pos)
+		if err != nil || got != pos-pos%cleanCheckpointBytes {
+			t.Fatalf("ground before %d: %d, %v", pos, got, err)
+		}
+	}
+	seek(size)
+	latest := f.log.latest
+	if latest.stride != 2*fileSparseStride || cap(latest.sparse) != fileSparseCheckpoints {
+		t.Fatalf("unexpected sparse stride %d, capacity %d", latest.stride, cap(latest.sparse))
+	}
+	for _, pos := range []int64{size/2 + 7, size/4 + 1, size/8 - 1, size / 2, 1} {
+		seek(pos)
+		if start := f.log.older.ground[0]; start != pos-pos%latest.stride {
+			t.Fatalf("seek %d rebuilt from %d, want nearest sparse checkpoint", pos, start)
+		}
+	}
+	if latest.indexed != size || f.log.older.sparse != nil {
+		t.Fatal("historical seek disturbed or duplicated append index")
+	}
+
+	// Include newCleanParser's fixed parameter and payload buffers.
+	window := unsafe.Sizeof(*latest) + unsafe.Sizeof(*latest.lexer) + unsafe.Sizeof(*latest.lexer.p) +
+		unsafe.Sizeof([32]int{}) + 1 + unsafe.Sizeof([fileCheckpoints]int64{})
+	if n := 2*window + unsafe.Sizeof([fileSparseCheckpoints]int64{}); n > FileIndexCharge {
+		t.Fatalf("retained index needs %d bytes, charge %d", n, FileIndexCharge)
 	}
 }
 

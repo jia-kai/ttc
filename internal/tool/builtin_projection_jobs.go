@@ -63,9 +63,11 @@ func projectJobList(p Projection) string {
 	var text resultText
 	if list, ok := projectionField[[]jobs.Metadata](p, "jobs"); ok {
 		fmt.Fprintf(&text, "jobs: %d", len(list))
+		text.section(p.FieldsText("omitted_count", "list_job_id"))
 		for _, job := range list {
-			fmt.Fprintf(&text, "\njob_id: %s  kind: %s  status: %s  label: ", job.ID, job.Kind, job.Status)
-			text.quoted(job.Label)
+			fmt.Fprintf(&text, "\njob_id: %s  kind: %s  status: %s", job.ID, job.Kind, job.Status)
+			text.rowString("label", job.Label)
+			text.rowFlag("unread", job.Unread)
 			if job.ExitCode != nil {
 				fmt.Fprintf(&text, "  exit_code: %d", *job.ExitCode)
 			}
@@ -73,12 +75,8 @@ func projectJobList(p Projection) string {
 			text.rowString("cancellation_reason", job.CancellationReason)
 			text.rowString("record_dir", job.RecordDir)
 			text.rowString("record_error", job.RecordError)
-			if job.Promoted {
-				text.WriteString("  promoted: true")
-			}
-			if job.ReadOnly {
-				text.WriteString("  read_only: true")
-			}
+			text.rowFlag("promoted", job.Promoted)
+			text.rowFlag("read_only", job.ReadOnly)
 			if job.Grep != nil {
 				raw, _ := json.Marshal(job.Grep) // This type contains only strings, integers, and booleans.
 				text.section("grep_origin: " + string(raw))
@@ -91,14 +89,18 @@ func projectJobList(p Projection) string {
 	if children, ok := projectionField[[]ChildView](p, "children"); ok {
 		text.section(fmt.Sprintf("children: %d", len(children)))
 		for _, child := range children {
-			fmt.Fprintf(&text, "\nchild_id: %s  child_turn_id: %s  job_id: %s  child_state: %s  assignment_status: %s  label: ", child.ID, child.TurnID, child.JobID, child.ChildState, child.AssignmentStatus)
-			text.quoted(child.Label)
-			if child.Easy {
-				text.WriteString("  easy: true")
-			}
+			fmt.Fprintf(&text, "\nchild_id: %s  child_turn_id: %s  job_id: %s  child_state: %s  assignment_status: %s", child.ID, child.TurnID, child.JobID, child.ChildState, child.AssignmentStatus)
+			text.rowString("label", child.Label)
+			text.rowFlag("easy", child.Easy)
 		}
 	}
 	return text.String()
+}
+
+func (t *resultText) rowFlag(key string, enabled bool) {
+	if enabled {
+		t.WriteString("  *" + key + "*")
+	}
 }
 
 func (t *resultText) rowString(key, value string) {

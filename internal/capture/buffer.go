@@ -3,12 +3,12 @@ package capture
 
 import (
 	"bytes"
+	"container/list"
 	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"ttc/internal/prompts"
@@ -20,49 +20,58 @@ const (
 	SharedLimit = 1 << 30
 )
 
-// Pool bounds the allocated capacity of all its output rings. When full it evicts
-// the least recently written ring; readers see the loss through Truncated.
-type Pool struct {
-	mu          sync.Mutex
-	limit, used int
-	clock       uint64
-	buffers     []*Buffer
-}
-
-// NewPool creates a runtime owner. Limits must leave room for two stream rings.
-func NewPool(limit int) *Pool {
-	if limit < 2 {
-		panic("capture pool limit must be at least two bytes")
-	}
-	return &Pool{limit: limit}
-}
-
 // Buffer is an io.Writer retaining the newest bytes. Its pool owns synchronization.
 type Buffer struct {
 	pool                *Pool
+	element             *list.Element // Individual ring membership only, never a group.
+	finished            bool          // Consumed by Release or Retain.
 	limit               int
 	data                []byte
 	start, size         int
 	total, droppedLines int64
 	totalLines          int64
-	last                uint64
 	truncated           bool
 	previewEnd          int64       // Absolute end of the last nonblank line; includes its terminating newline.
 	previewLineContent  bool        // Whether the current physical line has non-whitespace bytes.
 	clean               *cleanIndex // Bounded lexical restart index; never changes raw bytes.
 }
 
+// DescriptorCharge estimates the retained buffer and cleaning index in bytes,
+// excluding the ring allocation charged by Pool.Retain. Nil streams cost zero.
+func (b *Buffer) DescriptorCharge() int {
+	if b == nil {
+		return 0
+	}
+	b.pool.mu.Lock()
+	defer b.pool.mu.Unlock()
+	const header = 192
+	c := b.clean
+	if c == nil {
+		return header
+	}
+	// Two lexer/parser states with fixed parameter storage, plus slice headers.
+	return header + 1536 + cap(c.checkpoints)*8 + cap(c.lines)*16 + cap(c.prefix)
+}
+
 // NewBuffer allocates no payload until the first write. limit is in bytes and is
 // capped at half the shared pool to allow a ring to grow without exceeding it.
 func (p *Pool) NewBuffer(limit int) *Buffer {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	if limit < 1 {
 		panic("capture buffer limit must be positive")
 	}
-	b := &Buffer{pool: p, limit: min(limit, p.limit/2)}
-	p.buffers = append(p.buffers, b)
-	return b
+	return &Buffer{pool: p, limit: min(limit, p.limit/2)}
+}
+
+// Equals reports whether text is the entire original stream, without copying
+// or cleaning it. A lost prefix never counts as a match.
+func (b *Buffer) Equals(text string) bool {
+	b.pool.mu.Lock()
+	defer b.pool.mu.Unlock()
+	if b.truncated || b.size != len(text) {
+		return false
+	}
+	n := min(b.size, len(b.data)-b.start)
+	return string(b.data[b.start:b.start+n]) == text[:n] && string(b.data[:b.size-n]) == text[n:]
 }
 
 func (b *Buffer) at(i int) byte {
@@ -110,11 +119,28 @@ func (b *Buffer) drop(n int) {
 	}
 }
 
+// Touch promotes a pooled individual ring. Reads do not promote implicitly.
+func (b *Buffer) Touch() {
+	b.pool.mu.Lock()
+	defer b.pool.mu.Unlock()
+	b.touch()
+}
+
+func (b *Buffer) touch() {
+	if b.element != nil {
+		b.pool.allocated.MoveToBack(b.element)
+	}
+}
+
 // Write always accepts the entire input, dropping older data as necessary.
 func (b *Buffer) Write(input []byte) (int, error) {
 	p := b.pool
+	var callbacks []func()
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer func() { p.unlock(callbacks) }()
+	if b.finished {
+		panic("write to finished capture buffer")
+	}
 	n := len(input)
 	if n == 0 {
 		return 0, nil
@@ -136,8 +162,7 @@ func (b *Buffer) Write(input []byte) (int, error) {
 			}
 		}
 	}
-	p.clock++
-	b.last = p.clock
+	b.touch()
 	if len(input) > b.limit {
 		b.drop(b.size)
 		omitted := len(input) - b.limit
@@ -151,22 +176,9 @@ func (b *Buffer) Write(input []byte) (int, error) {
 	desired := min(b.limit, b.size+len(input))
 	if desired > len(b.data) {
 		capacity := min(b.limit, max(desired, max(4096, len(b.data)*2)))
-		for p.used+capacity > p.limit {
-			var victim *Buffer
-			for _, candidate := range p.buffers {
-				if candidate != b && len(candidate.data) > 0 && (victim == nil || candidate.last < victim.last) {
-					victim = candidate
-				}
-			}
-			if victim == nil {
-				panic("capture capacity invariant")
-			}
-			victim.drop(victim.size)
-			p.used -= len(victim.data)
-			victim.data = nil
-			victim.start = 0
-			victim.trimCleanIndex()
-		}
+		// Charge both allocations during growth. Each fits in half the pool,
+		// so eviction never reaches the writer at the back.
+		callbacks = p.makeRoom(capacity)
 		data := make([]byte, capacity)
 		if b.size > 0 {
 			first := copy(data, b.data[b.start:min(len(b.data), b.start+b.size)])
@@ -175,6 +187,9 @@ func (b *Buffer) Write(input []byte) (int, error) {
 		p.used += capacity - len(b.data)
 		b.data = data
 		b.start = 0
+		if b.element == nil {
+			b.element = p.allocated.PushBack(b)
+		}
 	}
 	if b.size+len(input) > b.limit {
 		b.drop(b.size + len(input) - b.limit)
@@ -395,38 +410,22 @@ func parseCursor(cursor string) (readCursor, error) {
 	}
 }
 
-// Release removes an unpublished buffer and its allocation from the pool.
-// Callers must ensure no writers or readers still use the buffer.
+// Release detaches a finished buffer from the pool. Repeated calls are safe.
+// Existing readers may finish with the retained data. No further writes are allowed.
 func (b *Buffer) Release() {
 	p := b.pool
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for i, candidate := range p.buffers {
-		if candidate == b {
-			copy(p.buffers[i:], p.buffers[i+1:])
-			p.buffers[len(p.buffers)-1] = nil
-			p.buffers = p.buffers[:len(p.buffers)-1]
-			p.used -= len(b.data)
-			b.data, b.clean = nil, nil
-			b.start, b.size = 0, 0
-			return
-		}
-	}
+	b.finished = true
+	b.detach()
 }
 
-// Clear releases every retained ring once its runtime has joined all writers.
-func (p *Pool) Clear() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, b := range p.buffers {
-		b.drop(b.size)
-		b.data = nil
-		b.start = 0
-		b.clean = nil
+// detach removes an allocated ring under the pool lock without dropping data.
+func (b *Buffer) detach() {
+	if b.element == nil {
+		return
 	}
-	p.used = 0
-	p.buffers = nil
+	b.pool.allocated.Remove(b.element)
+	b.element = nil
+	b.pool.used -= len(b.data)
 }
-
-// Stats reports retained allocation and configured shared limit, in bytes.
-func (p *Pool) Stats() (used, limit int) { p.mu.Lock(); defer p.mu.Unlock(); return p.used, p.limit }

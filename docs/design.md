@@ -22,13 +22,25 @@ behavior, [compaction](compaction.md) for context cuts, and
   cleanup, and managed subprocesses must stay in their process group.
 - Each child assignment closes registration, cancels and joins its owned work
   before publishing completion. A persistent child keeps conversation context,
-  not that assignment's jobs, observers or timers. Cleanup fences late events
-  against later assignments.
+  not running work or timers. Cleanup fences late events against later
+  assignments.
+- Listing, control and new waits use [job metadata](jobs.md). The manager
+  retains it for running jobs, the last 64 completions across all actors and
+  kinds (in commit order), and older unread jobs. Only a controller can
+  acknowledge a result, by delivery or explicit
+  [marking](tools.md#job_mark_read). Closing a child transfers reminder
+  responsibility to main, not ownership.
+- `job_read` and grep use an independent runtime-wide 1 GiB LRU cache keyed by
+  job ID. Read grants survive metadata eviction but pin neither metadata nor
+  content. File-backed entries charge only the reference size, so disk usage is
+  unbounded. Reference eviction or manager `Close` removes temporary list
+  snapshots, never user recordings. Compaction preserves both metadata and
+  cache; loading history restores neither.
 - [`tmux_run`](tools.md#tmux_run) uses an externally owned recorder. Its runtime
   watcher observes files; canceling the watcher never signals the workload.
   [`shell`](tools.md#shell) can use the same raw recorder but still owns its
-  process group. Preview truncation does not limit recorded `job_read` access.
-  Rail's separate sandbox supervisor and tmux registry do not restore TTC jobs.
+  process group. Preview limits do not restrict reads of recorded output. Rail's
+  separate sandbox supervisor and tmux registry do not restore TTC jobs.
 
 ## Message semantics
 
@@ -429,10 +441,11 @@ and
 
 - `/btw` freezes the latest balanced main request while busy, or current
   canonical history and model while idle. It inherits main instructions and
-  schema advertisements, then appends aside guidance, the question and a fresh
-  baseline. Advertisements do not grant execution: dispatch uses a read-only
-  registry. A separate prefix and cache identity prevent aside activity from
-  advancing main; provider measurement reuse need not imply an upstream hit.
+  schema advertisements, then appends aside guidance, a fresh runtime baseline
+  and the question. Advertisements do not grant execution: dispatch uses a
+  read-only registry. The aside inherits main's provider cache key at the fork
+  but owns its conversation ID, history and live prefix. It cannot advance
+  main's prefix, and sharing a key does not guarantee a cache hit.
 - Asides skip local capacity admission and automatic compaction, including after
   tools/recovery. They still validate input and enforce response limits.
   Provider rejection is shown in the aside result, not applied to main.

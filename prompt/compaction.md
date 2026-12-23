@@ -16,8 +16,8 @@ Use these headings when useful; omit empty sections:
 
 ## Goal and constraints
 
-State the active request, remaining requirements, constraints and unresolved
-questions. For a child or aside, preserve its assigned scope.
+State the active request, your assigned scope, remaining requirements,
+constraints and unresolved questions.
 
 ## Decisions
 

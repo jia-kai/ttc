@@ -81,7 +81,7 @@ func TestDisposableChildDeliversBoundedFinalAnswerAndStopsOwnedJobs(t *testing.T
 		t.Fatal("full immutable answer lost", err)
 	}
 	var shellStopped bool
-	for _, job := range r.jobs().List("main", true) {
+	for _, job := range r.JobMetadata() {
 		if job.Kind == "shell" {
 			shellStopped = job.Status == "cancelled"
 		}

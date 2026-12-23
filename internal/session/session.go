@@ -3,7 +3,6 @@ package session
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -18,7 +17,6 @@ import (
 	"ttc/internal/llm"
 	"ttc/internal/messagestream"
 	"ttc/internal/prompts"
-	"ttc/internal/render"
 	"ttc/internal/skills"
 	"ttc/internal/tool"
 	"ttc/internal/workspace"
@@ -100,12 +98,13 @@ type Runtime struct {
 	fatalCompaction   string     // Main context failure, including a failed invalidation write.
 	orderError        error      // Persistence failure prevents inference on an incomplete live snapshot.
 	publishedJobs     map[string]jobs.Snapshot
+	lastJobReminder   map[string]time.Time // orderMu; successful admissions only, per receiving actor.
 	publishedTimers   map[string]wakeup
 	publishedChildren map[string]tool.ChildView
 	actorAssignments  map[string]*childAssignment // orderMu; assignment-specific event delivery.
 	actorSignals      map[string]chan struct{}    // orderMu; event-driven inference resumption.
 	awaiting          map[string]bool             // orderMu; transient UI state, never restored.
-	awaitRequests     map[string]awaitRequest     // orderMu; consumed after sibling tool settlement.
+	awaitRequests     map[string]awaitRequest     // orderMu; registered through wakeup or cancellation.
 	activityStop      func()
 	routeMu           sync.RWMutex // Keeps child commits/file mutations within the current continuation.
 	current           string
@@ -170,96 +169,6 @@ func New(ctx context.Context, store *history.Store, w *workspace.Manager, p Infe
 	r.activityStop = r.startActivityRefresh()
 	return r, nil
 }
-
-func (r *Runtime) resetLiveWork() {
-	r.resetChildren()
-	r.orderMu.Lock()
-	r.publishedJobs = map[string]jobs.Snapshot{}
-	r.publishedTimers = map[string]wakeup{}
-	r.publishedChildren = map[string]tool.ChildView{}
-	r.actorAssignments = map[string]*childAssignment{}
-	r.actorSignals = map[string]chan struct{}{}
-	r.awaiting = map[string]bool{}
-	r.awaitRequests = map[string]awaitRequest{}
-	r.orderError = nil
-	r.notifications = runtimeNoticeBacklog{}
-	r.mainOutput = deliveredOutput{}
-	r.steers = nil
-	r.coordinator.mainAdmission = mainClosed
-	r.orderMu.Unlock()
-	r.mu.Lock()
-	r.fatalCompaction = ""
-	r.mainContext = contextCursor{}
-	r.mainInput = llm.Request{}
-	r.prefixTurn = ""
-	r.prefixSession, r.prefixTip = "", 0
-	r.generation++
-	r.mu.Unlock()
-	r.namingCtx, r.namingCancel = context.WithCancel(r.ctx)
-	r.namingDone = nil
-	r.Tools = tool.NewRegistry()
-	manager := jobs.New(r.ctx, func(v jobs.Snapshot) {
-		result, _ := json.Marshal(v)
-		// Summary identity is independent of inspection customization.
-		args, _ := json.Marshal(map[string]string{"label": v.Label})
-		md := render.Tool(v.Kind, args, result)
-		md.Detail = r.JobDetail(v.ID, "")
-		r.orderMu.Lock()
-		sessionID := r.Current()
-		entry, e := r.Store.Append(sessionID, "", v.Owner, "status", "", false, map[string]any{"type": "job_completion", "job": v, "markdown": md})
-		// Child assignments and asides have their own result delivery. Cleanup
-		// retains diagnostics without scheduling another model turn.
-		if e == nil && v.CancellationReason != "runtime_cleanup" && v.Kind != "subagent" && v.Kind != "btw" && r.ctx.Err() == nil {
-			e = r.queueActorNotificationLocked(v.Owner, jobExitContent(v))
-			if seen := r.actorOutputLocked(v.Owner); e == nil && seen != nil {
-				seen.rememberExit(v)
-			}
-		}
-		r.orderMu.Unlock()
-		if e != nil {
-			r.emit(Event{Kind: "status", Text: "Job completion history failed: " + e.Error(), SessionID: sessionID})
-			return
-		}
-		r.emit(Event{Kind: "job", Text: md.Summary, EntryID: entry, SessionID: sessionID, Actor: v.Owner})
-		if v.Kind == "btw" && v.Status != "cancelled" {
-			r.emit(Event{Kind: "btw_result", Text: md.Detail, EntryID: entry, SessionID: sessionID})
-		}
-	})
-	manager.OnState = r.publishJob
-	w := newWakeups(r.ctx, r.publishTimer)
-	w.release = manager.ReleaseOwned
-	r.mu.Lock()
-	r.timers = w
-	r.mu.Unlock()
-	r.questions.mu.Lock()
-	r.questions.pending = nil
-	r.questions.mu.Unlock()
-	tool.AddFiles(r.Tools, r.Workspace)
-	tool.AddShell(r.Tools, manager, r.Workspace, r)
-	tool.AddTmuxRunReattach(r.Tools, manager, r.Workspace)
-	tool.AddTmuxRun(r.Tools, manager, r.Workspace)
-	tool.AddTmuxRunStop(r.Tools, r.Workspace)
-	tool.AddWeb(r.Tools, httpClient(), r.searchConfig)
-	tool.AddSkills(r.Tools, r.Skills)
-	tool.AddSubscriptionQuota(r.Tools, r.subscriptionQuota)
-	r.addWakeupTools()
-	r.addAwaitTool()
-	r.addQuestionTool()
-	r.addSubagentTool()
-	r.addConversationExportTool()
-	// Definitions copies values, but Parameters still aliases registry storage.
-	// Freeze defaults only after constructing real handlers against fresh live
-	// managers. Preparation reuses this snapshot, not a customized active registry.
-	r.defaultTools = r.Tools.Definitions()
-	for i := range r.defaultTools {
-		r.defaultTools[i].Parameters = append(json.RawMessage(nil), r.defaultTools[i].Parameters...)
-	}
-	r.jobManager.Store(manager)
-}
-
-// jobs loads the generation's manager. Read-only calls may see a retiring
-// manager; job mutations must already belong to that generation's work.
-func (r *Runtime) jobs() *jobs.Manager { return r.jobManager.Load() }
 
 // Current returns the conversation pointer used by completion writers.
 func (r *Runtime) Current() string { r.mu.Lock(); defer r.mu.Unlock(); return r.current }
@@ -542,147 +451,4 @@ func turnDuration(elapsed time.Duration) string {
 		return "0s"
 	}
 	return text.String()
-}
-
-// Command executes a standalone command before Coordinator.Start. Help is
-// read-only and available in either mode. Use Coordinator.Submit for commands
-// on a running coordinator.
-func (r *Runtime) Command(text string) (string, error) {
-	if strings.TrimSpace(text) == "/help" {
-		return Help(), nil
-	}
-	finish, err := r.coordinator.beginStandalone()
-	if err != nil {
-		return "", err
-	}
-	defer finish()
-	return r.runCommand(text)
-}
-
-func (r *Runtime) runCommand(text string) (string, error) {
-	text = strings.TrimSpace(text)
-	if text == "/help" {
-		return Help(), nil
-	}
-	r.runMu.Lock()
-	defer r.runMu.Unlock()
-	if err := r.coordinator.checkOpen(); err != nil {
-		return "", err
-	}
-	finish := r.coordinator.enterMain()
-	defer finish()
-	parts := strings.SplitN(text, " ", 2)
-	switch parts[0] {
-	case "/new", "/clear", "/load", "/undo", "/redo", "/branch":
-		defer func() { r.refreshLoadedActivity(r.ctx, time.Now()) }()
-	}
-	switch parts[0] {
-	case "/undo", "/redo", "/branch", "/compact", "/force-compact":
-		if err := r.checkContext(true); err != nil {
-			return "", err
-		}
-	}
-	arg := ""
-	if len(parts) == 2 {
-		arg = strings.TrimSpace(parts[1])
-	}
-	r.mu.Lock()
-	persisted := r.persisted
-	r.mu.Unlock()
-	if !persisted {
-		switch parts[0] {
-		case "/undo", "/redo", "/branch", "/compact", "/force-compact", "/export", "/rename":
-			return "", errors.New("session is empty; send a message first")
-		}
-	}
-	switch parts[0] {
-	case "/new", "/clear":
-		r.stopLiveWork()
-		r.mu.Lock()
-		r.current = history.NewID("session")
-		r.persisted = false
-		r.mainPrefix.Reset()
-		if parts[0] == "/new" {
-			// Workers have joined, so no response from the old run can arrive
-			// after its counters are cleared. Other session changes keep totals.
-			r.totals = UsageTotals{}
-		}
-		r.mu.Unlock()
-		r.resetLiveWork()
-		r.replaceAccounting(preparedAccounting{})
-		return "New session · " + r.Current(), nil
-	case "/load":
-		v, err := r.load(arg)
-		if err != nil {
-			return "", err
-		}
-		return "Loaded · " + v.Name, nil
-	case "/undo", "/redo":
-		r.stopLiveWork()
-		r.resetLiveWork()
-		r.replaceAccounting(preparedAccounting{})
-		var target history.RestorePlan
-		var e error
-		if parts[0] == "/undo" {
-			target, e = r.Store.PlanUndo(r.Current())
-		} else {
-			target, e = r.Store.PlanRedo(r.Current())
-		}
-		if e != nil {
-			return "", e
-		}
-		e = r.Workspace.Restore(r.ctx, target)
-		if e == nil {
-			r.resetMainPrefix()
-		}
-		return strings.TrimPrefix(parts[0], "/") + " completed", e
-	case "/branch":
-		id, err := strconv.ParseInt(arg, 10, 64)
-		if err != nil || id < 0 {
-			return "", errors.New("usage: /branch <entry-ID>")
-		}
-		return "", r.restoreBranch(id)
-	case "/export":
-		if arg == "" {
-			return "", errors.New("usage: /export <new-path>")
-		}
-		return "Exported · " + arg, r.Store.Export(r.Current(), arg)
-	case "/rename":
-		if arg == "" {
-			return "", errors.New("usage: /rename <title>")
-		}
-		sessionID := r.Current()
-		if err := r.Store.RenameSession(sessionID, arg); err != nil {
-			return "", err
-		}
-		r.emit(Event{Kind: "session_name", Text: arg, SessionID: sessionID})
-		return "", nil
-	case "/sessions":
-		list, e := r.Store.Sessions(r.Workspace.Root)
-		if e != nil {
-			return "", e
-		}
-		var b strings.Builder
-		for _, v := range list {
-			fmt.Fprintf(&b, "%s · %s · read_only=%t\n", v.ID, v.Name, v.ReadOnly)
-		}
-		return b.String(), nil
-	case "/history":
-		tree, err := r.History()
-		if err != nil {
-			return "", err
-		}
-		b, err := json.MarshalIndent(tree, "", "  ")
-		return string(b), err
-	case "/jobs":
-		b, _ := json.MarshalIndent(r.jobs().List("main", true), "", "  ")
-		return string(b), nil
-	case "/timers":
-		b, _ := json.MarshalIndent(r.timers.list(), "", "  ")
-		return string(b), nil
-	case "/compact", "/force-compact":
-		return r.compact(arg, parts[0] == "/force-compact")
-	default:
-		return "", fmt.Errorf("unknown command %s", parts[0])
-	}
 }

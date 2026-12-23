@@ -95,6 +95,9 @@ func validateLSP(a lspArgs) error {
 }
 
 func jobToolError(err error) error {
+	if errors.Is(err, jobs.ErrCapacity) {
+		return Fail("capacity", err.Error())
+	}
 	if errors.Is(err, jobs.ErrNotFound) {
 		return Fail("not_found", err.Error())
 	}

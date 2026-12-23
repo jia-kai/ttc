@@ -23,7 +23,11 @@ func assertChildCapabilities(t *testing.T, r *Runtime, request llm.Request) {
 	mainQuestion := false
 	for _, definition := range r.Tools.Definitions() {
 		mainQuestion = mainQuestion || definition.Name == "question"
+		if definition.Name == "job_stop" {
+			definition.Parameters = json.RawMessage(`{"additionalProperties":false,"properties":{"job_id":{"type":"string"}},"required":["job_id"],"type":"object"}`)
+		}
 		if definition.Name != "question" && definition.Name != "subagent" && definition.Name != "child_steer" && definition.Name != "child_diff" {
+			definition.Description = prompts.ChildToolDescription(definition.Name, definition.Description)
 			want = append(want, definition)
 		}
 	}
@@ -35,7 +39,7 @@ func assertChildCapabilities(t *testing.T, r *Runtime, request llm.Request) {
 		t.Error("main lost the question tool")
 	}
 	if !reflect.DeepEqual(request.Tools, want) {
-		t.Errorf("child capabilities differ from main minus question/subagent/child_steer/child_diff plus notify_parent: %v", request.Tools)
+		t.Errorf("unexpected child tool definitions: %v", request.Tools)
 	}
 	if request.System != prompts.System+"\n"+prompts.Coding+"\n"+prompts.Child {
 		t.Error("child system does not contain only shared, coding and child guidance")
@@ -188,7 +192,7 @@ func TestSubagentQuestionCallRejectedAndGapReportedToMain(t *testing.T) {
 			if err := receive(t, done); err != nil {
 				t.Fatal(err)
 			}
-			jobs := r.jobs().List("main", true)
+			jobs := r.JobMetadata()
 			if len(jobs) != 1 {
 				t.Fatal(jobs)
 			}

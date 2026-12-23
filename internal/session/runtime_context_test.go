@@ -10,7 +10,6 @@ import (
 	"syscall"
 	"testing"
 
-	"ttc/internal/capture"
 	"ttc/internal/jobs"
 	"ttc/internal/llm"
 	"ttc/internal/skills"
@@ -185,7 +184,7 @@ func TestRuntimeContextProjectChangesAndFinishedJobs(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(r.Workspace.Root, "AGENTS.md"), []byte("Use precise units."), 0600); err != nil {
 		t.Fatal(err)
 	}
-	id, err := r.jobs().Start("main", "exit 7", r.Workspace.Root, 0, true, false, capture.OutputOptions{}, "")
+	id, err := launchID(r.jobs().LaunchShell("main", jobs.ShellOptions{Command: "exit 7", Workdir: r.Workspace.Root, Strict: true}))
 	if err != nil {
 		t.Fatal(err)
 	}

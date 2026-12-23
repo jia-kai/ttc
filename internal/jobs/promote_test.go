@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"ttc/internal/capture"
 )
 
 func TestPromoteReleasesForegroundAndKeepsCommandAlive(t *testing.T) {
@@ -15,7 +13,10 @@ func TestPromoteReleasesForegroundAndKeepsCommandAlive(t *testing.T) {
 	m := New(context.Background(), func(v Snapshot) { notices <- v })
 	defer m.Close()
 	root := t.TempDir()
-	id, err := m.Start("main", "printf ready; while [ ! -e release ]; do sleep 0.01; done; printf done", root, 0, true, false, capture.OutputOptions{}, "")
+	launch, err := m.LaunchShell("main", ShellOptions{
+		Command: "printf ready; while [ ! -e release ]; do sleep 0.01; done; printf done", Workdir: root, Strict: true,
+	})
+	id := launch.ID()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +24,7 @@ func TestPromoteReleasesForegroundAndKeepsCommandAlive(t *testing.T) {
 	defer cancel()
 	result := make(chan Snapshot, 1)
 	go func() {
-		v, e := m.Wait(ctx, "main", id, nil)
+		v, e := launch.WaitForeground(ctx, time.Minute, nil)
 		if e != nil {
 			t.Error(e)
 		}
@@ -81,7 +82,8 @@ func TestPromoteBeforeWaitNotifiesCompletion(t *testing.T) {
 	notices := make(chan Snapshot, 1)
 	m := New(context.Background(), func(v Snapshot) { notices <- v })
 	defer m.Close()
-	id, err := m.Start("main", "sleep 30", t.TempDir(), 0, true, false, capture.OutputOptions{}, "")
+	launch, err := m.LaunchShell("main", ShellOptions{Command: "sleep 30", Workdir: t.TempDir(), Strict: true})
+	id := launch.ID()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +98,7 @@ func TestPromoteBeforeWaitNotifiesCompletion(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if v, err := m.Wait(ctx, "main", id, nil); err != nil || v.Status != "running" {
+	if v, err := launch.WaitForeground(ctx, time.Minute, nil); err != nil || v.Status != "running" {
 		t.Fatal(v, err)
 	}
 	if _, err = m.Stop("main", id); err != nil {

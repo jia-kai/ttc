@@ -23,11 +23,11 @@ type PrefixBinding struct {
 func BindPrefix(req Request) (PrefixBinding, error) {
 	model := req.Selection.Model
 	header := struct {
-		Conversation, System, Provider, Model, Tier, Variant string
-		Images, Reasoning                                    bool
-		Binary                                               []BinaryFileType
-		Tools                                                []ToolDefinition
-	}{req.ConversationID, req.System, req.Selection.Provider, model.RequestID(), model.ServiceTier,
+		Conversation, CacheKey, System, Provider, Model, Tier, Variant string
+		Images, Reasoning                                              bool
+		Binary                                                         []BinaryFileType
+		Tools                                                          []ToolDefinition
+	}{req.ConversationID, req.ProviderCacheKey(), req.System, req.Selection.Provider, model.RequestID(), model.ServiceTier,
 		req.Selection.Variant, model.Images, model.SupportsReasoning, model.BinaryFileTypes(), req.Tools}
 	encoded, err := json.Marshal(header)
 	if err != nil {

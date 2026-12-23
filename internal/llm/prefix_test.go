@@ -43,6 +43,14 @@ func TestLivePrefixRequiresExplicitReset(t *testing.T) {
 	if _, _, _, err := prefix.Prepare(ctx, truncated, estimate); err != nil || got != first.Prepared {
 		t.Fatalf("discarded candidate advanced prefix: %v", err)
 	}
+	changedKey, fork := req, req
+	changedKey.CacheKey = "different"
+	fork.ConversationID, fork.CacheKey = "aside", req.ProviderCacheKey()
+	for _, input := range []Request{changedKey, fork} {
+		if _, _, _, err := prefix.Prepare(ctx, input, estimate); err == nil {
+			t.Fatal("prefix accepted a different conversation or cache key")
+		}
+	}
 	invalid := []Request{{ConversationID: "live", System: req.System}, req, req}
 	invalid[1].System += "!"
 	req.Messages[0].Files[0].Path = "/different.png"

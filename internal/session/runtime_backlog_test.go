@@ -102,7 +102,7 @@ func TestRuntimeNoticeBacklogContract(t *testing.T) {
 	}
 	enqueue := func(seq int64, timer string) {
 		t.Helper()
-		if err := q.enqueue(seq, timer); err != nil {
+		if err := q.enqueue(seq, noticeKind{TimerID: timer}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -122,11 +122,11 @@ func TestRuntimeNoticeBacklogContract(t *testing.T) {
 	enqueue(1, "timer") // A stale firing cannot replace the newest source.
 	assertBatch(3, 5, 6)
 	for _, source := range []int64{3, 5, 6} {
-		if err := q.enqueue(source, "other"); err == nil {
+		if err := q.enqueue(source, noticeKind{TimerID: "other"}); err == nil {
 			t.Fatal("duplicate source accepted", source)
 		}
 	}
-	if err := q.enqueue(0, ""); err == nil {
+	if err := q.enqueue(0, noticeKind{}); err == nil {
 		t.Fatal("invalid source accepted")
 	}
 	failed := errors.New("projection failed")
@@ -166,7 +166,7 @@ func TestRuntimeNoticeBacklogContract(t *testing.T) {
 func TestRuntimeNoticeBacklogTokenBound(t *testing.T) {
 	var q runtimeNoticeBacklog
 	for seq := int64(1); seq <= 20; seq++ {
-		if err := q.enqueue(seq, ""); err != nil {
+		if err := q.enqueue(seq, noticeKind{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -226,7 +226,7 @@ func TestActorsShareNoticeOrderingAndSuccessfulConsumption(t *testing.T) {
 			if a.task == nil {
 				err = a.r.queueCommittedNotification(earlier)
 			} else {
-				err = a.task.assignment.runtimeNotices.enqueue(earlier, "")
+				err = a.task.assignment.runtimeNotices.enqueue(earlier, noticeKind{})
 			}
 			if err != nil {
 				t.Fatal(err)

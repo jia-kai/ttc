@@ -16,8 +16,11 @@ func TestJobValidationUsesPromptAssetsWithoutProcesses(t *testing.T) {
 	if _, err := m.View("main", "missing"); !errors.Is(err, ErrNotFound) || err.Error() != prompts.JobNotFound {
 		t.Fatalf("missing-job sentinel changed: %v", err)
 	}
-	if _, err := m.Start("main", "", "", -1, false, false, capture.OutputOptions{}, ""); err == nil || err.Error() != prompts.JobTimeoutNonnegative {
+	if _, err := m.LaunchShell("main", ShellOptions{Timeout: -1}); err == nil || err.Error() != prompts.JobTimeoutNonnegative {
 		t.Fatalf("timeout guidance = %v", err)
+	}
+	if launch, err := m.LaunchShell("main", ShellOptions{LSP: true, RecordDir: t.TempDir()}); err == nil || err.Error() != prompts.ToolShellRecordProtocol || launch != (Launch{}) {
+		t.Fatalf("recorded LSP launch = (%v, %v)", launch, err)
 	}
 	// Synthetic completed handles exercise validation without launching a shell
 	// or language server. Close can join an already-closed done channel.
@@ -35,14 +38,13 @@ func TestJobValidationUsesPromptAssetsWithoutProcesses(t *testing.T) {
 	}
 	checkLSP("missing", "not_found", prompts.JobLSPNotFound)
 	checkLSP("test", "invalid_input", prompts.JobNotLSPServer)
-	j.client = &lsp.Client{}
+	j.view.Kind = "lsp"
 	checkLSP("test", "job_not_running", prompts.JobLSPExited)
 	_, err := m.Read(context.Background(), "main", "test", ReadOptions{Stream: "stdout", Limit: 4})
 	var failure *lsp.Error
 	if !errors.As(err, &failure) || failure.Code != "invalid_input" || failure.Message != prompts.JobLSPProtocolStdout {
 		t.Fatalf("protocol stdout guidance = %v", err)
 	}
-	j.client = nil
 	if _, err := m.Read(context.Background(), "main", "test", ReadOptions{Stream: "invalid", Limit: 4}); err == nil || err.Error() != prompts.JobInvalidStream {
 		t.Fatalf("stream validation = %v", err)
 	}

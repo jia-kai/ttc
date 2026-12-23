@@ -68,7 +68,7 @@ func (r *Runtime) addNotifyParentTool(registry *tool.Registry, actor string) {
 			return nil, err
 		}
 		assignment.parentNotifications++
-		if err := r.enqueueMainNotificationLocked(id, ""); err != nil {
+		if err := r.enqueueMainNotificationLocked(id, noticeKind{}); err != nil {
 			r.orderError = errors.Join(r.orderError, err)
 			return nil, err
 		}

@@ -4,15 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"regexp"
 	"strings"
-	"time"
 
 	"ttc/internal/capture"
-	"ttc/internal/history"
 	"ttc/internal/prompts"
 )
 
@@ -49,62 +46,43 @@ func (m *Manager) grep(ctx context.Context, owner, id string, options ReadOption
 	if err != nil {
 		return nil, fmt.Errorf(prompts.JobOutputGrepFailure, err)
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	if !m.RegisterOwned(owner, cancel, done) {
-		cancel()
-		return nil, errors.New(prompts.RuntimeEnded)
-	}
-	defer func() { cancel(); close(done); m.ReleaseOwned(owner, done) }()
-	if err := m.acquireGrepScan(ctx); err != nil {
-		return nil, err
-	}
-	defer func() { <-m.grepScans }()
-	m.mu.Lock()
-	sourceJob, source, err := m.readSourceLocked(owner, id, options.Stream)
-	if err != nil {
-		m.mu.Unlock()
-		return nil, err
-	}
-	recordErr := sourceJob.view.RecordError
-	m.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	origin := &GrepOrigin{SourceJobID: id, Stream: source.stream, Pattern: options.Grep, Literal: options.Literal, CaseSensitive: !options.IgnoreCase, RecordError: recordErr}
-	out := m.pool.NewBuffer(capture.CallLimit / 2)
-	keep := false
-	defer func() {
-		if !keep {
-			out.Release()
+	var page capture.Page
+	var finishedSource string
+	c, err := m.createVirtual(ctx, owner, "grep", func(ctx context.Context, j *job) error {
+		if err := m.acquireGrepScan(ctx); err != nil {
+			return err
 		}
-	}()
-	origin.MatchCount, err = source.scanGrep(ctx, origin, expression, out)
+		defer func() { <-m.grepScans }()
+		m.mu.Lock()
+		sourceJob, source, err := m.readSourceLocked(owner, id, options.Stream)
+		m.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		defer sourceJob.removeListSnapshot()
+		if sourceJob.status != "running" {
+			finishedSource = id
+		}
+		recordErr := sourceJob.recordError
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		origin := &GrepOrigin{SourceJobID: id, Stream: source.stream, Pattern: options.Grep, Literal: options.Literal, CaseSensitive: !options.IgnoreCase, RecordError: recordErr}
+		j.stdout = m.pool.NewBuffer(capture.CallLimit / 2)
+		j.view.Grep, j.inspector = origin, grepInspector
+		origin.MatchCount, err = source.scanGrep(ctx, origin, expression, j.stdout)
+		if err != nil {
+			return err
+		}
+		page, err = j.stdout.ReadView("", options.Limit, capture.StripEnabled(options.StripANSI))
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
-	closed := make(chan struct{})
-	close(closed)
-	j := &job{startedAt: now, finishedAt: now, view: Snapshot{ID: history.NewID("job"), Kind: "grep", Owner: owner, Label: "grep", Status: "completed", StartedAt: now.Format(time.RFC3339Nano), FinishedAt: now.Format(time.RFC3339Nano), Grep: origin}, cancel: func() {}, done: closed, published: closed, stdout: out, inspector: grepInspector}
-	m.mu.Lock()
-	if err := ctx.Err(); err != nil {
-		m.mu.Unlock()
-		return nil, err
-	}
-	if m.closed {
-		m.mu.Unlock()
-		return nil, errors.New(prompts.RuntimeEnded)
-	}
-	j.stderr = m.pool.NewBuffer(capture.CallLimit / 2)
-	m.jobs[j.view.ID] = j
-	keep = true
-	view := cloneSnapshot(j.view)
-	m.mu.Unlock()
-	if m.OnState != nil {
-		m.OnState(view)
-	}
-	return m.Read(ctx, owner, j.view.ID, ReadOptions{Limit: options.Limit, StripANSI: options.StripANSI})
+	result := c.readResult(ReadOptions{}, "stdout", [2]capture.Page{page})
+	result.finishedSource = finishedSource
+	return result, nil
 }
 
 func (s readSource) scanGrep(ctx context.Context, origin *GrepOrigin, expression *regexp.Regexp, out io.Writer) (int64, error) {

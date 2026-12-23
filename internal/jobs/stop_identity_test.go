@@ -26,13 +26,7 @@ func TestStopLaunchIdentityWithoutOutput(t *testing.T) {
 		t.Run(tc.label+tc.command, func(t *testing.T) {
 			m := New(context.Background(), nil)
 			defer m.Close()
-			var id string
-			var err error
-			if tc.lsp {
-				id, err = m.StartLSP("main", tc.command, t.TempDir(), 0, true, capture.OutputOptions{}, tc.label)
-			} else {
-				id, err = m.Start("main", tc.command, t.TempDir(), 0, true, true, capture.OutputOptions{}, tc.label)
-			}
+			id, err := launchID(m.LaunchShell("main", ShellOptions{Command: tc.command, Workdir: t.TempDir(), Strict: true, Background: true, LSP: tc.lsp, Label: tc.label}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -61,7 +55,7 @@ func TestStopWatchIdentity(t *testing.T) {
 			dir, identity := watchFixture(t, false)
 			m := New(context.Background(), nil)
 			defer m.Close()
-			id, err := m.StartWatch("main", dir, label, capture.OutputOptions{})
+			id, err := launchID(m.StartWatch("main", dir, label, capture.OutputOptions{}, nil))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -90,7 +84,7 @@ func TestStopTaskIdentityIgnoresAutomaticLabels(t *testing.T) {
 		t.Run(tc.label+tc.command, func(t *testing.T) {
 			m := New(context.Background(), nil)
 			defer m.Close()
-			id, err := m.StartTask("main", TaskOptions{Kind: "fixture", Label: tc.label, command: tc.command}, func(ctx context.Context, _, _ io.Writer) (TaskResult, error) {
+			id, err := m.startTaskID("main", TaskOptions{Kind: "fixture", Label: tc.label, command: tc.command}, func(ctx context.Context, _, _ io.Writer) (TaskResult, error) {
 				<-ctx.Done()
 				return TaskResult{}, ctx.Err()
 			})

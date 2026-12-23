@@ -49,9 +49,12 @@ ToolInputTooLarge: "input exceeds 16 MiB"
 ToolInputClipped: "%s was clipped from %d to %d (accepted range %d-%d)."
 ToolIntegerRange: "%s must be %d–%d"
 ToolJobListKind:
-  "kind must be one of shell, lsp, subagent, btw, watch or grep; omit it to list
-  all kinds"
-ToolJobListState: "state must be running or all; omit it to list running jobs"
+  "kind must be one of shell, lsp, subagent, btw, watch, grep or list"
+ToolJobMarkEmpty: "ids must contain at least one finished job ID"
+ToolJobListState: "state must be running, unread or all"
+ToolJobListEmpty:
+  "job_ids must be nonempty; omit it to list all accessible IDs matching the
+  filters"
 ToolJobReadGrantsLimit:
   "job_read_grants accepts at most %d IDs per call, including duplicates"
 JobGrepCursor:

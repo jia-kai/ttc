@@ -79,13 +79,13 @@ func TestRuntimeCommandExitStatusMatchesJobSurfaces(t *testing.T) {
 				command := fmt.Sprintf("exit %d", code)
 				var id string
 				if kind == "shell" {
-					id, err = r.jobs().Start("main", command, r.Workspace.Root, time.Second, true, false, capture.OutputOptions{}, "")
+					id, err = launchID(r.jobs().LaunchShell("main", jobs.ShellOptions{Command: command, Workdir: r.Workspace.Root, Timeout: time.Second, Strict: true}))
 				} else {
 					dir := filepath.Join(r.Workspace.Root, "run")
 					if _, err := watchrun.Run(dir, []string{"/bin/sh", "-c", command}, nil, io.Discard, io.Discard); err != nil {
 						t.Fatal(err)
 					}
-					id, err = r.jobs().StartWatch("main", dir, "", capture.OutputOptions{})
+					id, err = launchID(r.jobs().StartWatch("main", dir, "", capture.OutputOptions{}, nil))
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -94,7 +94,7 @@ func TestRuntimeCommandExitStatusMatchesJobSurfaces(t *testing.T) {
 				if err != nil || job.Status != "completed" || job.ExitCode == nil || *job.ExitCode != code {
 					t.Fatal("unexpected command completion", job, err)
 				}
-				listed := r.jobs().List("main", true)
+				listed := r.JobMetadata()
 				if len(listed) != 1 || listed[0].Status != job.Status || !reflect.DeepEqual(listed[0].ExitCode, job.ExitCode) {
 					t.Fatal("job_list disagrees with completion", listed)
 				}
@@ -132,7 +132,9 @@ func TestJobExitIncludesHumanReferenceAndExactID(t *testing.T) {
 			defer cancel()
 			manager := jobs.New(ctx, nil)
 			defer manager.Close()
-			id, err := manager.Start("main", "printf 'reference fixture'", t.TempDir(), time.Second, true, true, capture.OutputOptions{}, label)
+			id, err := launchID(manager.LaunchShell("main", jobs.ShellOptions{
+				Command: "printf 'reference fixture'", Workdir: t.TempDir(), Timeout: time.Second, Strict: true, Background: true, Label: label,
+			}))
 			if err != nil {
 				t.Fatal(err)
 			}

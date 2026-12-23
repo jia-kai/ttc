@@ -1,6 +1,6 @@
-Your previous reply was interrupted before it finished. TTC is retrying so you
-can continue the original task from the conversation and recorded tool results.
-Do not restart the task or treat the unfinished reply as a completed answer.
+Your previous reply was interrupted. Continue the original task from the
+conversation and recorded tool results. Do not restart the task or treat the
+unfinished reply as a completed answer.
 
 TTC did not execute tool calls from that interrupted reply. Earlier tool actions
 may already have completed or had side effects, even if they reported failure.

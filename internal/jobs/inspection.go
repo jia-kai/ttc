@@ -3,8 +3,8 @@ package jobs
 import (
 	"context"
 	"fmt"
-	"ttc/internal/capture"
 
+	"ttc/internal/capture"
 	"ttc/internal/prompts"
 )
 
@@ -52,22 +52,6 @@ type Inspection struct {
 	Output []InspectionOutput
 }
 
-// TaskOptions sets task identity, lifecycle, and optional inspection behavior.
-// A nil Inspector selects the label field and 8192-byte stdout/stderr tails.
-// Background controls completion notification.
-type TaskOptions struct {
-	Kind, Label string
-	Background  bool
-	Easy        bool // Subagent creation requested easy routing, including fallback.
-	Inspector   Inspector
-	Output      *capture.OutputOptions // Optional model-facing source selection; nil retains compact task previews.
-	// StartWatch retains record_dir in Snapshot for the tool JSON contract.
-	recordDir    string
-	recordLogs   *recordLogs // Shared by a file-backed task and its readers.
-	command      string      // Exact command retained by watch tasks for explicit detail lists.
-	defaultLabel string      // Automatic display label for watches; not an explicit stop identity.
-}
-
 const inspectionMaxBytes = 65536
 
 func defaultInspectionStreams(protocol bool) []InspectionStream {
@@ -97,7 +81,7 @@ func commandInspector(view Snapshot) InspectionSpec {
 // may interleave between tails or occur after the metadata copy.
 // Invalid stream names, bounds, and LSP stdout requests produce per-output Error
 // values without reading that stream. Captures remain inspectable after completion
-// until Close discards the handle. No rendering or history lookup occurs here.
+// until eviction or Close. No rendering or history lookup occurs here.
 func (m *Manager) Inspect(ctx context.Context, owner, id string) (Inspection, error) {
 	if err := ctx.Err(); err != nil {
 		return Inspection{}, err
@@ -134,7 +118,7 @@ func (m *Manager) Inspect(ctx context.Context, owner, id string) (Inspection, er
 		inspection.Output[i] = output
 	}
 	m.mu.Lock()
-	// Close may have discarded the handle while the callback ran.
+	// Eviction or Close may have discarded the handle during the callback.
 	if m.jobs[id] != j || !allowed(owner, j.view.Owner) {
 		m.mu.Unlock()
 		return Inspection{}, ErrNotFound
@@ -186,29 +170,8 @@ func (m *Manager) Inspect(ctx context.Context, owner, id string) (Inspection, er
 }
 
 func cloneSnapshot(view Snapshot) Snapshot {
-	if view.TimeoutSeconds != nil {
-		seconds := *view.TimeoutSeconds
-		view.TimeoutSeconds = &seconds
-	}
-	if view.ForegroundWaitSeconds != nil {
-		seconds := *view.ForegroundWaitSeconds
-		view.ForegroundWaitSeconds = &seconds
-	}
-	if view.Grep != nil {
-		origin := *view.Grep
-		view.Grep = &origin
-	}
-	if view.ExitCode != nil {
-		code := *view.ExitCode
-		view.ExitCode = &code
-	}
-	if view.StdoutSelection != nil {
-		selection := *view.StdoutSelection
-		view.StdoutSelection = &selection
-	}
-	if view.StderrSelection != nil {
-		selection := *view.StderrSelection
-		view.StderrSelection = &selection
-	}
+	view.cloneMetadataPointers()
+	view.StdoutSelection = clonePtr(view.StdoutSelection)
+	view.StderrSelection = clonePtr(view.StderrSelection)
 	return view
 }

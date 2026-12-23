@@ -293,6 +293,16 @@ func (r *Runtime) addWakeupTools() {
 		if a.ID == nil && a.Name == nil {
 			return errors.New(prompts.WakeupCancelIdentity)
 		}
+		if a.ID != nil {
+			if err := tool.Required("wakeup_id", *a.ID); err != nil {
+				return err
+			}
+		}
+		if a.Name != nil {
+			if err := tool.Required("name", *a.Name); err != nil {
+				return err
+			}
+		}
 		return nil
 	}, func(ctx context.Context, x tool.Execution, a stop) (any, error) {
 		id, name := "", ""

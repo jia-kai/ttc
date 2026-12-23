@@ -6,12 +6,11 @@ description:
 ---
 
 Use `lsp_query` when semantic navigation is more useful than text search. First
-use `job_list` to find a queryable live server for the project. Main can query
-servers owned by other actors; children can query their own or descendant
-servers, but a read grant alone does not permit `lsp_query` even if the server
-appears in `job_list`. Reuse a queryable server rather than launching one per
-query. Do not stop a borrowed server. If none is available and `shell` is
-absent, report the missing server and use read/grep navigation instead.
+use `job_list(kind="lsp")` to find a live server for the project. A server
+marked `read_only` grants access to logs, not `lsp_query`. Reuse a queryable
+server rather than launching one per query. Do not stop a borrowed server. If
+none is available and `shell` is absent, report the missing server and use
+read/grep navigation instead.
 
 With `shell` available, check that the server is installed (`command -v SERVER`)
 and that the project has its normal dependency/configuration files. Start it in
@@ -46,7 +45,7 @@ pagination. For example, substitute the returned job ID:
 
 ```json
 {
-  "job_id": "job_xyz",
+  "job_id": "j-1a2b3c4d-1",
   "operation": "definition",
   "path": "main.go",
   "line": 12,

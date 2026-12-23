@@ -19,7 +19,7 @@ func TestSubagentReadGrantDeliveryAndLifetime(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
 	seedRuntime(t, r, "parent")
-	id, err := r.jobs().StartTask("main", jobs.TaskOptions{Kind: "fixture"}, func(_ context.Context, out, _ io.Writer) (jobs.TaskResult, error) {
+	id, err := startTaskID(r.jobs(), "main", jobs.TaskOptions{Kind: "fixture"}, func(_ context.Context, out, _ io.Writer) (jobs.TaskResult, error) {
 		_, _ = io.WriteString(out, "fixture")
 		return jobs.TaskResult{}, nil
 	})
@@ -105,7 +105,7 @@ func TestInitialAssignmentReadGrantsRequireSuccessfulAdmission(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
 	seedRuntime(t, r, "parent")
-	job, err := r.jobs().StartTask("main", jobs.TaskOptions{Kind: "fixture"}, func(context.Context, io.Writer, io.Writer) (jobs.TaskResult, error) {
+	job, err := startTaskID(r.jobs(), "main", jobs.TaskOptions{Kind: "fixture"}, func(context.Context, io.Writer, io.Writer) (jobs.TaskResult, error) {
 		return jobs.TaskResult{}, nil
 	})
 	if err != nil {

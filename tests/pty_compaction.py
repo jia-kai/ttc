@@ -81,7 +81,7 @@ def main():
     # request, including the system, tools and final developer directive.
     responses = [
         {'prefix': f'user: grow {i}', 'text': 'earlier evidence ' * size + f'\nGrowth {i} complete.'}
-        for i, size in enumerate((1550, 1550, 400), 1)
+        for i, size in enumerate((1450, 1450, 400), 1)
     ]
     responses.extend([
         # The summary directive is developer guidance; the offline prefix

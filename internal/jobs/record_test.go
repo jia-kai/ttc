@@ -16,7 +16,7 @@ import (
 func TestRecordedCompletionReleasesSourceMaps(t *testing.T) {
 	j := &job{view: Snapshot{RecordDir: "record"}}
 	s := capture.Selection{Output: "x", Parts: []capture.Part{{Kind: capture.TextPart, SourceEnd: 1, End: 1}}}
-	j.recordPreview = recordedPreview{stdout: s, stderr: s}
+	j.recordPreview = outputPreview{stdout: s, stderr: s}
 	exit := completionPreview(j)
 	cached := preview(j)
 	if len(exit.StdoutSelection.Parts) != 1 || len(exit.StderrSelection.Parts) != 1 || cached.StdoutSelection.Parts != nil || cached.StderrSelection.Parts != nil || cached.Stdout != "x" || cached.Stderr != "x" {
@@ -29,10 +29,13 @@ func TestRecordedShellReadsBeyondCaptureAndRetainsExitStatus(t *testing.T) {
 	defer m.Close()
 	root := t.TempDir()
 	dir := filepath.Join(root, "run")
-	// Force stdout to exceed the per-stream ring. The first line must still
-	// be readable through the job, not just by opening the file independently.
+	// File-backed reads must reach the first line even beyond the ordinary
+	// in-memory capture limit.
 	cmd := `printf 'start\n'; head -c 34603008 /dev/zero; printf 'end\n'; printf 'diagnostic\n' >&2; exit 7`
-	id, err := m.StartRecorded("main", cmd, root, dir, 15*time.Second, true, false, capture.OutputOptions{Mode: "head_tail", Bytes: 64}, "")
+	id, err := launchID(m.LaunchShell("main", ShellOptions{
+		Command: cmd, Workdir: root, RecordDir: dir, Timeout: 15 * time.Second, Strict: true,
+		Output: capture.OutputOptions{Mode: "head_tail", Bytes: 64},
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +74,7 @@ func TestRecordedShellStopFinishesRecord(t *testing.T) {
 	defer m.Close()
 	root := t.TempDir()
 	dir := filepath.Join(root, "run")
-	id, err := m.StartRecorded("main", "sleep 30", root, dir, time.Minute, true, true, capture.OutputOptions{}, "")
+	id, err := launchID(m.LaunchShell("main", ShellOptions{Command: "sleep 30", Workdir: root, RecordDir: dir, Timeout: time.Minute, Strict: true, Background: true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +97,9 @@ func TestRecordedShellReportsMissingLogWithoutReplacingExitCode(t *testing.T) {
 	defer m.Close()
 	root := t.TempDir()
 	dir := filepath.Join(root, "run")
-	id, err := m.StartRecorded("main", `rm run/stdout; printf 'not in the saved log'; exit 3`, root, dir, time.Second, true, false, capture.OutputOptions{}, "")
+	id, err := launchID(m.LaunchShell("main", ShellOptions{
+		Command: `rm run/stdout; printf 'not in the saved log'; exit 3`, Workdir: root, RecordDir: dir, Timeout: time.Second, Strict: true,
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}

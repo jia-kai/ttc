@@ -1,10 +1,34 @@
 await:
   description: >-
-    Wait for a completion notification, timer, parent guidance or user input
-    without ending this turn or assignment. Prefer this to polling. Set
-    deadline_seconds if no event is guaranteed; it limits the wait, not any job.
-    The countdown starts after other foreground calls finish. Pending input
-    resumes you immediately. Check what woke you before assuming a job finished.
+    Wait instead of polling, without ending your turn or assignment.
+
+    Without job_ids, any pending or new notification wakes you.
+
+    With job_ids, supply a nonempty list of distinct job IDs. Wait for all
+    listed jobs to finish, or set min_completed to wait for at least that many
+    (1 to the number listed). Each listed job counts once when its status is
+    completed, failed or cancelled. Jobs finished before this call count even if
+    you already received their notices. If enough have finished, await returns
+    immediately. Otherwise, completion notices for both listed and unlisted jobs
+    stay queued until you resume. Expired IDs cannot be selected, but jobs
+    selected before expiration still count.
+
+    {{role}}
+
+    A wakeup does not imply success or completion. Check job_list if unsure.
+
+    The wait starts after other foreground calls finish. Set deadline_seconds to
+    limit the wait, not the jobs (0 returns immediately). Without a deadline you
+    may wait indefinitely.
+  notes:
+    role_main: >-
+      You can wait for your own jobs and those of your children and asides. User
+      input, child notifications, timers and other non-completion events wake
+      you immediately.
+    role_child: >-
+      Wait only for your own jobs, not your assignment or jobs shared for
+      reading. Parent guidance, timers and other non-completion events wake you
+      immediately.
 conversation_export:
   description: >-
     Recover conversation history, including messages from before compaction.
@@ -60,38 +84,67 @@ grep:
     limit defaults to 100. Narrow the search when truncated.
 job_list:
   description: >-
-    Find job and child IDs. By default lists running work; use state=all to
-    include finished jobs and idle children. Filter by kind (use 'watch' for
-    tmux runs). Children are included only when kind=subagent or kind is
-    omitted. For child outcomes check children.assignment_status, not
-    jobs.status. Use details=true for exact commands and job_read for output.
-    Jobs marked read_only omit commands and grant neither control nor completion
-    notifications.
+    List running jobs. Use state=unread for finished jobs marked unread, or
+    state=all to include all finished jobs. With job_ids, state defaults to all.
+    Any unknown, expired or inaccessible ID fails the whole call.
+
+    Use kind=watch for tmux runs, details=true for commands and job_read for
+    output. *unread* means the result has not been acknowledged. {{role}}
+
+    Only the newest 64 finished matches appear inline. If list_job_id is
+    present, use job_read on it for all matching jobs (JSONL). Sharing that
+    snapshot also shares any commands it contains. Snapshots appear only with
+    kind=list or explicit job_ids.
+  notes:
+    role_main: >-
+      To see children, omit kind or use kind=subagent. Use state=all to include
+      idle children. state=unread matches the latest assignment. For outcomes
+      use children.assignment_status, not jobs.status. For closed children,
+      check the handoff or completion notice instead.
+    role_child: >-
+      For jobs marked *read_only*, you can inspect commands and output but
+      cannot control them, mark them read or receive completion notices.
+job_mark_read:
+  description: >-
+    Mark finished jobs read without fetching output. Use ids for results you no
+    longer need. Metadata with 64 newer completions expires immediately.
+    Running, unknown, expired or read-only IDs reject the entire request.
 job_read:
   description: >-
-    Read output by job_id. stream defaults to stdout except for LSP jobs, which
-    only support stderr. Start at the oldest available byte (byte zero for saved
-    logs), or set cursor to an absolute byte offset, eof:-N:bytes or
-    eof:-N:lines. Use tail_lines=N to start at the last N lines (0 starts at
-    EOF); the byte limit still applies. stream=both returns separate stdout and
-    stderr pages, applying tail_lines independently and sharing limit_bytes
-    (default 16384). Omit cursor and grep with tail_lines or stream=both.
-    Continue each stream separately with its next_cursor. Running jobs return a
-    cursor even at EOF; use await rather than polling. To search, omit cursor
-    and set grep to a nonempty, case-sensitive RE2 pattern. This searches all
-    available raw lines, not just a page. Use literal=true for plain text or
-    case_sensitive=false to ignore case. Page through matches using the new
-    job_id, stream=stdout and next_cursor without repeating grep. Offsets refer
-    to matches, not source positions. Repeat grep to include new output.
-    truncated and grep_origin.truncated indicate lost output, not more pages.
-    strip_ansi defaults to true for display; matching and offsets always use raw
-    bytes.
+    Read output by job_id. Defaults to stdout; LSP jobs only have stderr. Use
+    stream=both for separate pages sharing one byte limit.
+
+    Start at the oldest available byte, use tail_lines=N for the last N lines
+    per stream, or set cursor to a byte offset, eof:-N:bytes or eof:-N:lines.
+    With tail_lines or stream=both, omit cursor and grep. Continue each stream
+    separately with its next_cursor.
+
+    To search all available lines, set grep (case-sensitive RE2) and omit
+    cursor. Use literal=true for plain text or case_sensitive=false to ignore
+    case. Page through matches with the new job_id, stream=stdout and
+    next_cursor, without grep. Offsets count raw bytes in the matches, not the
+    source. Repeat the search to include new output.
+
+    truncated and grep_origin.truncated mean output was lost. Running jobs
+    return a cursor even at EOF. {{role}} Any delivered page or search result
+    marks a finished job you control as read, even if more pages remain.
+  notes:
+    role_main: Use await instead of polling.
+    role_child: >-
+      Use await for your own jobs. Ask your parent to coordinate waits for
+      shared jobs.
 job_stop:
   description: >-
-    Supply exactly one identifier. Use job_id to stop a command and its process
-    group or cancel an active assignment. Main can use child_id to close a
-    running or idle child and free its slot. Stopping a watch job stops
-    observation only; use tmux_run_stop to stop the workload.
+    {{role}} Stopping a watch job stops observation only; use tmux_run_stop to
+    stop the workload.
+  notes:
+    role_main: >-
+      Use job_id to stop a command and its process group or cancel an active
+      assignment. Use child_id instead to close a running or idle child and free
+      its slot.
+    role_child: >-
+      Use job_id to stop your own command and its process group. You cannot stop
+      jobs shared for reading.
 lsp_query:
   description: >-
     Query a live language server by job_id from job_list. For definition,
@@ -136,57 +189,68 @@ read:
     formats and byte limits (empty disables binary reads).
 shell:
   description: >-
-    Run a noninteractive command in workdir (default cwd) with /bin/sh -eu and
-    no pipefail. Ordinary commands have closed stdin. Set strict=false to
-    disable errexit and nounset. Use label for a short job name. timeout_seconds
-    limits execution (default 3600, range 1–86400; 0 means 86400). After
-    max_fg_wait_seconds (default 10, range 0–86400) the same command continues
-    in background without resetting its deadline. Set background=true or
-    max_fg_wait_seconds=0 to return a job_id immediately. Background completion
-    notifies you. Check exit_code or signal: completed does not imply success.
-    stdout and stderr share output_bytes (default 8192, range 1–8192 raw bytes).
-    For longer output choose output_mode=head, tail or head_tail (default unless
-    recording). Use job_read to page or search beyond the preview. Set
-    strip_ansi=false for raw output (default true). To keep full raw logs and
-    completion details, supply a new record_dir under an existing parent,
-    relative to cwd (not workdir) or absolute. Recorded previews default to
-    tail. Check record_error separately from exit_code. Recording does not keep
-    the command alive after TTC exits; use tmux_run for that. For a stdio
-    language server use protocol=lsp with exec, no extra stdout and no
-    record_dir. It runs in background without a deadline unless specified. Query
-    it with lsp_query.
+    Run a noninteractive command with /bin/sh in workdir (default cwd). With
+    strict=true (the default), the shell enables errexit (-e) and nounset (-u),
+    but not pipefail. Ordinary commands have closed stdin.
+
+    All actors share 32 concurrent slots for shells (including foreground), LSP
+    servers and tmux watchers. Before launch, wait_capacity_seconds limits the
+    global FIFO slot wait (0–86400, default 30; 0 tries immediately), separate
+    from execution and foreground time. {{role}}
+
+    Use label for a short job name. timeout_seconds limits execution (default
+    3600, range 1–86400; 0 means 86400). After max_fg_wait_seconds (default 10,
+    range 0–86400) the same command continues in background without resetting
+    its deadline. Set background=true or max_fg_wait_seconds=0 to return a
+    job_id immediately after launch. Background completion notifies you. Check
+    exit_code or signal: completed does not imply success. stdout and stderr
+    share output_bytes (default 8192, range 1–8192 raw bytes). For longer output
+    choose output_mode=head, tail or head_tail (default unless recording). Use
+    job_read to page or search beyond the preview. Set strip_ansi=false for raw
+    output (default true). To keep full raw logs and completion details, supply
+    a new record_dir under an existing parent, relative to cwd (not workdir) or
+    absolute. Recorded previews default to tail. Check record_error separately
+    from exit_code. Recording does not keep the command alive after TTC exits;
+    use tmux_run for that. For a stdio language server use protocol=lsp with
+    exec, no extra stdout and no record_dir. It runs in background without a
+    deadline unless specified. Query it with lsp_query.
   notes:
-    descendant_pipes: >
-      Descendants kept output pipes open after the shell exited. Run the long
-      command directly with background=true, or use tmux_run for work that must
-      outlive TTC.
+    role_main: Free slots with job_stop on unneeded jobs.
+    role_child: >-
+      Use job_stop on your own unneeded jobs. Ask your parent for help if other
+      jobs block your launch.
 skill:
   description: >-
     Load a skill before following its instructions. Supply the exact name from
     runtime_context.project.available_skills, not a file path.
 subagent:
   description: >-
-    Assign a task to a coding child. Children share your workspace and undo
-    history but not your transcript; include needed context in prompt. For a new
+    Assign a task to a coding child. Children share your workspace, not your
+    conversation. Include the full task and needed context in prompt. For a new
     child omit child_id and supply a single-line label of 1–4 words (up to 64
     characters). Set persistent on every assignment: false closes the child
     afterward; true normally keeps it idle after success. Failure or
     cancellation closes it. Child commands, watchers and timers end with each
-    assignment regardless of persistence. Follow up with an idle child_id and
-    omit label or reuse its label. Use child_steer for running assignments.
-    Coding children (including idle retained children) and running /btw asides
-    share a limit of %d slots. Close unused children with job_stop(child_id=...)
-    to free slots; follow-ups reuse the existing slot. Optional job_read_grants
-    gives access to job_list and job_read across follow-ups, not job_stop,
-    lsp_query or completion notifications. Use easy=true only for a new child
-    doing bounded, low-risk work with readily verifiable success criteria.
-    Consider the easy model in runtime context, not just task length. Use the
-    main model for uncertain, subtle, cross-cutting or high-impact work,
-    including critical independent reviews. Follow-ups keep the child's model.
+    assignment regardless of persistence.
+
+    Follow up with an idle child_id and omit label or reuse its label. Use
+    child_steer for running assignments. Coding children (including idle
+    retained children) and running /btw asides share a limit of %d slots. Close
+    unused children with job_stop(child_id=...) to free slots; follow-ups reuse
+    the existing slot. Optional job_read_grants gives access to job_list and
+    job_read across follow-ups, not job_stop, lsp_query or completion
+    notifications.
+
+    Use easy=true only for a new child doing bounded, low-risk work with readily
+    verifiable success criteria. Consider the easy model in runtime context, not
+    just task length. Use the main model for uncertain, subtle, cross-cutting or
+    high-impact work, including critical independent reviews. Follow-ups keep
+    the child's model.
+
     The call waits for the answer by default. With background=true get the
     answer from the completion notification even if launch already reports
-    completion. Check assignment_status and verify results; use job_list to
-    confirm current child_state. On failure or cancellation check warnings and
+    completion. Check assignment_status and verify results; use job_list to find
+    running or idle children. On failure or cancellation check warnings and
     transcript paths for partial changes. Use child_diff to review tracked edits
     and job_read for replies (stdout) or tool diagnostics (stderr). If
     answer_truncated, check the child's full report or read its stdout.
@@ -198,19 +262,25 @@ tmux_run:
   description: >-
     Run a command with /bin/sh -eu (no pipefail) and no deadline when it must
     survive TTC exit. Requires tmux 3.2+ on PATH; you need not be inside tmux.
-    Supply a new record_dir under an existing parent. Relative paths and the
-    default workdir use cwd. Use the returned job_id with job_read for logs; the
-    watcher notifies you on completion. Set strip_ansi=false for raw previews;
-    saved logs are always raw. Check records before retrying an uncertain
-    launch. job_stop stops observation only. Use tmux_run_reattach to resume
-    watching or tmux_run_stop to stop the workload.
+    Before launch, reserve a watcher slot in shell's global FIFO queue
+    (wait_capacity_seconds: 0–86400, default 30; 0 tries immediately). If you
+    need to free a slot, call job_stop before this tool. Supply a new record_dir
+    under an existing parent. Relative paths and the default workdir use cwd.
+    Use the returned job_id with job_read for logs; the watcher notifies you on
+    completion. Set strip_ansi=false for raw previews; saved logs are always
+    raw. Check records before retrying an uncertain launch. job_stop stops
+    observation only. Use tmux_run_reattach to resume watching or tmux_run_stop
+    to stop the workload.
 tmux_run_reattach:
   description: >-
     Resume watching a tmux_run by record_dir (absolute or relative to cwd), even
-    after completion. This does not rerun the command. Use the returned job_id
-    with job_read for logs or job_stop to stop watching without stopping the
-    workload. Set strip_ansi=false for raw previews. Check exit_code or signal
-    in the completion notification; an unknown outcome is not success.
+    after completion. Reserve a watcher slot in shell's global FIFO queue
+    (wait_capacity_seconds: 0–86400, default 30; 0 tries immediately). If you
+    need to free a slot, call job_stop before this tool. This does not rerun the
+    command. Use the returned job_id with job_read for logs or job_stop to stop
+    watching without stopping the workload. Set strip_ansi=false for raw
+    previews. Check exit_code or signal in the completion notification; an
+    unknown outcome is not success.
 tmux_run_stop:
   description: >-
     Request a stop for a tmux_run workload by record_dir, with or without a
@@ -224,8 +294,11 @@ wakeup_update:
     the same reminder. Set at least one of message, at, delay_seconds or
     repeat_seconds. Use at or delay_seconds, not both. Set repeat_seconds=0 to
     stop repeating. Omitted fields stay unchanged; changing only the interval
-    keeps the next firing time. Updates do not retract prior notifications. Main
-    can change any reminder; children can change only their own.
+    keeps the next firing time. Updates do not retract prior notifications.
+    {{role}}
+  notes:
+    role_main: You can change any active reminder.
+    role_child: You can change only your own reminders.
 wakeup_cancel:
   description: >-
     Cancel an active reminder by wakeup_id or name from wakeup_list. If you
@@ -239,8 +312,11 @@ wakeup_schedule:
     Schedule a reminder for yourself with a message and a name unique among
     active reminders. Supply exactly one of at (RFC3339 with timezone) or
     delay_seconds. For a recurring reminder set a positive repeat_seconds; omit
-    it for a one-shot reminder. Child reminders end with the assignment. Use
-    tmux for scheduling that must survive TTC exit or session changes.
+    it for a one-shot reminder. {{role}} Use tmux for scheduling that must
+    survive TTC exit or session changes.
+  notes:
+    role_main: Your reminders stay active across turns.
+    role_child: Your reminders end with this assignment.
 web_fetch:
   description: >-
     Fetch an HTTP(S) url in format markdown (default), text or html without

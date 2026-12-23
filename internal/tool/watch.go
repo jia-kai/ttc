@@ -15,17 +15,19 @@ import (
 )
 
 type watchArgs struct {
-	RecordDir string `json:"record_dir"`
-	Label     string `json:"label,omitempty"`
-	StripANSI *bool  `json:"strip_ansi,omitempty"`
+	CapacityWait *int   `json:"wait_capacity_seconds,omitempty"`
+	RecordDir    string `json:"record_dir"`
+	Label        string `json:"label,omitempty"`
+	StripANSI    *bool  `json:"strip_ansi,omitempty"`
 }
 
 type tmuxWatchArgs struct {
-	Command   string `json:"command"`
-	Label     string `json:"label,omitempty"`
-	RecordDir string `json:"record_dir"`
-	Workdir   string `json:"workdir,omitempty"`
-	StripANSI *bool  `json:"strip_ansi,omitempty"`
+	CapacityWait *int   `json:"wait_capacity_seconds,omitempty"`
+	Command      string `json:"command"`
+	Label        string `json:"label,omitempty"`
+	RecordDir    string `json:"record_dir"`
+	Workdir      string `json:"workdir,omitempty"`
+	StripANSI    *bool  `json:"strip_ansi,omitempty"`
 }
 
 // normalizeWatchLabel bounds cosmetic text, never command or record identity.
@@ -55,11 +57,16 @@ func normalizeWatchLabel(label *string) []InputWarning {
 
 // AddTmuxRun registers durable launches in new tmux windows with local observation.
 func AddTmuxRun(r *Registry, m *jobs.Manager, w *workspace.Manager) {
-	addTmuxRun(r, m, w, watchrun.TmuxLauncher{})
+	addTmuxRun(r, m, w, watchrun.TmuxLauncher{}.Launch)
 }
 
-func addTmuxRun(r *Registry, m *jobs.Manager, w *workspace.Manager, launcher watchrun.TmuxLauncher) {
-	Register(r, "tmux_run", prompts.ToolDescription("tmux_run"), map[string]any{"command": Property("string"), "label": Property("string"), "record_dir": Property("string"), "workdir": Property("string"), "strip_ansi": Property("boolean")}, []string{"command", "record_dir"}, func(a tmuxWatchArgs) error {
+type tmuxLaunchFunc func(ctx context.Context, command, label, recordDir, workdir string) (watchrun.TmuxLaunch, error)
+
+func addTmuxRun(r *Registry, m *jobs.Manager, w *workspace.Manager, launchRun tmuxLaunchFunc) {
+	Register(r, "tmux_run", prompts.ToolDescription("tmux_run"), map[string]any{
+		"command": Property("string"), "label": Property("string"), "record_dir": Property("string"), "workdir": Property("string"),
+		"strip_ansi": Property("boolean"), "wait_capacity_seconds": IntegerRange(0, 86400),
+	}, []string{"command", "record_dir"}, func(a tmuxWatchArgs) error {
 		if err := Required("command", a.Command); err != nil {
 			return err
 		}
@@ -72,11 +79,16 @@ func addTmuxRun(r *Registry, m *jobs.Manager, w *workspace.Manager, launcher wat
 		if a.Workdir != "" {
 			dir = w.Path(a.Workdir)
 		}
-		launch, err := launcher.Launch(ctx, a.Command, a.Label, w.Path(a.RecordDir), dir)
-		result := map[string]any{"record_dir": launch.RecordDir}
+		ticket, err := m.Reserve(ctx, x.Actor, capacityWait(a.CapacityWait))
+		if err != nil {
+			return nil, jobToolError(err)
+		}
+		defer ticket.Release()
+		run, err := launchRun(ctx, a.Command, a.Label, w.Path(a.RecordDir), dir)
+		result := map[string]any{"record_dir": run.RecordDir}
 		if err != nil {
 			result["status"] = "launch_failed"
-			if launch.Started {
+			if run.Started {
 				result["status"] = "launch_unknown"
 			}
 			result["error"] = err.Error()
@@ -85,7 +97,7 @@ func addTmuxRun(r *Registry, m *jobs.Manager, w *workspace.Manager, launcher wat
 		result["status"] = "launched_unobserved"
 		ready, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		if err = watchrun.WaitReady(ready, launch.RecordDir); err != nil {
+		if err = watchrun.WaitReady(ready, run.RecordDir); err != nil {
 			if errors.Is(err, context.DeadlineExceeded) {
 				result["error"] = prompts.TmuxWatchReadinessTimeout
 			} else {
@@ -93,19 +105,14 @@ func addTmuxRun(r *Registry, m *jobs.Manager, w *workspace.Manager, launcher wat
 			}
 			return result, nil
 		}
-		id, err := m.StartWatch(x.Actor, launch.RecordDir, a.Label, capture.OutputOptions{StripANSI: a.StripANSI})
+		launch, err := m.StartWatch(x.Actor, run.RecordDir, a.Label, capture.OutputOptions{StripANSI: a.StripANSI}, ticket)
 		if err != nil {
 			result["error"] = err.Error()
 			return result, nil
 		}
-		result["job_id"] = id
-		view, err := m.View(x.Actor, id)
-		if err != nil {
-			result["error"] = err.Error()
-			return result, nil
-		}
+		result["job_id"] = launch.ID()
 		result["status"] = "watching"
-		result["watcher"] = view
+		result["watcher"] = launch.Snapshot()
 		return result, nil
 	}, func(a *tmuxWatchArgs) []InputWarning { return normalizeWatchLabel(&a.Label) })
 	r.SetProjector("tmux_run", projectTmuxRun)
@@ -136,13 +143,20 @@ func AddTmuxRunStop(r *Registry, w *workspace.Manager) {
 // AddTmuxRunReattach registers observation of externally owned watch-run records. The
 // resulting job supports job_read/list/stop; stopping it never kills workload.
 func AddTmuxRunReattach(r *Registry, m *jobs.Manager, w *workspace.Manager) {
-	Register(r, "tmux_run_reattach", prompts.ToolDescription("tmux_run_reattach"), map[string]any{"record_dir": Property("string"), "label": Property("string"), "strip_ansi": Property("boolean")}, []string{"record_dir"}, func(a watchArgs) error { return Required("record_dir", a.RecordDir) }, func(ctx context.Context, x Execution, a watchArgs) (any, error) {
-		id, err := m.StartWatch(x.Actor, w.Path(a.RecordDir), a.Label, capture.OutputOptions{StripANSI: a.StripANSI})
+	Register(r, "tmux_run_reattach", prompts.ToolDescription("tmux_run_reattach"), map[string]any{
+		"record_dir": Property("string"), "label": Property("string"), "strip_ansi": Property("boolean"),
+		"wait_capacity_seconds": IntegerRange(0, 86400),
+	}, []string{"record_dir"}, func(a watchArgs) error { return Required("record_dir", a.RecordDir) }, func(ctx context.Context, x Execution, a watchArgs) (any, error) {
+		ticket, err := m.Reserve(ctx, x.Actor, capacityWait(a.CapacityWait))
 		if err != nil {
 			return nil, jobToolError(err)
 		}
-		v, err := m.View(x.Actor, id)
-		return v, jobToolError(err)
+		defer ticket.Release()
+		launch, err := m.StartWatch(x.Actor, w.Path(a.RecordDir), a.Label, capture.OutputOptions{StripANSI: a.StripANSI}, ticket)
+		if err != nil {
+			return nil, jobToolError(err)
+		}
+		return launch.Snapshot(), nil
 	}, func(a *watchArgs) []InputWarning { return normalizeWatchLabel(&a.Label) })
 	r.SetProjector("tmux_run_reattach", projectShell)
 }

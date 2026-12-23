@@ -146,6 +146,9 @@ func (r *Runtime) runToolBatch(ctx context.Context, turn, actor string, registry
 		r.routeMu.RLock()
 		// Preserve exact execution separately from the model-visible delivery.
 		entry, err := r.Store.CallResult(r.Current(), turn, actor, ids[result.index], delivered.Result, delivered.Files, result.record, delivered.Markdown, actor == "main", delivery)
+		if err == nil && delivered.JobReceipt != nil {
+			r.jobs().Acknowledge(actor, delivered.JobReceipt)
+		}
 		r.routeMu.RUnlock()
 		records[result.index] = delivered
 		if err != nil {

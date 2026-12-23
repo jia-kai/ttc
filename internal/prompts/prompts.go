@@ -5,11 +5,11 @@ package prompts
 import "sort"
 
 type toolPrompt struct {
-	Description string
-	Notes       map[string]string
+	Description      string
+	ChildDescription string
 }
 
-// ToolDescription returns the instructions for a registered tool. Missing assets
+// ToolDescription returns the default (main) tool instructions. Missing assets
 // indicate a build/programmer error; the generator also checks registry coverage.
 func ToolDescription(name string) string {
 	text, ok := toolPrompts[name]
@@ -19,14 +19,13 @@ func ToolDescription(name string) string {
 	return text.Description
 }
 
-// ToolNote returns reusable model-facing guidance associated with a tool.
-// Missing names/notes indicate a build/programmer error, never user input errors.
-func ToolNote(name, note string) string {
-	text, ok := toolPrompts[name].Notes[note]
-	if !ok {
-		panic("missing tool note: " + name + "/" + note)
+// ChildToolDescription returns the coding child's variant or the registered
+// description for shared tools, preserving any registration-time formatting.
+func ChildToolDescription(name, registered string) string {
+	if child := toolPrompts[name].ChildDescription; child != "" {
+		return child
 	}
-	return text
+	return registered
 }
 
 // ToolNames returns a sorted copy of the tools with generated instructions.

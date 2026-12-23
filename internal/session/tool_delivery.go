@@ -39,7 +39,8 @@ func (b *toolResultBudget) deliver(original tool.Record) (tool.Record, resultdel
 	fields := map[string]json.RawMessage{}
 	keys := []string{
 		"execution_ok", "execution_error_code", "status", "exit_code", "signal",
-		"job_id", "stream", "child_id", "child_turn_id", "tracked_file_count", "assignment_status", "child_state",
+		"job_id", "stream", "omitted_count", "list_job_id",
+		"child_id", "child_turn_id", "tracked_file_count", "assignment_status", "child_state",
 		"record_dir", "transcript_path", "transcript_jsonl_path", "document_id", "offset", "cursor_unit",
 		"wakeup_id", "warnings",
 	}
@@ -88,6 +89,7 @@ func (b *toolResultBudget) deliver(original tool.Record) (tool.Record, resultdel
 	result, _ := json.Marshal(fields) // All fields are encoded individually or copied from valid JSON.
 	delivered := original
 	delivered.JobOutput = nil
+	delivered.JobReceipt = nil
 	delivered.Result, delivered.Files = result, nil
 	delivered.Markdown = render.Tool(original.Name, original.Arguments, result)
 	if err != nil {

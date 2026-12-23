@@ -36,7 +36,7 @@ func TestInspectOwnershipContextAndCallbackOutsideLocks(t *testing.T) {
 			launchInspected.Store(true)
 		}
 	}
-	id, err := m.StartTask("main/child/nested", TaskOptions{Kind: "fixture", Label: "task", Inspector: inspector}, func(context.Context, io.Writer, io.Writer) (TaskResult, error) {
+	id, err := m.startTaskID("main/child/nested", TaskOptions{Kind: "fixture", Label: "task", Inspector: inspector}, func(context.Context, io.Writer, io.Writer) (TaskResult, error) {
 		if !launchInspected.Load() {
 			t.Error("worker preceded inspection publication")
 		}
@@ -77,7 +77,7 @@ func TestInspectImmutableSnapshotSpecAndPostCompletionRetention(t *testing.T) {
 	defer m.Close()
 	fields := []InspectionField{{Name: "Identity", Value: "original"}}
 	streams := []InspectionStream{{Name: "stdout", Heading: "output", LimitBytes: 8192}}
-	id, err := m.StartTask("main", TaskOptions{Kind: "fixture", Label: "original", Inspector: func(view Snapshot) InspectionSpec {
+	id, err := m.startTaskID("main", TaskOptions{Kind: "fixture", Label: "original", Inspector: func(view Snapshot) InspectionSpec {
 		if view.ExitCode != nil {
 			*view.ExitCode = 99
 		}
@@ -125,7 +125,7 @@ func TestInspectImmutableSnapshotSpecAndPostCompletionRetention(t *testing.T) {
 func TestInspectDefaultTaskSpecAndIndependentStreamBudgets(t *testing.T) {
 	m := New(context.Background(), nil)
 	defer m.Close()
-	id, err := m.StartTask("main", TaskOptions{Kind: "fixture", Label: "default task"}, func(_ context.Context, out, stderr io.Writer) (TaskResult, error) {
+	id, err := m.startTaskID("main", TaskOptions{Kind: "fixture", Label: "default task"}, func(_ context.Context, out, stderr io.Writer) (TaskResult, error) {
 		io.WriteString(out, strings.Repeat("a", 9000))
 		io.WriteString(stderr, strings.Repeat("b", 9000))
 		return TaskResult{}, nil
@@ -151,7 +151,7 @@ func TestInspectDefaultTaskSpecAndIndependentStreamBudgets(t *testing.T) {
 func TestInspectKeepsCallbackMetadataWhenJobCompletes(t *testing.T) {
 	m := New(context.Background(), nil)
 	defer m.Close()
-	id, err := m.StartTask("main", TaskOptions{Kind: "fixture", Inspector: func(view Snapshot) InspectionSpec {
+	id, err := m.startTaskID("main", TaskOptions{Kind: "fixture", Inspector: func(view Snapshot) InspectionSpec {
 		if _, err := m.Stop("main", view.ID); err != nil {
 			t.Error(err)
 		}
@@ -183,7 +183,7 @@ func TestInspectValidatesBoundsAndPreservesBoundedTails(t *testing.T) {
 		{Name: "stderr", LimitBytes: 8192},
 	}
 	text := strings.Repeat("x", 70000) + "last\n"
-	id, err := m.StartTask("main", TaskOptions{Kind: "fixture", Inspector: func(Snapshot) InspectionSpec {
+	id, err := m.startTaskID("main", TaskOptions{Kind: "fixture", Inspector: func(Snapshot) InspectionSpec {
 		return InspectionSpec{Streams: requested}
 	}}, func(_ context.Context, out, stderr io.Writer) (TaskResult, error) {
 		io.WriteString(out, text)
@@ -220,7 +220,7 @@ func TestInspectAllTailsBoundedDuringWrites(t *testing.T) {
 	m := New(context.Background(), nil)
 	defer m.Close()
 	ready := make(chan struct{})
-	id, err := m.StartTask("main", TaskOptions{Kind: "fixture", Inspector: func(Snapshot) InspectionSpec {
+	id, err := m.startTaskID("main", TaskOptions{Kind: "fixture", Inspector: func(Snapshot) InspectionSpec {
 		return InspectionSpec{Streams: []InspectionStream{{Name: "stdout", LimitBytes: 65536}, {Name: "stderr", LimitBytes: 65536}, {Name: "stdout", LimitBytes: 65536}, {Name: "stderr", LimitBytes: 65536}}}
 	}}, func(ctx context.Context, out, stderr io.Writer) (TaskResult, error) {
 		close(ready)
@@ -267,13 +267,7 @@ func TestInspectCommandAndLSPDefaultsRejectProtocolStdout(t *testing.T) {
 					}
 				}
 			}
-			var id string
-			var err error
-			if protocol {
-				id, err = m.StartLSP("main", command, t.TempDir(), 0, true, capture.OutputOptions{}, "")
-			} else {
-				id, err = m.Start("main", command, t.TempDir(), 0, true, true, capture.OutputOptions{}, "")
-			}
+			id, err := launchID(m.LaunchShell("main", ShellOptions{Command: command, Workdir: t.TempDir(), Strict: true, Background: true, LSP: protocol}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -308,7 +302,7 @@ func TestInspectChecksContextAfterCallback(t *testing.T) {
 	defer cancel()
 	m := New(context.Background(), nil)
 	defer m.Close()
-	id, err := m.StartTask("main", TaskOptions{Kind: "fixture", Inspector: func(Snapshot) InspectionSpec {
+	id, err := m.startTaskID("main", TaskOptions{Kind: "fixture", Inspector: func(Snapshot) InspectionSpec {
 		cancel()
 		return taskInspector(Snapshot{})
 	}}, func(context.Context, io.Writer, io.Writer) (TaskResult, error) { return TaskResult{}, nil })
@@ -334,7 +328,7 @@ func TestInspectWatchIdentityIsCapturedBeforeLaunch(t *testing.T) {
 			}
 		}
 	}
-	id, err := m.StartWatch("main", dir, "", capture.OutputOptions{})
+	id, err := launchID(m.StartWatch("main", dir, "", capture.OutputOptions{}, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

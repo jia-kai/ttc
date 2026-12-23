@@ -50,7 +50,7 @@ returned `job_id` with `job_read`, or save the capture to a file in the runtime
 
 ```json
 {
-  "job_id": "job_xyz",
+  "job_id": "j-1a2b3c4d-1",
   "stream": "stdout",
   "tail_lines": 100,
   "limit_bytes": 16384
