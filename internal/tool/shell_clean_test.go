@@ -53,7 +53,7 @@ func TestJobReadGrepCreatesPaginatedSnapshot(t *testing.T) {
 		ID     string          `json:"job_id"`
 		Kind   string          `json:"kind"`
 		Output string          `json:"output"`
-		Next   string          `json:"next_cursor"`
+		Next   int64           `json:"next_cursor"`
 		Origin jobs.GrepOrigin `json:"grep_origin"`
 	}
 	if err := json.Unmarshal(record.Result, &first); err != nil || first.ID == source.ID || first.Kind != "grep" || first.Output != "hit one\n" || first.Origin.SourceJobID != source.ID {

@@ -266,6 +266,26 @@ func TestWebSearchJSONAndSSE(t *testing.T) {
 	}
 }
 
+func TestWebPageMatchLimitRequiresAnotherMatch(t *testing.T) {
+	doc := webDocument{text: strings.Repeat("hit\n", 100) + "miss\nmiss"}
+	check := func(offset, count int, next any) {
+		t.Helper()
+		page, err := webPage(t.Context(), doc, webArgs{Pattern: "hit", Offset: &offset})
+		if err != nil {
+			t.Fatal(err)
+		}
+		matches := page["matches"].([]webMatch)
+		if len(matches) != count || page["next_offset"] != next || page["truncated"] != (next != nil) {
+			t.Fatalf("offset %d: got %d matches, next_offset=%v, truncated=%v", offset, len(matches), page["next_offset"], page["truncated"])
+		}
+	}
+	check(0, 100, nil)
+	doc.text += "\nhit"
+	check(0, 100, 100)
+	check(1, 100, nil)
+	check(100, 1, nil)
+}
+
 func TestWebPageCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

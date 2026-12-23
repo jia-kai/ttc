@@ -44,6 +44,12 @@ This reference records tool behavior, limits, and runtime boundaries. See
   bodies follow labeled headers verbatim, not as JSON strings. Native
   attachments travel separately. Results saved in legacy sessions replay the
   exact original JSON text, without conversion.
+- For paginated `read`, `web_fetch`, `web_search` and `lsp_query` results, model
+  text uses `has_more` instead of top-level `truncated`. Follow `next_offset`
+  when true. Multi-range reads also show this per excerpt. Individual web
+  matches, `glob` and `grep` keep `truncated` for clipping that cannot be
+  resumed with an offset. Directory entries and glob paths appear one per line
+  with quoted names. LSP rows group ranges by path.
 - Historical IDs stay stable while retained. Compaction preserves live jobs,
   timers, children and interactions; session changes and restart invalidate
   their handles (`not_found`). Loading records never executes work or restores
@@ -251,10 +257,11 @@ Input: `{path, format?, scope?}`.
 - Result:
   `{matches:[{path:string,line:integer,text:string}], truncated:boolean}`. Paths
   are relative to the session directory, lines are 1-based, and matches are
-  sorted by path then line within the returned subset. Model text groups by
-  path, with `line:bytes: text` rows (UTF-8 byte counts and literal text).
-  Search stops at the result or 40,000-byte text budget; exceptionally large
-  lines also truncate it. User rg configuration is disabled.
+  sorted by path then line within the returned subset. Model text uses
+  ripgrep-style `path:line:text` rows, quoting paths with whitespace, colons,
+  quotes, backslashes or nonprinting characters. Search stops at the result or
+  40,000-byte text budget; exceptionally large lines also truncate it. User rg
+  configuration is disabled.
 
 ### `edit`
 
@@ -415,8 +422,10 @@ Input: `{path, format?, scope?}`.
   Head and tail are concatenated without an inserted separator; the lengths
   identify the omitted gap. `truncated` includes selection omission or retained
   loss. Raw output and `job_read` cursors remain independent of selection. The
-  same job settings govern its completion snapshot; TUI summary rows remain
-  short.
+  same job settings govern its completion snapshot. Model previews distinguish
+  filtered bytes (after terminal cleanup) from raw stream size and report
+  preview omissions separately from lost prefixes. Cancellation reasons also
+  appear on `job_read` and exit notices.
 - See [async messages](#async-messages-sent-to-the-model) for completion after
   foreground or background execution, including promotion races.
 - `record_dir` saves raw `stdout`, `stderr`, and `completion.json` in a new
@@ -758,21 +767,24 @@ Input: `{path, format?, scope?}`.
 ### `job_read`
 
 - Input:
-  `{job_id:string, stream?:"stdout"|"stderr"|"both", cursor?:string, tail_lines?:integer, limit_bytes?:integer, grep?:string, literal?:boolean, case_sensitive?:boolean, strip_ansi?:boolean}`.
+  `{job_id:string, stream?:"stdout"|"stderr"|"both", cursor?:integer|string, tail_lines?:integer, limit_bytes?:integer, grep?:string, literal?:boolean, case_sensitive?:boolean, strip_ansi?:boolean}`.
   Stream defaults to stdout, except LSP jobs allow only stderr and default to
   it. For a recorded shell or tmux job, reads use the saved raw stream starting
   at byte zero; a missing or invalid record is an error. Bounded completion
   previews clean ANSI using nearby bytes; a cleaned page may scan preceding
   bytes to find the correct ANSI state. Without records, an empty cursor begins
-  at the oldest retained byte. A decimal cursor is an absolute byte offset from
-  stream creation. `eof:-N:bytes` starts N bytes before the observed EOF;
-  `eof:-N:lines` starts at the newest N physical lines. `eof:0:bytes` and
-  `eof:0:lines` begin at EOF. A final newline does not add a spurious tail line.
-  EOF is resolved from one locked snapshot; discarded prefixes clamp to the
-  oldest retained byte with `truncated=true`. Offsets beyond EOF are invalid.
-  `limit_bytes` is a source-byte budget, default 16384, range 1–65536. Valid
-  UTF-8 boundaries are respected. A read fails if no complete character fits
-  from any nonempty selected stream.
+  at the oldest retained byte. An integer or decimal string is a zero-based
+  absolute byte offset. Inside a valid UTF-8 character, an absolute offset is
+  rejected with the neighboring boundaries. If a writer completes a partial
+  character across reads, retry from the lower boundary to include it.
+  `eof:-N:bytes` starts N bytes before the observed EOF, advancing to a
+  character boundary if needed; `eof:-N:lines` starts at the newest N physical
+  lines. `eof:0:bytes` and `eof:0:lines` begin at EOF. A final newline does not
+  add a spurious tail line. EOF is resolved from one locked snapshot; discarded
+  prefixes clamp to the oldest retained byte with `truncated=true`. Offsets
+  beyond EOF are invalid. `limit_bytes` is a source-byte budget, default 16384,
+  range 1–65536. Valid UTF-8 boundaries are respected. A read fails if no
+  complete character fits from any nonempty selected stream.
 - `tail_lines:N` is shorthand for `cursor:"eof:-N:lines"` (nonnegative; zero
   starts at EOF). It selects a starting point, not an exception to the byte
   limit. Omit `cursor` and `grep` with `tail_lines` or `stream:"both"`.
@@ -804,10 +816,10 @@ Input: `{path, format?, scope?}`.
   presentation, never matching; false returns raw capture. Page budgets and
   cursors always count raw bytes in the selected job's stream.
 - Result:
-  `{job_id:string, kind:string, status:string, stream:string, output:string, start_byte:integer, next_cursor:string|null, truncated:boolean, exit_code?:integer, grep_origin?:object}`.
-  For `both`, `output`, `start_byte`, `next_cursor` and `truncated` appear
-  inside each stream object instead. `grep_origin`, also exposed in job metadata
-  and inspection, records
+  `{job_id:string, kind:string, status:string, stream:string, output:string, start_byte:integer, next_cursor:integer|null, total_bytes:integer, has_more:boolean, truncated:boolean, exit_code?:integer, cancellation_reason?:string, grep_origin?:object}`.
+  For `both`, `output`, `start_byte`, `next_cursor`, `total_bytes`, `has_more`
+  and `truncated` appear inside each stream object instead. `grep_origin`, also
+  exposed in job metadata and inspection, records
   `{source_job_id,stream,pattern,literal,case_sensitive,start_byte,end_byte,truncated,match_count}`.
   Its byte bounds describe the searched source snapshot, end-exclusive; its
   truncation flag reports source retention loss. `record_error`, when present,
@@ -816,10 +828,14 @@ Input: `{path, format?, scope?}`.
   positions. `truncated` describes retained loss in the selected stream or grep
   source, rather than whether another page exists. EOF-relative requests
   extending before the original stream start clamp to zero without reporting
-  loss; actual eviction still reports truncation. A running job always returns a
-  next cursor; a finished stream at EOF returns null. Saved `job_read` results
-  remain inspectable after reload. Inspector paging is independent of the
-  capture cursor.
+  loss; actual eviction still reports truncation.
+- `total_bytes` is the observed raw stream size including discarded prefixes.
+  `has_more` means unread bytes follow this page in that snapshot. Even empty
+  filtered output can advance: use `next_cursor`, never the displayed length.
+  When caught up, a running job returns a cursor and model text renders false as
+  `not_yet(job_running)`; a finished stream returns null and `has_more: false`.
+  Saved `job_read` results remain inspectable after reload. Inspector paging is
+  independent of the capture cursor.
 
 ### `job_stop`
 
@@ -1106,13 +1122,13 @@ type: job_exit
 </runtime_notification>
 ```
 
-| Type                  | Payload and delivery                                                                                         |
-| --------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `job_exit`            | `job_id`, kind, status, optional label, selected streams and truncation metadata, known exit code or signal. |
-| `child_compacted`     | `child_id`, `turn_id`, `context_tokens_estimate`; emitted only after successful handoff.                     |
-| `child_turn_finished` | [Assignment snapshot](#subagent); carried by the foreground result or enqueued once for main.                |
-| `wakeup`              | `wakeup_id` and `message`.                                                                                   |
-| `job_read_grants`     | `job_ids`, alongside assignment/steering guidance; routing IDs are not projected.                            |
+| Type                  | Payload and delivery                                                                                                                 |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `job_exit`            | `job_id`, kind, status, selected streams and truncation metadata; label, exit code, signal and `cancellation_reason` when available. |
+| `child_compacted`     | `child_id`, `turn_id`, `context_tokens_estimate`; emitted only after successful handoff.                                             |
+| `child_turn_finished` | [Assignment snapshot](#subagent); carried by the foreground result or enqueued once for main.                                        |
+| `wakeup`              | `wakeup_id` and `message`.                                                                                                           |
+| `job_read_grants`     | `job_ids`, alongside assignment/steering guidance; routing IDs are not projected.                                                    |
 
 Human and parent steering enclose original instructions directly in `<steer>`
 and update the current task, not start another assignment. `/btw` stays UI-only.

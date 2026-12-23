@@ -156,6 +156,39 @@ func TestNotificationInvalidPayloadOmissions(t *testing.T) {
 	}
 }
 
+func TestJobExitPreviewMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		input      string
+		keep, omit []string
+	}{
+		{`"stdout":"abc","stdout_selection":{"total_bytes":3,"head_bytes":3}`, []string{"payload_index: 0"}, []string{"stdout_selection"}},
+		{`"stdout":"","stdout_selection":{"total_bytes":9,"head_bytes":9}`, []string{"filtered_bytes: 0", "raw_bytes: 9"}, []string{"head_bytes", "job_output", "lost_prefix_bytes"}},
+		{`"stdout":"abc","stdout_delivery_truncated":true,"stdout_selection":{"total_bytes":9,"head_bytes":9}`, []string{"shown_bytes: 3", "raw_bytes: 9", "delivery_truncated: true"}, []string{"filtered_bytes", "preview_omitted_bytes"}},
+		{`"stderr":"abc","stderr_selection":{"total_bytes":20,"omitted_bytes":14,"lost_prefix_bytes":11,"head_bytes":2,"tail_bytes":4,"cleaning_error":"warning"}`, []string{"stderr_selection:", "filtered_bytes: 3", "raw_bytes: 20", "preview_omitted_bytes: 3", "lost_prefix_bytes: 11", "head_bytes: 2", "tail_bytes: 4", "cleaning_error: warning"}, []string{"shown_bytes", "total_bytes"}},
+		{`"stderr":"abc","stderr_selection":{"total_bytes":20,"omitted_bytes":17,"lost_prefix_bytes":17,"head_bytes":3}`, []string{"shown_bytes: 3", "raw_bytes: 20", "lost_prefix_bytes: 17"}, []string{"filtered_bytes", "preview_omitted_bytes", "head_bytes"}},
+		{`"stdout":"abc","stdout_selection":{"total_bytes":3,"future":42}`, []string{"future: 42"}, nil},
+	} {
+		m := Message{Type: TypeRuntimeNotification, Content: `{"type":"job_exit",` + tc.input + `}`}
+		text, err := m.ModelContent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range tc.keep {
+			if !strings.Contains(text, want) {
+				t.Errorf("missing %q: %s", want, text)
+			}
+		}
+		for _, unwanted := range tc.omit {
+			if strings.Contains(text, unwanted) {
+				t.Errorf("unexpected %q: %s", unwanted, text)
+			}
+		}
+		if inspected, err := m.InspectionContent(); err != nil || !strings.Contains(inspected, "total_bytes:") {
+			t.Fatal(inspected, err)
+		}
+	}
+}
+
 func TestNotificationEmptyStreamsRemainMetadata(t *testing.T) {
 	for _, tc := range []struct {
 		content string

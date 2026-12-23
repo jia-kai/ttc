@@ -77,19 +77,19 @@ func TestRecordedReadBothTailAndContinuation(t *testing.T) {
 	}
 	want := map[string]any{
 		"job_id": id, "kind": "watch", "status": "running", "stream": "both",
-		"stdout": map[string]any{"start_byte": 4.0, "output": "a\n", "next_cursor": "6", "truncated": false},
-		"stderr": map[string]any{"start_byte": 7.0, "output": "xy", "next_cursor": "14", "truncated": false},
+		"stdout": map[string]any{"start_byte": 4.0, "output": "a\n", "next_cursor": 6.0, "total_bytes": 6.0, "has_more": false, "truncated": false},
+		"stderr": map[string]any{"start_byte": 7.0, "output": "xy", "next_cursor": 14.0, "total_bytes": 16.0, "has_more": true, "truncated": false},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected read JSON: %s", data)
 	}
-	more, err := m.Read(ctx, "other", id, ReadOptions{Stream: "stderr", Cursor: *page.Stderr.NextCursor, Limit: 9})
-	if err != nil || more.Output != "z\n" || more.NextCursor == nil || *more.NextCursor != "16" {
+	more, err := m.Read(ctx, "other", id, ReadOptions{Stream: "stderr", Cursor: strconv.FormatInt(*page.Stderr.NextCursor, 10), Limit: 9})
+	if err != nil || more.Output != "z\n" || more.NextCursor == nil || *more.NextCursor != 16 || more.HasMore {
 		t.Fatal(more, err)
 	}
 	options.TailLines = new(0)
 	page, err = m.Read(ctx, "other", id, options)
-	if err != nil || page.Stdout.NextCursor == nil || *page.Stdout.NextCursor != "6" || page.Stderr.NextCursor == nil || *page.Stderr.NextCursor != "16" {
+	if err != nil || page.Stdout.NextCursor == nil || *page.Stdout.NextCursor != 6 || page.Stderr.NextCursor == nil || *page.Stderr.NextCursor != 16 {
 		t.Fatal(page, err)
 	}
 }
@@ -107,12 +107,12 @@ func TestRecordedReadUsesFileAndReadGrants(t *testing.T) {
 			}
 			m.AddReadGrants("other", []string{id})
 			page, err := m.Read(ctx, "other", id, ReadOptions{Cursor: "eof:-2:lines", Limit: len(raw)})
-			if err != nil || page.Output != "red\nlast\n" || page.StartByte != 6 || page.NextCursor == nil || *page.NextCursor != strconv.Itoa(len(raw)) || page.Truncated {
+			if err != nil || page.Output != "red\nlast\n" || page.StartByte != 6 || page.NextCursor == nil || *page.NextCursor != int64(len(raw)) || page.Truncated {
 				t.Fatal(page, err)
 			}
 			strip := false
 			page, err = m.Read(ctx, "owner", id, ReadOptions{Limit: 11, StripANSI: &strip})
-			if err != nil || page.Output != raw[:11] || page.NextCursor == nil || *page.NextCursor != "11" || page.Truncated {
+			if err != nil || page.Output != raw[:11] || page.NextCursor == nil || *page.NextCursor != 11 || page.Truncated {
 				t.Fatal(page, err)
 			}
 			m.mu.Lock()
@@ -166,7 +166,7 @@ func TestRecordedGrepWholeRawFileAndVirtualPagination(t *testing.T) {
 		if cursor == nil {
 			break
 		}
-		page, err = m.Read(ctx, "owner", grepID, ReadOptions{Cursor: *cursor, Limit: options.Limit, StripANSI: &doNotStrip})
+		page, err = m.Read(ctx, "owner", grepID, ReadOptions{Cursor: strconv.FormatInt(*cursor, 10), Limit: options.Limit, StripANSI: &doNotStrip})
 		if err != nil {
 			t.Fatal(err)
 		}

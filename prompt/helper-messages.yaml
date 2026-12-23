@@ -83,6 +83,9 @@ CaptureEOFOffset:
   use eof:-N:bytes or eof:-N:lines with N between 0 and 9223372036854775807
 CaptureEOFUnit: EOF cursor unit must be bytes or lines
 CaptureAbsoluteCursor: invalid absolute byte cursor
+CaptureUTF8Cursor:
+  byte cursor %d is inside a UTF-8 character; nearest valid offsets are %d and
+  %d. Retry from the lower offset to include the character.
 CaptureCursorBeyondOutput:
   cursor beyond output; use the returned next_cursor or eof:0:bytes for the
   current end

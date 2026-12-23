@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -98,10 +99,11 @@ func TestListOverflowFrozenPages(t *testing.T) {
 		if page.NextCursor == nil {
 			break
 		}
-		if *page.NextCursor == cursor || page.Output == "" {
+		next := strconv.FormatInt(*page.NextCursor, 10)
+		if next == cursor || page.Output == "" {
 			t.Fatalf("cursor stalled at %q", cursor)
 		}
-		cursor = *page.NextCursor
+		cursor = next
 	}
 	lines := strings.Split(strings.TrimSuffix(text.String(), "\n"), "\n")
 	if len(lines) != len(want) {

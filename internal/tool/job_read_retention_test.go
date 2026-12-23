@@ -53,15 +53,15 @@ func TestJobReadBothToolAndInspector(t *testing.T) {
 	if err := json.Unmarshal(record.Result, &result); err != nil {
 		t.Fatal(err)
 	}
-	if _, flat := result["output"]; flat || result["stdout"].(map[string]any)["next_cursor"] != "8" || result["stderr"].(map[string]any)["next_cursor"] != "8" {
+	if _, flat := result["output"]; flat || result["stdout"].(map[string]any)["next_cursor"] != 8.0 || result["stderr"].(map[string]any)["next_cursor"] != 8.0 {
 		t.Fatal(result)
 	}
 	if record.ModelText == nil || len(record.JobOutput) != 2 {
 		t.Fatal("missing model projection")
 	}
 	for _, want := range []string{
-		"stdout:\nstart_byte: 4\nnext_cursor: 8\ntruncated: false\noutput (4 bytes):\nalph",
-		"stderr:\nstart_byte: 5\nnext_cursor: 8\ntruncated: false\noutput (3 bytes):\nbet",
+		"stdout:\nstart_byte: 4\nnext_cursor: 8\ntotal_bytes: 9\nhas_more: true\ntruncated: false\noutput (4 bytes):\nalph",
+		"stderr:\nstart_byte: 5\nnext_cursor: 8\ntotal_bytes: 9\nhas_more: true\ntruncated: false\noutput (3 bytes):\nbet",
 	} {
 		if !strings.Contains(*record.ModelText, want) {
 			t.Fatalf("model text: %s", *record.ModelText)
@@ -95,12 +95,58 @@ func TestJobReadEOFOvershootDoesNotReportLoss(t *testing.T) {
 	}
 	record := invoke(t, r, w, x, req, "job_read", string(args))
 	var result struct {
-		OK        bool    `json:"ok"`
-		Output    string  `json:"output"`
-		Next      *string `json:"next_cursor"`
-		Truncated bool    `json:"truncated"`
+		OK        bool   `json:"ok"`
+		Output    string `json:"output"`
+		Next      *int64 `json:"next_cursor"`
+		Truncated bool   `json:"truncated"`
 	}
 	if err := json.Unmarshal(record.Result, &result); err != nil || !result.OK || result.Output != "short\n" || result.Next != nil || result.Truncated {
 		t.Fatal(string(record.Result), err)
+	}
+}
+
+func TestJobReadCursorInputs(t *testing.T) {
+	r, w, x, req := toolFixture(t)
+	m := jobs.New(context.Background(), nil)
+	defer m.Close()
+	AddShell(r, m, w, nil)
+	started := invoke(t, r, w, x, req, "shell", `{"command":"printf 'abc🐟def'"}`)
+	var job jobs.Snapshot
+	if err := json.Unmarshal(started.Result, &job); err != nil || job.Status != "completed" {
+		t.Fatal(string(started.Result), err)
+	}
+	read := func(cursor string) Record {
+		return invoke(t, r, w, x, req, "job_read", `{"job_id":"`+job.ID+`","limit_bytes":4,"cursor":`+cursor+`}`)
+	}
+	for _, cursor := range []string{`3`, `"3"`, `"eof:-7:bytes"`} {
+		record := read(cursor)
+		ok(t, record)
+		if !strings.Contains(record.ProjectedText(), "next_cursor: 7\ntotal_bytes: 10\nhas_more: true") || !strings.Contains(record.ProjectedText(), "🐟") {
+			t.Fatal(cursor, record.ProjectedText())
+		}
+	}
+	for _, bad := range []string{`false`, `3.1`, `-1`, `[]`, `9223372036854775808`} {
+		if got := read(bad).ProjectedText(); !strings.Contains(got, "invalid_input") || !strings.Contains(got, "cursor") || strings.Contains(got, "unmarshal") {
+			t.Fatal(bad, got)
+		}
+	}
+	var cursor jobCursor
+	if err := json.Unmarshal([]byte(`9007199254740993`), &cursor); err != nil || cursor != "9007199254740993" {
+		t.Fatal(cursor, err)
+	}
+}
+
+func TestJobReadModelStates(t *testing.T) {
+	for _, tc := range []struct{ result, want string }{
+		{`{"status":"running","stdout":{"has_more":false},"stderr":{"has_more":true}}`, "stdout:\nhas_more: not_yet(job_running)\nstderr:\nhas_more: true"},
+		{`{"status":"cancelled","cancellation_reason":"execution_deadline","has_more":false}`, "cancellation_reason: execution_deadline\nhas_more: false"},
+	} {
+		var p Projection
+		if err := json.Unmarshal([]byte(tc.result), &p.Fields); err != nil {
+			t.Fatal(err)
+		}
+		if got := projectJobRead(p); !strings.Contains(got, tc.want) {
+			t.Fatal(got)
+		}
 	}
 }

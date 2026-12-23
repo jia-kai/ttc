@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-// projectionField prefers the typed components of legacy map results. It falls
+// projectionField prefers the typed components of map-backed results. It falls
 // back to an exact JSON token for results that have crossed a deferred boundary.
 func projectionField[T any](p Projection, key string) (value T, present bool) {
 	if fields, ok := p.Value.(map[string]any); ok {
@@ -47,8 +47,16 @@ func (t *resultText) block(label, value string) {
 	// Match json.Marshal's replacement of an invalid byte with U+FFFD while
 	// leaving valid input alone, including terminal control bytes when requested.
 	value = validProjectionUTF8(value)
+	t.framedBlock(label, value, "")
+}
+
+// framedBlock appends UTF-8 text with an optional custom size description.
+func (t *resultText) framedBlock(label, value, size string) {
 	t.separator()
-	fmt.Fprintf(t, "%s (%d bytes):\n", label, len(value))
+	if size == "" {
+		size = strconv.Itoa(len(value)) + " bytes"
+	}
+	fmt.Fprintf(t, "%s (%s):\n", label, size)
 	t.WriteString(value)
 }
 

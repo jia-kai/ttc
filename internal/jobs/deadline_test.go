@@ -85,6 +85,10 @@ func TestCancellationReasons(t *testing.T) {
 			if err != nil || v.Status != "cancelled" || v.CancellationReason != reason {
 				t.Fatal(v, err)
 			}
+			page, err := m.Read(t.Context(), "main", id, ReadOptions{Limit: 16})
+			if err != nil || page.CancellationReason != reason {
+				t.Fatal(page, err)
+			}
 			m.wg.Wait()
 			if background {
 				select {

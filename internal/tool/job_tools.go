@@ -2,8 +2,10 @@ package tool
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 
 	"ttc/internal/jobs"
 	"ttc/internal/prompts"
@@ -128,26 +130,43 @@ func addJobMarkRead(r *Registry, m *jobs.Manager) {
 	r.SetProjector("job_mark_read", func(p Projection) string { return p.FieldsText("marked_count") })
 }
 
+// jobCursor normalizes integer offsets to the capture layer's cursor syntax
+// without rounding through a floating-point JSON value.
+type jobCursor string
+
+func (c *jobCursor) UnmarshalJSON(raw []byte) error {
+	if len(raw) > 0 && raw[0] == '"' {
+		return json.Unmarshal(raw, (*string)(c))
+	}
+	n, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil || n < 0 {
+		return errors.New(prompts.ToolJobCursor)
+	}
+	*c = jobCursor(strconv.FormatInt(n, 10))
+	return nil
+}
+
 func addJobRead(r *Registry, m *jobs.Manager) {
 	type read struct {
-		ID            string `json:"job_id"`
-		Cursor        string `json:"cursor,omitempty"`
-		TailLines     *int   `json:"tail_lines,omitempty"`
-		Stream        string `json:"stream,omitempty"`
-		Grep          string `json:"grep,omitempty"`
-		Literal       bool   `json:"literal,omitempty"`
-		CaseSensitive *bool  `json:"case_sensitive,omitempty"`
-		Limit         *int   `json:"limit_bytes,omitempty"`
-		StripANSI     *bool  `json:"strip_ansi,omitempty"`
+		ID            string    `json:"job_id"`
+		Cursor        jobCursor `json:"cursor,omitempty"`
+		TailLines     *int      `json:"tail_lines,omitempty"`
+		Stream        string    `json:"stream,omitempty"`
+		Grep          string    `json:"grep,omitempty"`
+		Literal       bool      `json:"literal,omitempty"`
+		CaseSensitive *bool     `json:"case_sensitive,omitempty"`
+		Limit         *int      `json:"limit_bytes,omitempty"`
+		StripANSI     *bool     `json:"strip_ansi,omitempty"`
 	}
 	readOptions := func(a read) jobs.ReadOptions {
 		return jobs.ReadOptions{
-			Stream: a.Stream, Cursor: a.Cursor, TailLines: a.TailLines, Limit: intDefault(a.Limit, 16384),
+			Stream: a.Stream, Cursor: string(a.Cursor), TailLines: a.TailLines, Limit: intDefault(a.Limit, 16384),
 			Grep: a.Grep, Literal: a.Literal, IgnoreCase: a.CaseSensitive != nil && !*a.CaseSensitive, StripANSI: a.StripANSI,
 		}
 	}
 	Register(r, "job_read", prompts.ToolDescription("job_read"), map[string]any{
-		"job_id": Property("string"), "cursor": Property("string"), "tail_lines": map[string]any{"type": "integer", "minimum": 0},
+		"job_id": Property("string"), "tail_lines": map[string]any{"type": "integer", "minimum": 0},
+		"cursor": map[string]any{"anyOf": []map[string]any{{"type": "integer", "minimum": 0}, Property("string")}},
 		"stream": Property("string", "stdout", "stderr", "both"), "grep": Property("string"), "literal": Property("boolean"),
 		"case_sensitive": Property("boolean"), "limit_bytes": IntegerRange(1, 65536), "strip_ansi": Property("boolean"),
 	}, []string{"job_id"}, func(a read) error {

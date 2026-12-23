@@ -7,6 +7,7 @@ import (
 
 	"ttc/internal/capture"
 	"ttc/internal/jobs"
+	"ttc/internal/llm"
 	"ttc/internal/prompts"
 )
 
@@ -50,13 +51,33 @@ func appendSnapshotOutput(text *resultText, p Projection) {
 }
 
 func appendCapturedStream(text *resultText, stream, value string, selection *capture.Selection) {
-	// The ordinary complete, unchanged capture needs no redundant counters.
-	// Keep source-byte accounting for gaps, retention loss, or cleaned output.
-	if selection != nil && (selection.OmittedBytes != 0 || selection.CleaningError != "" || selection.TotalBytes != int64(len(validProjectionUTF8(value)))) {
-		raw, _ := json.Marshal(selection)
-		text.section(stream + "_selection: " + string(raw))
+	value = validProjectionUTF8(value)
+	p := llm.ProjectOutput(selection, len(value), false)
+	if p == nil {
+		text.framedBlock(stream, value, "")
+		return
 	}
-	text.block(stream, value)
+	if p.PreviewOmittedBytes > 0 || p.LostPrefixBytes > 0 || p.CleaningError != "" {
+		text.section(stream + "_selection:")
+		if p.PreviewOmittedBytes > 0 {
+			fmt.Fprintf(text, "  preview_omitted_bytes: %d", p.PreviewOmittedBytes)
+		}
+		if p.HeadBytes > 0 {
+			fmt.Fprintf(text, "  head_bytes: %d", p.HeadBytes)
+		}
+		if p.TailBytes > 0 {
+			fmt.Fprintf(text, "  tail_bytes: %d", p.TailBytes)
+		}
+		if p.LostPrefixBytes > 0 {
+			fmt.Fprintf(text, "  lost_prefix_bytes: %d", p.LostPrefixBytes)
+		}
+		text.rowString("cleaning_error", p.CleaningError)
+	}
+	format := prompts.BuiltinProjectionPreviewBytes
+	if p.FilteredBytes != nil {
+		format = prompts.BuiltinProjectionStreamBytes
+	}
+	text.framedBlock(stream, value, fmt.Sprintf(format, len(value), p.RawBytes))
 }
 
 func projectJobList(p Projection) string {
@@ -77,10 +98,7 @@ func projectJobList(p Projection) string {
 			text.rowString("record_error", job.RecordError)
 			text.rowFlag("promoted", job.Promoted)
 			text.rowFlag("read_only", job.ReadOnly)
-			if job.Grep != nil {
-				raw, _ := json.Marshal(job.Grep) // This type contains only strings, integers, and booleans.
-				text.section("grep_origin: " + string(raw))
-			}
+			text.grepOrigin(job.Grep)
 			if job.Command != "" {
 				text.block("command", job.Command)
 			}
@@ -110,9 +128,36 @@ func (t *resultText) rowString(key, value string) {
 	}
 }
 
+func (t *resultText) grepOrigin(g *jobs.GrepOrigin) {
+	if g == nil {
+		return
+	}
+	t.section("grep_origin:")
+	fmt.Fprintf(t, "  source_job_id: %s  stream: %s  pattern: ", g.SourceJobID, g.Stream)
+	t.quoted(g.Pattern)
+	fmt.Fprintf(t, "  literal: %t  case_sensitive: %t\n  start_byte: %d  end_byte: %d  match_count: %d  truncated: %t",
+		g.Literal, g.CaseSensitive, g.StartByte, g.EndByte, g.MatchCount, g.Truncated)
+	t.rowString("record_error", g.RecordError)
+}
+
+func (t *resultText) jobPage(p Projection, running bool) {
+	t.section(p.FieldsText("start_byte", "next_cursor", "total_bytes"))
+	if more, ok := projectionField[bool](p, "has_more"); ok {
+		if running && !more {
+			t.section(prompts.BuiltinProjectionCaughtUp)
+		} else {
+			t.section(p.FieldsText("has_more"))
+		}
+	}
+	t.section(p.FieldsText("truncated"))
+	t.fieldBlock(p, "output")
+}
+
 func projectJobRead(p Projection) string {
 	var text resultText
-	text.section(p.FieldsText("job_id", "kind", "status", "exit_code", "stream", "start_byte", "next_cursor", "truncated", "record_error", "grep_origin"))
+	text.section(p.FieldsText("job_id", "kind", "status", "exit_code", "cancellation_reason", "record_error", "stream"))
+	origin, _ := projectionField[*jobs.GrepOrigin](p, "grep_origin")
+	text.grepOrigin(origin)
 	if result, ok := p.Value.(*jobs.ReadResult); ok && result.Kind != "grep" {
 		track := func(stream string, page *jobs.ReadPage) {
 			if page != nil {
@@ -123,13 +168,16 @@ func projectJobRead(p Projection) string {
 		track("stdout", result.Stdout)
 		track("stderr", result.Stderr)
 	}
-	text.fieldBlock(p, "output")
+	status, _ := projectionField[string](p, "status")
+	if _, both := p.Fields["stdout"]; !both {
+		text.jobPage(p, status == "running")
+		return text.String()
+	}
 	for _, stream := range []string{"stdout", "stderr"} {
 		if fields, ok := projectionField[map[string]json.RawMessage](p, stream); ok {
 			page := Projection{Fields: fields}
 			text.section(stream + ":")
-			text.section(page.FieldsText("start_byte", "next_cursor", "truncated"))
-			text.fieldBlock(page, "output")
+			text.jobPage(page, status == "running")
 		}
 	}
 	return text.String()

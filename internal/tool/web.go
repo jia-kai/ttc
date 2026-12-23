@@ -305,6 +305,12 @@ func webPage(ctx context.Context, doc webDocument, a webArgs) (map[string]any, e
 			matched++
 			continue
 		}
+		// Only advertise a continuation when another matching line exists.
+		if len(matches) >= 100 {
+			out["next_offset"] = matched
+			out["truncated"] = true
+			break
+		}
 		content := strings.Join(lines[max(0, i-contextLines):min(len(lines), i+contextLines+1)], "\n")
 		n := utf8.RuneCountInString(content)
 		if len(matches) > 0 && used+n > limit {
@@ -321,11 +327,6 @@ func webPage(ctx context.Context, doc webDocument, a webArgs) (map[string]any, e
 		matches = append(matches, webMatch{i + 1, content, cut})
 		used += n
 		matched++
-		if len(matches) >= 100 {
-			out["next_offset"] = matched
-			out["truncated"] = true
-			break
-		}
 	}
 	out["matches"], out["cursor_unit"] = matches, "matching_lines"
 	return out, nil

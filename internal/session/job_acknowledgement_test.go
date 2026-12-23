@@ -94,9 +94,9 @@ func TestJobAcknowledgementBothContinuations(t *testing.T) {
 				t.Fatal("first partial page did not release aged metadata")
 			}
 			// Both output cursors remain usable after the metadata expires.
-			cursors := map[string]*string{"stdout": both.Stdout.NextCursor, "stderr": both.Stderr.NextCursor}
+			cursors := map[string]*int64{"stdout": both.Stdout.NextCursor, "stderr": both.Stderr.NextCursor}
 			for _, stream := range order {
-				page := read(fmt.Sprintf(`"stream":%q,"cursor":%q`, stream, *cursors[stream]))
+				page := read(fmt.Sprintf(`"stream":%q,"cursor":%d`, stream, *cursors[stream]))
 				if page.NextCursor != nil || page.Output == "" {
 					t.Fatalf("expected final %s page, got %+v", stream, page.ReadPage)
 				}

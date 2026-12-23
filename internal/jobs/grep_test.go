@@ -152,20 +152,24 @@ func TestGrepWholeRawSnapshotAndPagination(t *testing.T) {
 		t.Fatal(first)
 	}
 	count := len(m.Metadata("main"))
+	want := long + "\x1b[31mcolored\x1b[0m\nlast"
 	var all strings.Builder
 	page := first
 	for {
 		all.WriteString(page.Output)
+		if page.TotalBytes != int64(len(want)) || page.HasMore != (all.Len() < len(want)) || page.HasMore != (page.NextCursor != nil) {
+			t.Fatalf("unexpected grep pagination at %d: %+v", all.Len(), page.ReadPage)
+		}
 		cursor := page.NextCursor
 		if cursor == nil {
 			break
 		}
-		page, err = m.Read(context.Background(), "main", gid, ReadOptions{Cursor: *cursor, Limit: 4096, StripANSI: &strip})
+		page, err = m.Read(context.Background(), "main", gid, ReadOptions{Cursor: fmt.Sprint(*cursor), Limit: 4096, StripANSI: &strip})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if want := long + "\x1b[31mcolored\x1b[0m\nlast"; all.String() != want {
+	if all.String() != want {
 		t.Fatalf("got %d bytes, want %d", all.Len(), len(want))
 	}
 	if len(m.Metadata("main")) != count {
@@ -220,7 +224,7 @@ func TestGrepPublishesCompletedStateOnceWithoutNotification(t *testing.T) {
 		t.Fatal(page, states, notified, err)
 	}
 	gid := page.JobID
-	if _, err = m.Read(context.Background(), "main", gid, ReadOptions{Cursor: *page.NextCursor, Limit: 8}); err != nil {
+	if _, err = m.Read(context.Background(), "main", gid, ReadOptions{Cursor: fmt.Sprint(*page.NextCursor), Limit: 8}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = m.Stop("main", gid); err != nil || len(states) != 1 || notified {

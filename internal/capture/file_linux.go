@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"sort"
-	"strconv"
 	"sync"
 	"unicode/utf8"
 
@@ -201,11 +200,7 @@ func (f *FileSnapshot) lineTailStart(ctx context.Context, lines int64) (int64, e
 	return start, err
 }
 
-func (f *FileSnapshot) cursorStart(ctx context.Context, cursor string) (int64, error) {
-	c, err := parseCursor(cursor)
-	if err != nil {
-		return 0, err
-	}
+func (f *FileSnapshot) cursorStart(ctx context.Context, c readCursor) (int64, error) {
 	switch c.unit {
 	case cursorTailBytes:
 		return max(0, f.size-c.offset), nil
@@ -231,7 +226,11 @@ func (f *FileSnapshot) ReadView(ctx context.Context, cursor string, limit int, s
 	if err := ctx.Err(); err != nil {
 		return Page{}, err
 	}
-	pos, err := f.cursorStart(ctx, cursor)
+	c, err := parseCursor(cursor)
+	if err != nil {
+		return Page{}, err
+	}
+	pos, err := f.cursorStart(ctx, c)
 	if err != nil {
 		return Page{}, err
 	}
@@ -246,12 +245,11 @@ func (f *FileSnapshot) ReadView(ctx context.Context, cursor string, limit int, s
 		return Page{}, err
 	}
 	at := func(i int) byte { return data[i] }
-	start := byteBoundary(at, len(data), int(pos-base), true)
-	end := byteBoundary(at, len(data), start+min(limit, len(data)-start), false)
-	if start < len(data) && start == end {
-		return Page{}, errors.New(prompts.CaptureUTF8ReadLimit)
+	start, end, err := c.pageBounds(at, len(data), base, pos, limit)
+	if err != nil {
+		return Page{}, err
 	}
-	page := Page{Start: base + int64(start), NextCursor: strconv.FormatInt(base+int64(end), 10), End: f.size}
+	page := Page{Start: base + int64(start), NextCursor: base + int64(end), End: f.size}
 	if !stripANSI || start == end {
 		page.Output = string(data[start:end])
 		page.mapRaw()

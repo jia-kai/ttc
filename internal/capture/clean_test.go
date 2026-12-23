@@ -14,7 +14,7 @@ func TestCleanSplitWritesAndPages(t *testing.T) {
 		b.Write([]byte(source[:split]))
 		b.Write([]byte(source[split:]))
 		page, err := b.ReadView("", 2048, true)
-		if err != nil || page.Output != "first\nred\nlink\n" || page.NextCursor != fmt.Sprint(len(source)) {
+		if err != nil || page.Output != "first\nred\nlink\n" || page.NextCursor != int64(len(source)) {
 			t.Fatalf("split %d: %+v %v", split, page, err)
 		}
 		// Each one-byte source page restores lexical context without exposing escape
@@ -196,7 +196,7 @@ func TestReadViewLargeSourceLimitDoesNotOverflow(t *testing.T) {
 	buffer.Write([]byte("abc"))
 	for _, strip := range []bool{false, true} {
 		page, err := buffer.ReadView("1", int(^uint(0)>>1), strip)
-		if err != nil || page.Output != "bc" || page.NextCursor != "3" {
+		if err != nil || page.Output != "bc" || page.NextCursor != 3 {
 			t.Fatal(page, err)
 		}
 	}

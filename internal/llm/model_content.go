@@ -17,13 +17,13 @@ func (m Message) ModelContent() (string, error) {
 	return m.projectContent(true)
 }
 
-// InspectionContent presents the same framed messages as ModelContent but
-// keeps repeated job output visible for a human inspecting a single entry.
+// InspectionContent uses the same framing as ModelContent but keeps repeated
+// job output and full stream selection metadata visible for inspection.
 func (m Message) InspectionContent() (string, error) {
 	return m.projectContent(false)
 }
 
-func (m Message) projectContent(deduplicate bool) (string, error) {
+func (m Message) projectContent(forModel bool) (string, error) {
 	if err := m.Validate(); err != nil {
 		return "", err
 	}
@@ -88,7 +88,7 @@ func (m Message) projectContent(deduplicate bool) (string, error) {
 		if !outputOmitted {
 			delete(fields, "event_seq")
 		}
-		return projectNotification(fields, deduplicate)
+		return projectNotification(fields, forModel)
 	case TypeCompactionContext:
 		return modelText("compaction_context", m.Content), nil
 	case TypeRuntimeInstruction:

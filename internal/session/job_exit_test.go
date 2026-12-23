@@ -4,13 +4,26 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"ttc/internal/capture"
 	"ttc/internal/jobs"
+	"ttc/internal/llm"
 	"ttc/internal/tool"
 )
+
+func TestJobExitCancellationReason(t *testing.T) {
+	for _, reason := range []string{"execution_deadline", "explicit_stop", ""} {
+		content := jobExitContent(jobs.Snapshot{ID: "j", Kind: "shell", Status: "cancelled", Signal: "killed", CancellationReason: reason})
+		message := llm.Message{Type: llm.TypeRuntimeNotification, Content: content}
+		text, err := message.ModelContent()
+		if err != nil || !strings.Contains(text, "signal: killed") || strings.Contains(text, "cancellation_reason: "+reason) != (reason != "") {
+			t.Fatal(content, text, err)
+		}
+	}
+}
 
 func TestGenericChildJobExitCannotExposeDiagnostics(t *testing.T) {
 	var value map[string]any

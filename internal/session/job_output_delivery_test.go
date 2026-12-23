@@ -60,6 +60,11 @@ func TestJobReadBeforeNoticeAdmission(t *testing.T) {
 			if stream == "both" && !strings.Contains(text, "bytes: [0, 310]") {
 				t.Fatal(text)
 			}
+			// Neither inline markers nor their byte ranges change the measured
+			// stream sizes. Only stderr was filtered (nine ANSI bytes removed).
+			if strings.Contains(text, "stdout_selection:") || !strings.Contains(text, "filtered_bytes: 301") || !strings.Contains(text, "raw_bytes: 310") {
+				t.Fatal(text)
+			}
 			inspected, err := message.InspectionContent()
 			if err != nil || strings.Contains(inspected, "previously_delivered") || !strings.Contains(inspected, out) || !strings.Contains(inspected, diag) {
 				t.Fatal(inspected, err)

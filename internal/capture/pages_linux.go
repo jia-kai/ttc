@@ -3,7 +3,6 @@ package capture
 import (
 	"context"
 	"errors"
-	"strconv"
 	"unicode/utf8"
 
 	"ttc/internal/prompts"
@@ -83,7 +82,7 @@ func sharedPages(limit int, stripANSI bool, read func(int, int) (Page, error)) (
 	}
 	for i, n := range [2]int{a, b} {
 		pages[i].Output = pages[i].Output[:n]
-		pages[i].NextCursor = strconv.FormatInt(pages[i].Start+int64(n), 10)
+		pages[i].NextCursor = pages[i].Start + int64(n)
 		if !stripANSI {
 			pages[i].mapRaw()
 		}

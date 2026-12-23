@@ -1,3 +1,6 @@
+BuiltinProjectionCaughtUp: "has_more: not_yet(job_running)"
+BuiltinProjectionStreamBytes: "%d filtered, %d raw bytes"
+BuiltinProjectionPreviewBytes: "%d shown, %d raw bytes"
 BuiltinProjectionTmuxCheckRecords: >-
   Check the records or use tmux_run_reattach before retrying the launch.
 BuiltinProjectionTmuxSignalSent: >-

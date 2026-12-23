@@ -67,7 +67,7 @@ func TestContentReadTouchesLRU(t *testing.T) {
 				t.Fatal(err)
 			}
 			page, err = m.Read(t.Context(), "main", second, ReadOptions{Limit: 7})
-			if err != nil || !page.Truncated || page.Output != "" {
+			if err != nil || !page.Truncated || page.Output != "" || page.TotalBytes != int64(len(text)) || page.HasMore || page.NextCursor != nil {
 				t.Fatalf("listed job with evicted bytes: %+v, %v", page, err)
 			}
 			// Losing metadata must not resurrect an already lost stream as empty.

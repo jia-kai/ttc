@@ -188,6 +188,9 @@ func (t typed[A]) DecodeCall(version int, b []byte) (Call, error) {
 	}
 	var a A
 	if e := Strict(b, &a); e != nil {
+		if mismatch, ok := errors.AsType[*json.UnmarshalTypeError](e); ok {
+			return nil, argumentTypeError(reflect.TypeFor[A](), mismatch)
+		}
 		return nil, e
 	}
 	var warnings []InputWarning
@@ -212,6 +215,67 @@ func (t typed[A]) DecodeCall(version int, b []byte) (Call, error) {
 		return call, e
 	}
 	return call, nil
+}
+
+func jsonFieldName(field reflect.StructField) string {
+	name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+	if name == "" {
+		return field.Name
+	}
+	return name
+}
+
+func argumentFieldPath(args reflect.Type, mismatch *json.UnmarshalTypeError) string {
+	// Some encoding/json versions omit indices in Field. Use [] consistently
+	// to distinguish a malformed array from a malformed element.
+	path := strings.Split(mismatch.Field, ".")
+	fields := path[:0]
+	for i, name := range path {
+		if name != "" && name[0] >= '0' && name[0] <= '9' {
+			continue
+		}
+		if args.Kind() == reflect.Struct {
+			for field := range args.Fields() {
+				if jsonFieldName(field) == name {
+					args = field.Type
+					break
+				}
+			}
+		}
+		if args.Kind() == reflect.Slice && (i+1 < len(path) || args != mismatch.Type) {
+			name += "[]"
+			args = args.Elem()
+		}
+		fields = append(fields, name)
+	}
+	return strings.Join(fields, ".")
+}
+
+func argumentTypeError(args reflect.Type, mismatch *json.UnmarshalTypeError) error {
+	field := argumentFieldPath(args, mismatch)
+	want := "number"
+	switch mismatch.Type.Kind() {
+	case reflect.String:
+		want = "string"
+	case reflect.Bool:
+		want = "boolean"
+	case reflect.Struct, reflect.Map:
+		want = "object"
+	case reflect.Slice, reflect.Array:
+		want = "array"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		want = "integer"
+		if literal, ok := strings.CutPrefix(mismatch.Value, "number "); ok && !strings.ContainsAny(literal, ".eE") {
+			return fmt.Errorf(prompts.ToolIntegerOverflow, field)
+		}
+	}
+	// Numeric conversion errors include the entire literal, potentially many MiB.
+	got, _, _ := strings.Cut(mismatch.Value, " ")
+	if got == "bool" {
+		got = "boolean"
+	}
+	return fmt.Errorf(prompts.ToolInputType, field, want, got)
 }
 
 type integerBound struct {
@@ -244,16 +308,8 @@ func integerBounds[A any](schema []byte) []integerBound {
 				panic("integer bounds require struct arguments")
 			}
 			var index []int
-			for i := 0; i < argsType.NumField(); i++ {
-				field := argsType.Field(i)
-				jsonName, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-				if jsonName == "-" {
-					continue
-				}
-				if jsonName == "" {
-					jsonName = field.Name
-				}
-				if jsonName != name {
+			for field := range argsType.Fields() {
+				if jsonFieldName(field) != name || name == "-" {
 					continue
 				}
 				if index != nil || !field.IsExported() || field.Anonymous || field.Type != reflect.TypeFor[*int]() {

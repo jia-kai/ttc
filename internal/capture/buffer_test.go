@@ -16,7 +16,7 @@ func TestRingWrapEOFCursorsAndEviction(t *testing.T) {
 	b.Write([]byte("two\nthree\n"))
 	for cursor, want := range map[string]string{"": "e\ntwo\nthree\n", "eof:-1:lines": "three\n", "eof:-2:lines": "two\nthree\n", "eof:-6:bytes": "three\n", "0": "e\ntwo\nthree\n"} {
 		page, err := b.Read(cursor, 32)
-		if err != nil || page.Output != want || !page.Truncated || page.NextCursor != "18" {
+		if err != nil || page.Output != want || !page.Truncated || page.NextCursor != 18 {
 			t.Fatalf("%s: %+v %v", cursor, page, err)
 		}
 	}
@@ -151,7 +151,7 @@ func TestTailCursorAcrossLineCheckpoints(t *testing.T) {
 			}
 			line := strings.Count(raw[:start], "\n") + 1
 			page, err := b.Read("eof:-"+strconv.Itoa(n)+":lines", capacity)
-			if err != nil || page.Start != int64(start) || page.Line != int64(line) || !page.Truncated || page.Output != raw[start:] || page.NextCursor != strconv.Itoa(len(raw)) {
+			if err != nil || page.Start != int64(start) || page.Line != int64(line) || !page.Truncated || page.Output != raw[start:] || page.NextCursor != int64(len(raw)) {
 				t.Fatalf("suffix=%q n=%d: start=%d line=%d, want start=%d line=%d; %v", suffix, n, page.Start, page.Line, start, line, err)
 			}
 		}
@@ -207,7 +207,7 @@ func TestReadViewsShareSourceBytesAndPreserveCursors(t *testing.T) {
 			t.Fatalf("%+v: %+v, %v", tc, pages, err)
 		}
 		for i, stream := range []*Buffer{stdout, stderr} {
-			more, err := stream.Read(pages[i].NextCursor, 64)
+			more, err := stream.Read(strconv.FormatInt(pages[i].NextCursor, 10), 64)
 			if err != nil || pages[i].Output+more.Output != []string{tc.out, tc.err}[i] {
 				t.Fatalf("%+v: %+v, %+v, %v", tc, pages[i], more, err)
 			}
@@ -218,7 +218,7 @@ func TestReadViewsShareSourceBytesAndPreserveCursors(t *testing.T) {
 	stdout.Write([]byte("dropped\nlast"))
 	stderr.Write([]byte("\x1b[31mred"))
 	pages, err := ReadViews(stdout, stderr, "eof:-1:lines", 12, true)
-	if err != nil || !pages[0].Truncated || pages[0].Start != 8 || pages[0].Output != "last" || pages[1].Truncated || pages[1].NextCursor != "8" || pages[1].Output != "red" {
+	if err != nil || !pages[0].Truncated || pages[0].Start != 8 || pages[0].Output != "last" || pages[1].Truncated || pages[1].NextCursor != 8 || pages[1].Output != "red" {
 		t.Fatal(pages, err)
 	}
 	if !slices.Equal(pages[0].Parts, []Part{{TextPart, 8, 12, 0, 4}}) || !slices.Equal(pages[1].Parts, []Part{{ANSIPart, 0, 5, 0, 0}, {TextPart, 5, 8, 0, 3}}) || pages[0].Lines != nil || pages[1].Lines != nil {
@@ -257,7 +257,7 @@ func TestEOFCursorOvershootReportsOnlyActualRetentionLoss(t *testing.T) {
 	b := NewPool(64).NewBuffer(32)
 	b.Write([]byte("short\n"))
 	page, err := b.Read("eof:-100:bytes", 2)
-	if err != nil || page.Output != "sh" || page.NextCursor != "2" || page.Truncated {
+	if err != nil || page.Output != "sh" || page.NextCursor != 2 || page.Truncated {
 		t.Fatal(page, err)
 	}
 	page, err = b.Read("eof:-6:bytes", 100)

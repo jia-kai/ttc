@@ -3,6 +3,7 @@ package capture
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"unsafe"
+
+	"ttc/internal/prompts"
 )
 
 func fileFixture(t *testing.T, raw string) string {
@@ -22,6 +25,38 @@ func fileFixture(t *testing.T, raw string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestCursorInsideUTF8(t *testing.T) {
+	const raw = "prefix🌍\x80x"
+	file, err := OpenFile(fileFixture(t, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	ring := NewPool(32).NewBuffer(7) // The retained range starts at offset 5.
+	_, _ = io.WriteString(ring, raw)
+	for name, read := range map[string]func(string, int) (Page, error){
+		"ring": ring.Read,
+		"file": func(cursor string, limit int) (Page, error) {
+			return file.ReadView(t.Context(), cursor, limit, false)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for offset := 7; offset < 10; offset++ {
+				_, err := read(strconv.Itoa(offset), 1)
+				if want := fmt.Sprintf(prompts.CaptureUTF8Cursor, offset, 6, 10); err == nil || err.Error() != want {
+					t.Fatalf("offset %d: got %v, want %s", offset, err, want)
+				}
+			}
+			for _, cursor := range []string{"eof:-5:bytes", "10"} {
+				page, err := read(cursor, 1)
+				if err != nil || page.Start != 10 || page.NextCursor != 11 || page.Output != "\x80" {
+					t.Fatalf("cursor %s: %+v, %v", cursor, page, err)
+				}
+			}
+		})
+	}
 }
 
 func TestFilePagesMatchRingWithoutEviction(t *testing.T) {
@@ -41,7 +76,7 @@ func TestFilePagesMatchRingWithoutEviction(t *testing.T) {
 					want, wantErr := ring.ReadView(cursor, limit, strip)
 					got, gotErr := file.ReadView(context.Background(), cursor, limit, strip)
 					if (wantErr == nil) != (gotErr == nil) || wantErr != nil && wantErr.Error() != gotErr.Error() || got.Output != want.Output || got.NextCursor != want.NextCursor || got.Start != want.Start || got.End != want.End || got.Truncated || !slices.Equal(got.Parts, want.Parts) {
-						t.Fatalf("cursor=%q limit=%d strip=%t: got [%d,%s) (%d bytes) %v; want [%d,%s) (%d bytes) %v", cursor, limit, strip, got.Start, got.NextCursor, len(got.Output), gotErr, want.Start, want.NextCursor, len(want.Output), wantErr)
+						t.Fatalf("cursor=%q limit=%d strip=%t: got [%d,%d) (%d bytes) %v; want [%d,%d) (%d bytes) %v", cursor, limit, strip, got.Start, got.NextCursor, len(got.Output), gotErr, want.Start, want.NextCursor, len(want.Output), wantErr)
 					}
 				}
 			}
@@ -61,7 +96,7 @@ func TestReadFileViewsCleanSelectedBytesWithReplay(t *testing.T) {
 	}
 	defer stderr.Close()
 	pages, err := ReadFileViews(t.Context(), stdout, stderr, "eof:-1:lines", 14, true)
-	if err != nil || pages[0].Output != "wo" || pages[1].Output != "?123456" || pages[0].NextCursor != "18" || pages[1].NextCursor != "13" ||
+	if err != nil || pages[0].Output != "wo" || pages[1].Output != "?123456" || pages[0].NextCursor != 18 || pages[1].NextCursor != 13 ||
 		!slices.Equal(pages[0].Parts, []Part{{ANSIPart, 11, 16, 0, 0}, {TextPart, 16, 18, 0, 2}}) ||
 		!slices.Equal(pages[1].Parts, []Part{{OpaquePart, 6, 7, 0, 1}, {TextPart, 7, 13, 1, 7}}) {
 		t.Fatal(pages, err)

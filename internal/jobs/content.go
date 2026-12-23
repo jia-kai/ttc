@@ -12,6 +12,7 @@ import (
 type content struct {
 	id, owner, kind, status string
 	exitCode                *int
+	cancellationReason      string
 	recordError             string
 	grep                    *GrepOrigin
 	stdout, stderr          *capture.Buffer
@@ -24,7 +25,7 @@ type content struct {
 func (j *job) content() *content {
 	v := j.view
 	c := &content{id: v.ID, owner: v.Owner, kind: v.Kind, status: v.Status,
-		exitCode: v.ExitCode, recordError: v.RecordError, grep: v.Grep,
+		exitCode: v.ExitCode, cancellationReason: v.CancellationReason, recordError: v.RecordError, grep: v.Grep,
 		stdout: j.stdout, stderr: j.stderr, logs: j.recordLogs, list: j.list}
 	if c.list != nil {
 		c.dir = c.list.dir
@@ -38,7 +39,8 @@ func (j *job) content() *content {
 // the full lazy file indexes up front. The pool charges ring payload separately.
 func (c *content) charge() int {
 	const bookkeeping = 256 // LRU entry, list node, lookup and eviction callback.
-	n := bookkeeping + int(unsafe.Sizeof(*c)) + len(c.id) + len(c.owner) + len(c.kind) + len(c.status) + len(c.dir) + len(c.recordError)
+	n := bookkeeping + int(unsafe.Sizeof(*c)) + len(c.id) + len(c.owner) + len(c.kind) + len(c.status)
+	n += len(c.dir) + len(c.recordError) + len(c.cancellationReason)
 	n += c.stdout.DescriptorCharge() + c.stderr.DescriptorCharge()
 	if c.logs != nil {
 		n += int(unsafe.Sizeof(*c.logs)) + 2*capture.FileIndexCharge

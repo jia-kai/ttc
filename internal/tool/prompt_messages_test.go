@@ -49,6 +49,27 @@ func TestEmbeddedToolMessagesReachResults(t *testing.T) {
 	}
 }
 
+func TestArgumentTypeErrorsUseJSONNames(t *testing.T) {
+	r, w, x, _ := toolFixture(t)
+	AddShell(r, nil, w, nil)
+	for _, test := range []struct {
+		name, args, message string
+	}{
+		{"read", `{"path":123}`, "path: expected string, got number"},
+		{"read", `{"limit":"5"}`, "limit: expected integer, got string"},
+		{"read", `{"limit":2.5}`, "limit: expected integer, got number"},
+		{"read", `{"limit":9223372036854775808}`, "limit: integer outside the supported range"},
+		{"read", `{"lines":{}}`, "lines: expected array, got object"},
+		{"read", `{"lines":[false]}`, "lines[]: expected object, got boolean"},
+		{"read", `{"lines":[{"start":1},{"end":[]}]}`, "lines[].end: expected integer, got array"},
+		{"shell", `{"strip_ansi":0}`, "strip_ansi: expected boolean, got number"},
+		{"job_list", `{"job_ids":["id",{}]}`, "job_ids[]: expected string, got object"},
+	} {
+		record := r.Invoke(context.Background(), x, test.name, json.RawMessage(test.args))
+		assertToolMessage(t, record, "invalid_input", test.message)
+	}
+}
+
 func TestEmbeddedDiagnosticWrappingAndEncodingFallback(t *testing.T) {
 	_, err := searchResult(strings.NewReader(`{"broken":`), false, "")
 	var diagnostic *json.SyntaxError

@@ -115,9 +115,9 @@ job_read:
     stream=both for separate pages sharing one byte limit.
 
     Start at the oldest available byte, use tail_lines=N for the last N lines
-    per stream, or set cursor to a byte offset, eof:-N:bytes or eof:-N:lines.
-    With tail_lines or stream=both, omit cursor and grep. Continue each stream
-    separately with its next_cursor.
+    per stream, or set cursor to a byte offset (integer or decimal string),
+    eof:-N:bytes or eof:-N:lines. With tail_lines or stream=both, omit cursor
+    and grep. Continue each stream separately with its next_cursor.
 
     To search all available lines, set grep (case-sensitive RE2) and omit
     cursor. Use literal=true for plain text or case_sensitive=false to ignore
@@ -125,9 +125,18 @@ job_read:
     next_cursor, without grep. Offsets count raw bytes in the matches, not the
     source. Repeat the search to include new output.
 
-    truncated and grep_origin.truncated mean output was lost. Running jobs
-    return a cursor even at EOF. {{role}} Any delivered page or search result
-    marks a finished job you control as read, even if more pages remain.
+    Check has_more even if the page looks empty:
+      true: Read the next page using cursor=next_cursor.
+      not_yet(job_running): No more output is available right now. {{role}}
+      false: The job has finished and this stream has no more output.
+
+    total_bytes and cursors count bytes before filtering. A page containing only
+    ANSI codes can therefore show no text but still advance the cursor.
+    truncated or grep_origin.truncated means output was lost, not that another
+    page is available.
+
+    For finished jobs you control, receiving even one page or search result
+    marks the job as read. You can still read the remaining pages.
   notes:
     role_main: Use await instead of polling.
     role_child: >-

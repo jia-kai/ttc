@@ -1,10 +1,12 @@
 package llm
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
 
+	"ttc/internal/capture"
 	"ttc/internal/prompts"
 )
 
@@ -47,8 +49,62 @@ func NotificationPayloadFields() [7]string {
 	return [...]string{"answer", "stdout", "stderr", "message", "error", "warning", "transcript_export_error"}
 }
 
-func projectNotification(fields map[string]json.RawMessage, deduplicate bool) (string, error) {
+// OutputPreview is the model's accounting for one non-verbatim stream. Head
+// and tail count raw bytes on either side of a retained but unshown gap.
+type OutputPreview struct {
+	RawBytes            int64  `json:"raw_bytes"`
+	FilteredBytes       *int   `json:"filtered_bytes,omitempty"`
+	ShownBytes          *int   `json:"shown_bytes,omitempty"`
+	PreviewOmittedBytes int64  `json:"preview_omitted_bytes,omitempty"`
+	LostPrefixBytes     int64  `json:"lost_prefix_bytes,omitempty"`
+	HeadBytes           int    `json:"head_bytes,omitempty"`
+	TailBytes           int    `json:"tail_bytes,omitempty"`
+	CleaningError       string `json:"cleaning_error,omitempty"`
+}
+
+// ProjectOutput returns nil for an ordinary complete stream. Size is the UTF-8
+// byte count before deduplication. A delivery prefix alone cannot tell us how
+// much the full selected output changed during filtering.
+func ProjectOutput(s *capture.Selection, size int, deliveryClipped bool) *OutputPreview {
+	if s == nil || (s.OmittedBytes == 0 && s.CleaningError == "" && s.TotalBytes == int64(size)) {
+		return nil
+	}
+	p := &OutputPreview{RawBytes: s.TotalBytes, PreviewOmittedBytes: s.OmittedBytes - s.LostPrefixBytes,
+		LostPrefixBytes: s.LostPrefixBytes, CleaningError: s.CleaningError}
+	if p.PreviewOmittedBytes > 0 {
+		p.HeadBytes, p.TailBytes = s.HeadBytes, s.TailBytes
+	}
+	if !deliveryClipped && int64(size) != s.TotalBytes-s.OmittedBytes {
+		p.FilteredBytes = &size
+	} else {
+		p.ShownBytes = &size
+	}
+	return p
+}
+
+func projectExitStream(fields map[string]json.RawMessage, stream string, size int) {
+	key := stream + "_selection"
+	if fields[key] == nil {
+		return
+	}
+	// Leave unfamiliar metadata intact instead of dropping unknown fields.
+	var selection *capture.Selection
+	decoder := json.NewDecoder(bytes.NewReader(fields[key]))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&selection) != nil || selection == nil || selection.LostPrefixBytes < 0 ||
+		selection.LostPrefixBytes > selection.OmittedBytes || selection.OmittedBytes > selection.TotalBytes {
+		return
+	}
+	if preview := ProjectOutput(selection, size, string(fields[stream+"_delivery_truncated"]) == "true"); preview != nil {
+		fields[key], _ = json.Marshal(preview)
+	} else {
+		delete(fields, key)
+	}
+}
+
+func projectNotification(fields map[string]json.RawMessage, forModel bool) (string, error) {
 	var payloads []ModelPayload
+	eventType := rawString(fields, "type")
 	for _, field := range NotificationPayloadFields() {
 		stream := field == "stdout" || field == "stderr"
 		var omissions []PayloadOmission
@@ -59,7 +115,7 @@ func projectNotification(fields map[string]json.RawMessage, deduplicate bool) (s
 				return "", fmt.Errorf("%s: %w", key, err)
 			}
 			delete(fields, key)
-			if !deduplicate {
+			if !forModel {
 				omissions = nil
 			}
 		}
@@ -68,13 +124,17 @@ func projectNotification(fields map[string]json.RawMessage, deduplicate bool) (s
 		// Non-string fields, including structured errors and null, remain metadata.
 		// Empty streams carry no output; keep their explicit empty scalars in
 		// event metadata rather than spend framing on empty job_output blocks.
-		if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &text) != nil || stream && text == "" {
+		isText := len(raw) != 0 && raw[0] == '"' && json.Unmarshal(raw, &text) == nil
+		if forModel && stream && isText && eventType == "job_exit" {
+			projectExitStream(fields, field, len(text))
+		}
+		if !isText || stream && text == "" {
 			if len(omissions) != 0 {
 				return "", fmt.Errorf(prompts.LLMInvalidModelMarker, field+"_omissions")
 			}
 			continue
 		}
-		metadata := PayloadMetadata{Kind: "runtime_notification", Type: rawString(fields, "type"), Field: field,
+		metadata := PayloadMetadata{Kind: "runtime_notification", Type: eventType, Field: field,
 			ActorID: rawString(fields, "actor_id"), ChildID: rawString(fields, "child_id"), JobID: rawString(fields, "job_id")}
 		if stream {
 			metadata.Kind = "job_output"

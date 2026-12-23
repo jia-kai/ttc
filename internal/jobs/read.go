@@ -88,12 +88,13 @@ type ReadResult struct {
 	Status string `json:"status"`
 	Stream string `json:"stream"`
 	*ReadPage
-	Stdout         *ReadPage   `json:"stdout,omitempty"`
-	Stderr         *ReadPage   `json:"stderr,omitempty"`
-	ExitCode       *int        `json:"exit_code,omitempty"`
-	RecordError    string      `json:"record_error,omitempty"`
-	GrepOrigin     *GrepOrigin `json:"grep_origin,omitempty"`
-	finishedSource string      // Set only on the initial grep read of a finished source.
+	Stdout             *ReadPage   `json:"stdout,omitempty"`
+	Stderr             *ReadPage   `json:"stderr,omitempty"`
+	ExitCode           *int        `json:"exit_code,omitempty"`
+	CancellationReason string      `json:"cancellation_reason,omitempty"`
+	RecordError        string      `json:"record_error,omitempty"`
+	GrepOrigin         *GrepOrigin `json:"grep_origin,omitempty"`
+	finishedSource     string      // Set only on the initial grep read of a finished source.
 }
 
 // ReadPage presents a stream range. StartByte and NextCursor refer to raw
@@ -101,7 +102,9 @@ type ReadResult struct {
 type ReadPage struct {
 	Output     string         `json:"output"`
 	StartByte  int64          `json:"start_byte"`
-	NextCursor *string        `json:"next_cursor"` // Nil at EOF of a finished job.
+	NextCursor *int64         `json:"next_cursor"` // Nil at EOF of a finished job.
+	TotalBytes int64          `json:"total_bytes"` // Observed raw stream size, including discarded bytes.
+	HasMore    bool           `json:"has_more"`    // More bytes were available at read time.
 	Truncated  bool           `json:"truncated"`
 	Parts      []capture.Part `json:"-"` // In-process mapping from output to source bytes.
 }
@@ -177,7 +180,7 @@ func (m *Manager) Read(ctx context.Context, owner, id string, options ReadOption
 func (j *content) readResult(options ReadOptions, stream string, pages [2]capture.Page) *ReadResult {
 	out := &ReadResult{
 		JobID: j.id, Kind: j.kind, Status: j.status, Stream: stream,
-		RecordError: j.recordError,
+		CancellationReason: j.cancellationReason, RecordError: j.recordError,
 	}
 	if j.exitCode != nil {
 		out.ExitCode = new(*j.exitCode)
@@ -187,8 +190,11 @@ func (j *content) readResult(options ReadOptions, stream string, pages [2]captur
 		pages[0].Truncated = pages[0].Truncated || j.grep.Truncated
 	}
 	readPage := func(page capture.Page) *ReadPage {
-		p := &ReadPage{Output: page.Output, StartByte: page.Start, Truncated: page.Truncated, Parts: page.Parts}
-		if j.status == "running" || page.NextCursor != strconv.FormatInt(page.End, 10) {
+		p := &ReadPage{
+			Output: page.Output, StartByte: page.Start, Truncated: page.Truncated, Parts: page.Parts,
+			TotalBytes: page.End, HasMore: page.NextCursor < page.End,
+		}
+		if j.status == "running" || p.HasMore {
 			p.NextCursor = new(page.NextCursor)
 		}
 		return p

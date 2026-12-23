@@ -264,14 +264,15 @@ func tailLineStart(data []byte, lines int) int {
 }
 
 // Page is a retained byte range. Raw Output preserves source bytes, including
-// invalid UTF-8; JSON presentation replaces invalid bytes. End is the observed
-// EOF offset, and Line is the one-based physical line at Start when available.
+// invalid UTF-8; JSON presentation replaces invalid bytes. Start and NextCursor
+// bound the half-open source range. End is the observed EOF offset, including
+// discarded bytes. Line is the one-based physical line at Start when available.
 type Page struct {
-	Output, NextCursor string
-	Start, End, Line   int64
-	Truncated          bool
-	Parts              []Part          `json:"-"` // Source-to-display mapping for Output.
-	Lines              []PresentedLine // Clean presentation lines with authoritative raw origins.
+	Output                       string
+	Start, NextCursor, End, Line int64
+	Truncated                    bool
+	Parts                        []Part          `json:"-"` // Source-to-display mapping for Output.
+	Lines                        []PresentedLine // Clean presentation lines with authoritative raw origins.
 }
 
 // PresentedLine maps a rendered line to its first source byte and physical line.
@@ -283,7 +284,8 @@ type PresentedLine struct {
 // Read accepts an absolute byte cursor or eof:-N:bytes / eof:-N:lines. Empty starts
 // at the oldest retained byte. EOF is resolved from one locked snapshot. Lost
 // prefixes clamp to the retained range; an EOF-relative overshoot before the
-// original stream clamps to zero without implying loss. Cursor beyond EOF is an error.
+// original stream clamps to zero without implying loss. Absolute cursors beyond
+// EOF or inside valid UTF-8 characters fail; relative cursors round forward.
 func (b *Buffer) Read(cursor string, limit int) (Page, error) {
 	return b.ReadView(cursor, limit, false)
 }
@@ -293,7 +295,7 @@ func (b *Buffer) read(cursor string, limit int) (Page, error) {
 		return Page{}, errors.New(prompts.CapturePositiveReadLimit)
 	}
 	if cursor == "eof:0:bytes" || cursor == "eof:0:lines" {
-		return Page{NextCursor: fmt.Sprint(b.total), Start: b.total, End: b.total, Line: b.totalLines + 1, Truncated: b.truncated}, nil
+		return Page{NextCursor: b.total, Start: b.total, End: b.total, Line: b.totalLines + 1, Truncated: b.truncated}, nil
 	}
 	c, err := parseCursor(cursor)
 	if err != nil {
@@ -320,11 +322,9 @@ func (b *Buffer) read(cursor string, limit int) (Page, error) {
 	if pos > b.total {
 		return Page{}, errors.New(prompts.CaptureCursorBeyondOutput)
 	}
-	start := int(pos - base)
-	start = b.boundary(start, true)
-	end := b.boundary(start+min(b.size-start, limit), false)
-	if start < b.size && end == start {
-		return Page{}, errors.New(prompts.CaptureUTF8ReadLimit)
+	start, end, err := c.pageBounds(b.at, b.size, base, pos, limit)
+	if err != nil {
+		return Page{}, err
 	}
 	data := make([]byte, end-start)
 	for i := range data {
@@ -333,7 +333,7 @@ func (b *Buffer) read(cursor string, limit int) (Page, error) {
 	if line == 0 {
 		line = b.lineAt(start)
 	}
-	return Page{Output: string(data), NextCursor: fmt.Sprint(base + int64(end)), Start: base + int64(start), End: b.total, Line: line, Truncated: lost}, nil
+	return Page{Output: string(data), NextCursor: base + int64(end), Start: base + int64(start), End: b.total, Line: line, Truncated: lost}, nil
 }
 
 // tailCursor returns the absolute offset and physical line for a line tail.
@@ -379,6 +379,22 @@ const (
 type readCursor struct {
 	unit   cursorUnit
 	offset int64 // Nonnegative absolute position or distance back from EOF.
+}
+
+// pageBounds converts the resolved absolute position to indexes in the source
+// window at base. Only complete, valid UTF-8 characters constrain byte offsets.
+func (c readCursor) pageBounds(at func(int) byte, length int, base, pos int64, limit int) (int, int, error) {
+	i := int(pos - base)
+	start := byteBoundary(at, length, i, true)
+	if start != i && c.unit == cursorAbsolute {
+		before := byteBoundary(at, length, i, false)
+		return 0, 0, fmt.Errorf(prompts.CaptureUTF8Cursor, pos, base+int64(before), base+int64(start))
+	}
+	end := byteBoundary(at, length, start+min(length-start, limit), false)
+	if start < length && end == start {
+		return 0, 0, errors.New(prompts.CaptureUTF8ReadLimit)
+	}
+	return start, end, nil
 }
 
 func parseCursor(cursor string) (readCursor, error) {
