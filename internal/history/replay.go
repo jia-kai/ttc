@@ -49,11 +49,10 @@ type ReplayRow struct {
 	Brief           bool // Display Label on one line.
 }
 
-const replayPreviewLimit = 4
+const replayPreviewLimit = 8
 
-// Only events predating the root summary are previews: manual forks can
-// also preserve source identities. Fetch just the prefix read by ResponsePrefix
-// for previews, but keep tool references to pair calls across the handoff.
+// Hide retained copies, but keep tool references to pair calls across the
+// handoff. Manual forks can also preserve source identities.
 const replayBranchQuery = selectedAncestry + `, handoff(seq) AS (
 	SELECT coalesce(max(coalesce(root.source_id,root.id)),0) FROM ancestry a CROSS JOIN entries root
 	WHERE a.parent_id IS NULL AND root.id=a.id AND root.kind='summary'
@@ -61,23 +60,73 @@ const replayBranchQuery = selectedAncestry + `, handoff(seq) AS (
 	CASE WHEN e.kind IN ('tool_call','tool_result') THEN e.content_json
 		WHEN e.source_id < handoff.seq THEN NULL
 		WHEN e.kind='status' AND json_extract(e.content_json,'$.type') IN ('request_message','system_prompt','tool_stream') THEN NULL
-		ELSE e.content_json END,
-	CASE WHEN e.source_id < handoff.seq AND e.actor_id='main' THEN
-		CASE WHEN e.kind='message' AND json_extract(e.content_json,'$.type') IN ('user_input','assistant')
-			THEN substr(coalesce(json_extract(e.content_json,'$.user_text'),json_extract(e.content_json,'$.content')),1,256)
-		WHEN e.kind='status' AND json_extract(e.content_json,'$.type')='turn_end'
-			THEN substr(json_extract(e.content_json,'$.text'),1,256) END
-	END
+		ELSE e.content_json END
 	FROM handoff CROSS JOIN ancestry a CROSS JOIN entries e WHERE e.id=a.id ORDER BY e.id DESC`
+
+// Walk backwards in bounded batches. At the last retained copy (or a bare
+// summary), jump to the frozen predecessor instead of showing copies twice.
+// Its final tip includes arrivals after the summary request. Undo through the
+// copies skips the jump, so only the selected part of that handoff is shown.
+const replayPreviewQuery = `WITH RECURSIVE recent(id,parent_id) AS (
+	SELECT id,parent_id FROM entries WHERE id=?
+	UNION ALL SELECT e.id,e.parent_id FROM recent r CROSS JOIN entries e
+	WHERE e.id=r.parent_id AND e.id<r.id LIMIT 64
+) SELECT e.id,coalesce(e.parent_id,0),coalesce(s.active_entry_id,0),coalesce(e.role,''),
+	CASE WHEN e.actor_id='main' AND e.kind='message' AND json_extract(e.content_json,'$.type') IN ('user_input','assistant')
+		THEN substr(coalesce(json_extract(e.content_json,'$.user_text'),json_extract(e.content_json,'$.content')),1,256) END
+	FROM recent r CROSS JOIN entries e
+	LEFT JOIN compactions c ON c.continuation_id=e.session_id
+		AND (e.id=c.summary_entry_id OR e.source_id<c.summary_entry_id)
+		AND NOT EXISTS (SELECT 1 FROM entries later WHERE later.session_id=c.continuation_id
+			AND later.source_id<c.summary_entry_id AND later.id>e.id)
+	LEFT JOIN sessions s ON s.id=c.predecessor_id
+	WHERE e.id=r.id ORDER BY e.id DESC`
+
+func replayPreviews(q historyReader, tip int64) ([]ReplayRow, error) {
+	var previews []ReplayRow
+	for tip > 0 && len(previews) < replayPreviewLimit {
+		start := tip
+		rows, err := q.Query(replayPreviewQuery, tip)
+		if err != nil {
+			return nil, err
+		}
+		tip = 0
+		for len(previews) < replayPreviewLimit && rows.Next() {
+			var id, predecessor int64
+			var role string
+			var prefix []byte
+			if err := rows.Scan(&id, &tip, &predecessor, &role, &prefix); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if predecessor > 0 {
+				tip = predecessor
+				break
+			}
+			if text := render.ResponsePrefix(string(prefix)); text != "" {
+				previews = append(previews, ReplayRow{ID: id, Actor: "main", Label: role + " · " + text, System: true, Brief: true})
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if tip >= start {
+			return nil, fmt.Errorf("invalid replay ancestry from entry %d to %d", start, tip)
+		}
+	}
+	slices.Reverse(previews)
+	return previews, nil
+}
 
 type replayEntry struct {
 	Entry
 	callID string
 }
 
-// Scan newest first so only the latest selected result supersedes a tool
-// intent, and blank previews never displace a readable one. Both groups then
-// play forward: previews, followed by the summary and any subsequent work.
+// Scan newest first so only the latest selected result supersedes a tool intent.
 func selectReplay(q historyReader, session string, tip int64) ([]ReplayRow, []replayEntry, error) {
 	if err := validateHistoryTip(q, session, tip); err != nil {
 		return nil, nil, err
@@ -87,28 +136,20 @@ func selectReplay(q historyReader, session string, tip int64) ([]ReplayRow, []re
 		return nil, nil, err
 	}
 	defer rows.Close()
-	var previews []ReplayRow
+	var retainedTip int64
 	var entries []replayEntry
 	completed := make(map[string]bool)
 	for rows.Next() {
 		var e replayEntry
 		var retained bool
-		var content, prefix []byte
-		if err := rows.Scan(&e.ID, &e.SessionID, &e.Actor, &e.Kind, &e.Role, &e.CreatedMS, &e.Source, &retained, &content, &prefix); err != nil {
+		var content []byte
+		if err := rows.Scan(&e.ID, &e.SessionID, &e.Actor, &e.Kind, &e.Role, &e.CreatedMS, &e.Source, &retained, &content); err != nil {
 			return nil, nil, err
 		}
+		if retained && retainedTip == 0 {
+			retainedTip = e.ID
+		}
 		if content == nil {
-			if len(previews) == replayPreviewLimit || len(prefix) == 0 {
-				continue
-			}
-			label := render.ResponsePrefix(string(prefix))
-			if label == "" {
-				continue
-			}
-			if e.Kind == "message" {
-				label = e.Role + " · " + label
-			}
-			previews = append(previews, ReplayRow{ID: e.ID, Actor: e.Actor, Label: label, System: true, Brief: true})
 			continue
 		}
 		e.Content = content
@@ -135,9 +176,12 @@ func selectReplay(q historyReader, session string, tip int64) ([]ReplayRow, []re
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
-	slices.Reverse(previews)
 	slices.Reverse(entries)
-	return previews, entries, nil
+	var previews []ReplayRow
+	if len(entries) > 0 && entries[0].Kind == "summary" {
+		previews, err = replayPreviews(q, max(entries[0].ID, retainedTip))
+	}
+	return previews, entries, err
 }
 
 // ReplayAt projects one immutable cut, excluding later tool results and stream

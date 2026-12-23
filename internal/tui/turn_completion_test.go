@@ -326,17 +326,13 @@ func TestTurnCompletionAutomaticContinuationUsesFrozenReplayCut(t *testing.T) {
 				for range 2 {
 					snapshot.replay(continuation.Continuation.Source)
 				}
-				priorCompletions := 0
 				for _, row := range snapshot.view.lines {
 					if strings.HasPrefix(row.text, "Turn complete") {
-						priorCompletions++
+						t.Fatalf("turn completion leaked into previews: %+v", row)
 					}
 					if row.id > continuation.Continuation.Source.Tip || strings.Contains(row.text, steer) || strings.Contains(row.text, "Input compaction response 2.") {
 						t.Fatalf("post-cut publication leaked into handoff replay: %+v", row)
 					}
-				}
-				if priorCompletions == 0 {
-					t.Fatal("handoff lost earlier retained completion")
 				}
 				// Both incremental and delayed rendering consume one immutable order;
 				// there is no result-first branch and no frontend snapshot drain.
@@ -360,7 +356,7 @@ func TestTurnCompletionAutomaticContinuationUsesFrozenReplayCut(t *testing.T) {
 						t.Fatalf("lost or duplicated %q: transcript=%q plain=%q", text, transcript.String(), output.String())
 					}
 				}
-				if strings.Count(transcript.String(), "Turn complete") != priorCompletions+1 || plain && strings.Count(output.String(), "Turn complete") != 1 {
+				if strings.Count(transcript.String(), "Turn complete") != 1 || plain && strings.Count(output.String(), "Turn complete") != 1 {
 					t.Fatalf("completion lost or replayed early: transcript=%q plain=%q", transcript.String(), output.String())
 				}
 			})

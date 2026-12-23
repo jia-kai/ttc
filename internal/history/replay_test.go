@@ -44,10 +44,23 @@ func TestReplayResetsAtLatestCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := appendAnswer(first, "main", "oldest preview")
-	for _, text := range []string{"one", "two", "three"} {
+	initial, err := s.ReplayAt(t.Context(), first.ReplaySource())
+	if err != nil || len(initial.Rows) != 4 || initial.Rows[0].Label != "user · hello" || initial.Rows[1].Label != "assistant · old answer" || initial.Rows[2].Label != "assistant · tail" {
+		t.Fatal("missing summarized reply or post-cut tail", initial, err)
+	}
+	appendAnswer(first, "main", "too old")
+	for _, text := range []string{"one", "two", "three", "four"} {
 		appendAnswer(first, "main", text)
 	}
+	if _, err := s.AppendMessage(first.ID, turn, "main", llm.Message{Type: llm.TypeUserInput, Content: "question"}); err != nil {
+		t.Fatal(err)
+	}
+	// Cross a preview query batch without consuming any preview slots.
+	for range 65 {
+		appendAnswer(first, "main/child_fixture", "child answer")
+	}
+	start := appendAnswer(first, "main", "five")
+	appendAnswer(first, "main", "six")
 	end := appendAnswer(first, "main", strings.Repeat("large answer\n", 5000))
 	second, err := s.continueFixture(first.ID, llm.NewCompactionContext("second summary"), end, start, nil, time.Now(), nil)
 	if err != nil {
@@ -80,11 +93,11 @@ func TestReplayResetsAtLatestCompaction(t *testing.T) {
 				got = append(got, row.Message.Content)
 			}
 		}
-		want := []string{"one", "two", "three", "large", "second summary", "request", "new answer"}
+		want := []string{"one", "two", "three", "four", "question", "five", "six", "large", "second summary", "request", "new answer"}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
-		inspection, err := s.ReadInspection(t.Context(), replay.Rows[4].ID)
+		inspection, err := s.ReadInspection(t.Context(), replay.Rows[8].ID)
 		if err != nil || !strings.Contains(inspection.Text, "second summary") {
 			t.Fatalf("summary is not inspectable: %+v err=%v", inspection, err)
 		}
@@ -150,14 +163,12 @@ func TestReplayRetainedPreviewsUseAuthoredTextAndSkipAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	replay, err := s.savedReplay(t.Context(), continued.ID, 0)
-	if err != nil || len(replay.Rows) != 3 || replay.Rows[2].Message == nil || replay.Rows[2].Message.Type != llm.TypeCompactionContext {
+	if err != nil || len(replay.Rows) != 2 || replay.Rows[1].Message == nil || replay.Rows[1].Message.Type != llm.TypeCompactionContext {
 		t.Fatal(replay, err)
 	}
-	for i, want := range []string{"user · " + render.ResponsePrefix(authored), "main finished"} {
-		row := replay.Rows[i]
-		if !row.Brief || !row.System || row.Label != want || row.Message != nil {
-			t.Fatalf("preview %d: got %+v, want %q", i, row, want)
-		}
+	row := replay.Rows[0]
+	if !row.Brief || !row.System || row.Label != "user · "+render.ResponsePrefix(authored) || row.Message != nil {
+		t.Fatalf("unexpected preview: %+v", row)
 	}
 }
 
@@ -388,10 +399,17 @@ func TestReplayRetainedToolSupersession(t *testing.T) {
 	latest := complete(continued)
 	for _, tc := range []struct{ tip, tool int64 }{{entries[1].ID, entries[1].ID}, {entries[2].ID, 0}, {latest, latest}} {
 		replay, err := s.savedReplay(t.Context(), continued.ID, tc.tip)
-		if err != nil || len(replay.Rows) == 0 || replay.Rows[0].ID != entries[0].ID {
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := replay.Rows
+		if tc.tip >= entries[2].ID && len(rows) > 0 && rows[0].Label == "user · hello" {
+			rows = rows[1:] // Only the complete handoff includes the predecessor preview.
+		}
+		if len(rows) == 0 || rows[0].ID != entries[0].ID {
 			t.Fatal(replay, err)
 		}
-		tools := replay.Rows[1:]
+		tools := rows[1:]
 		if tc.tool == 0 && len(tools) != 0 || tc.tool != 0 && (len(tools) != 1 || tools[0].ID != tc.tool || tools[0].ToolCallID != call) {
 			t.Fatalf("cut %d: expected only tool #%d, got %+v", tc.tip, tc.tool, tools)
 		}

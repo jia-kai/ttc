@@ -289,7 +289,7 @@ func TestReplayResumesCrossHandoffRequestOnFirstFreshRevision(t *testing.T) {
 	}
 	for _, want := range []messagestream.Item{response, outcome} {
 		replay, err := s.ReplayAt(t.Context(), ReplaySource{SessionID: session.ID, Tip: want.Revision})
-		if err != nil || len(replay.Rows) != 2 || !reflect.DeepEqual(replay.Rows[1].Stream, &want) {
+		if err != nil || len(replay.Rows) != 3 || replay.Rows[0].Label != "user · hello" || !reflect.DeepEqual(replay.Rows[2].Stream, &want) {
 			t.Fatal(replay, err)
 		}
 	}

@@ -134,7 +134,7 @@ func TestLoadRejectsMalformedCanonicalMessage(t *testing.T) {
 
 func TestReplayUsesAncestryPrimaryKeyLookups(t *testing.T) {
 	s, v, _, _ := historyFixture(t)
-	for name, query := range map[string]string{"audit": streamItemsSQL, "transcript": replayBranchQuery} {
+	for name, query := range map[string]string{"audit": streamItemsSQL, "transcript": replayBranchQuery, "previews": replayPreviewQuery} {
 		t.Run(name, func(t *testing.T) {
 			rows, err := s.db.Query("EXPLAIN QUERY PLAN "+query, v.EntryTip)
 			if err != nil {

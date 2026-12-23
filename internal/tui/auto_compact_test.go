@@ -93,8 +93,8 @@ func TestAutomaticCompactionRefreshesConversationWithoutPopupAndPreservesDraft(t
 		t.Fatal("continuation assistant rendered twice", frame)
 	}
 	frame = u.wait(t, "Turn complete")
-	if strings.Count(frame, "older evidence") > 5 || strings.Contains(frame, "Initial task complete.") {
-		t.Fatal("compaction retained old scrollback", frame)
+	if strings.Count(frame, "older evidence") > 5 || strings.Count(frame, "Initial task complete.") != 1 {
+		t.Fatal("expected bounded conversation previews", frame)
 	}
 	if u.runtime.Current() == before {
 		t.Fatal("UI did not use continuation")

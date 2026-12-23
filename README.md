@@ -233,11 +233,11 @@ Use `/help` for the full keyboard and command guide.
   jobs, subagents and timers; switching sessions or exiting cancels them.
 - **Compaction:** use `/compact [focus]` while idle for the same handoff as
   automatic compaction. After a main handoff, interactive scrollback restarts
-  with up to four one-line previews. Open **Compaction context** to inspect the
-  summary. Main and coding-child compaction are cancelable, with a 10-minute
-  deadline; `/btw` does not compact. Failed or interrupted main turns pause
-  automatic notification turns; see
-  [how to resume](docs/compaction.md#failure-policy).
+  with one-line previews of the last eight user and main-agent text blocks,
+  oldest first. Open **Compaction context** to inspect the saved summary. Main
+  and coding-child compaction are cancelable, with a 10-minute deadline; `/btw`
+  does not compact. Failed or interrupted main turns pause automatic
+  notification turns; see [how to resume](docs/compaction.md#failure-policy).
 
 View a file directly without starting an agent session:
 

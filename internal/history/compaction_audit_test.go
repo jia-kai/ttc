@@ -49,7 +49,7 @@ func TestAuditRemainsImmutableAcrossRepeatedHandoffs(t *testing.T) {
 			}
 		}
 		rows, err := s.savedReplay(ctx, v.ID, 0)
-		if err != nil || len(rows.Rows) != 1 || rows.Rows[0].Message == nil || rows.Rows[0].Message.Type != llm.TypeCompactionContext {
+		if err != nil || len(rows.Rows) != 2 || rows.Rows[0].Label != "user · hello" || rows.Rows[1].Message == nil || rows.Rows[1].Message.Type != llm.TypeCompactionContext {
 			t.Fatal(rows, err)
 		}
 	}
