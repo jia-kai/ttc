@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"ttc/internal/llm"
 	"ttc/internal/messagestream"
-	"ttc/internal/render"
 )
 
 // ReplaySource fixes a session's display name and selected entry tip together.
@@ -32,7 +32,7 @@ type Replay struct {
 
 // ReplayRow presents either a grouped stream or one saved conversation item.
 // ID is the inspection/live-update identity. Stream, when nonnil, is the entire
-// row. Message is canonical typed content, with original input admission time.
+// row. Message carries typed content; pre-handoff rows carry only display text.
 // Label is empty for Message-bearing rows; the frontend formats their content.
 // ToolCallID pairs pending tools with live updates; ToolComplete marks results.
 // Execution offers execution inspection, including job completion notifications.
@@ -71,9 +71,11 @@ const replayPreviewQuery = `WITH RECURSIVE recent(id,parent_id) AS (
 	SELECT id,parent_id FROM entries WHERE id=?
 	UNION ALL SELECT e.id,e.parent_id FROM recent r CROSS JOIN entries e
 	WHERE e.id=r.parent_id AND e.id<r.id LIMIT 64
-) SELECT e.id,coalesce(e.parent_id,0),coalesce(s.active_entry_id,0),coalesce(e.role,''),
-	CASE WHEN e.actor_id='main' AND e.kind='message' AND json_extract(e.content_json,'$.type') IN ('user_input','assistant')
-		THEN substr(coalesce(json_extract(e.content_json,'$.user_text'),json_extract(e.content_json,'$.content')),1,256) END
+) SELECT e.id,coalesce(e.parent_id,0),coalesce(s.active_entry_id,0),
+	CASE WHEN e.kind='message' THEN coalesce(json_extract(e.content_json,'$.type'),'') ELSE '' END,
+	CASE WHEN e.actor_id='main' AND e.kind='message' THEN CASE json_extract(e.content_json,'$.type')
+		WHEN 'user_input' THEN coalesce(json_extract(e.content_json,'$.user_text'),json_extract(e.content_json,'$.content'))
+		WHEN 'assistant' THEN json_extract(e.content_json,'$.content') END END
 	FROM recent r CROSS JOIN entries e
 	LEFT JOIN compactions c ON c.continuation_id=e.session_id
 		AND (e.id=c.summary_entry_id OR e.source_id<c.summary_entry_id)
@@ -93,9 +95,9 @@ func replayPreviews(q historyReader, tip int64) ([]ReplayRow, error) {
 		tip = 0
 		for len(previews) < replayPreviewLimit && rows.Next() {
 			var id, predecessor int64
-			var role string
-			var prefix []byte
-			if err := rows.Scan(&id, &tip, &predecessor, &role, &prefix); err != nil {
+			var message llm.Message
+			var text *string
+			if err := rows.Scan(&id, &tip, &predecessor, &message.Type, &text); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -103,8 +105,9 @@ func replayPreviews(q historyReader, tip int64) ([]ReplayRow, error) {
 				tip = predecessor
 				break
 			}
-			if text := render.ResponsePrefix(string(prefix)); text != "" {
-				previews = append(previews, ReplayRow{ID: id, Actor: "main", Label: role + " · " + text, System: true, Brief: true})
+			if text != nil && strings.TrimSpace(*text) != "" {
+				message.Content = *text
+				previews = append(previews, ReplayRow{ID: id, Actor: "main", Message: &message})
 			}
 		}
 		if err := rows.Close(); err != nil {

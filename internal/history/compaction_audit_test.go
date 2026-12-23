@@ -49,7 +49,7 @@ func TestAuditRemainsImmutableAcrossRepeatedHandoffs(t *testing.T) {
 			}
 		}
 		rows, err := s.savedReplay(ctx, v.ID, 0)
-		if err != nil || len(rows.Rows) != 2 || rows.Rows[0].Label != "user · hello" || rows.Rows[1].Message == nil || rows.Rows[1].Message.Type != llm.TypeCompactionContext {
+		if err != nil || len(rows.Rows) != 2 || !isReplayText(rows.Rows[0], llm.TypeUserInput, "hello") || rows.Rows[1].Message == nil || rows.Rows[1].Message.Type != llm.TypeCompactionContext {
 			t.Fatal(rows, err)
 		}
 	}
@@ -146,7 +146,7 @@ func TestUndoPreservesEarlierRetainedInputWithoutInterveningRequest(t *testing.T
 		t.Fatal(err)
 	}
 	replay, err := s.savedReplay(t.Context(), v.ID, 0)
-	if err != nil || len(replay.Rows) != 2 || replay.Rows[0].Label != "user · first" || replay.Rows[1].Message == nil || replay.Rows[1].Message.Type != llm.TypeCompactionContext {
+	if err != nil || len(replay.Rows) != 2 || !isReplayText(replay.Rows[0], llm.TypeUserInput, "first") || replay.Rows[1].Message == nil || replay.Rows[1].Message.Type != llm.TypeCompactionContext {
 		t.Fatal(replay, err)
 	}
 	if latest, err := s.LatestBoundaryRevision(t.Context(), undo.after.entry, before.ID); err != nil || latest != before.ID {

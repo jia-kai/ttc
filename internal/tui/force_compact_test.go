@@ -127,7 +127,7 @@ func TestUndoAfterCompactionRestoresPreviewAndInspectableSummary(t *testing.T) {
 			t.Fatal("undo leaked discarded work or audit", row)
 		}
 		if strings.Contains(row.text, "Earlier task") {
-			preview = row.brief && !summary
+			preview = row.human && !row.brief && !summary
 		}
 		if strings.Contains(row.text, "Compaction context") {
 			summary = row.action == actionInspect && row.inspectID > 0

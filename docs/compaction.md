@@ -134,10 +134,10 @@ pending input survive either handoff.
   checkpoints stay undoable; pre-cut edits establish the continuation floor.
   Restoring just before a retained input uses its original checkpoint.
 - Interactive scrollback restarts at the latest main handoff, including on
-  reload. The inspectable **Compaction context** row follows up to eight
-  one-line previews of the most recent user and main-agent text blocks, oldest
-  first. Previews come from the saved pre-compaction conversation, not just the
-  retained model context. Undo into retained history limits previews to the
+  reload. Before **Compaction context**, TTC shows the last eight user and
+  main-agent text blocks in full, oldest first, with Markdown rendered for
+  assistant replies. These come from the saved pre-compaction conversation, not
+  just the retained model context. Undo into retained history limits them to the
   selected copies. Earlier requests stay in the
   [audit history](design.md#inspectable-request-messages), not scrollback. A
   request still in flight reappears on its next update. Use

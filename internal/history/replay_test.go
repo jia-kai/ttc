@@ -25,6 +25,10 @@ func (s *Store) savedReplay(ctx context.Context, id string, tip int64) (Replay, 
 	return s.ReplayAt(ctx, saved.ReplaySource())
 }
 
+func isReplayText(row ReplayRow, typ llm.MessageType, text string) bool {
+	return !row.Brief && !row.System && row.Label == "" && row.Message != nil && row.Message.Type == typ && row.Message.DisplayText() == text
+}
+
 func TestReplayResetsAtLatestCompaction(t *testing.T) {
 	s, session, turn, _ := historyFixture(t)
 	recordStream(t, s, session, turn, "main", "context", `{}`)
@@ -45,7 +49,7 @@ func TestReplayResetsAtLatestCompaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	initial, err := s.ReplayAt(t.Context(), first.ReplaySource())
-	if err != nil || len(initial.Rows) != 4 || initial.Rows[0].Label != "user · hello" || initial.Rows[1].Label != "assistant · old answer" || initial.Rows[2].Label != "assistant · tail" {
+	if err != nil || len(initial.Rows) != 4 || !isReplayText(initial.Rows[0], llm.TypeUserInput, "hello") || !isReplayText(initial.Rows[1], llm.TypeAssistant, "old answer") || !isReplayText(initial.Rows[2], llm.TypeAssistant, "tail") {
 		t.Fatal("missing summarized reply or post-cut tail", initial, err)
 	}
 	appendAnswer(first, "main", "too old")
@@ -61,7 +65,8 @@ func TestReplayResetsAtLatestCompaction(t *testing.T) {
 	}
 	start := appendAnswer(first, "main", "five")
 	appendAnswer(first, "main", "six")
-	end := appendAnswer(first, "main", strings.Repeat("large answer\n", 5000))
+	large := strings.Repeat("large answer\n", 5000)
+	end := appendAnswer(first, "main", large)
 	second, err := s.continueFixture(first.ID, llm.NewCompactionContext("second summary"), end, start, nil, time.Now(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -79,12 +84,7 @@ func TestReplayResetsAtLatestCompaction(t *testing.T) {
 		}
 		var got []string
 		for _, row := range replay.Rows {
-			if row.Brief {
-				if !row.System || len(row.Label) > 280 || row.Message != nil || strings.Contains(row.Label, "\n") {
-					t.Fatal("invalid preview")
-				}
-				got = append(got, strings.Fields(row.Label)[2])
-			} else if row.Stream != nil {
+			if row.Stream != nil {
 				got = append(got, "request")
 				if row.ID <= end {
 					t.Fatalf("stale stream identity: %+v", row.Stream)
@@ -93,7 +93,7 @@ func TestReplayResetsAtLatestCompaction(t *testing.T) {
 				got = append(got, row.Message.Content)
 			}
 		}
-		want := []string{"one", "two", "three", "four", "question", "five", "six", "large", "second summary", "request", "new answer"}
+		want := []string{"one", "two", "three", "four", "question", "five", "six", large, "second summary", "request", "new answer"}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
@@ -167,7 +167,7 @@ func TestReplayRetainedPreviewsUseAuthoredTextAndSkipAudit(t *testing.T) {
 		t.Fatal(replay, err)
 	}
 	row := replay.Rows[0]
-	if !row.Brief || !row.System || row.Label != "user · "+render.ResponsePrefix(authored) || row.Message != nil {
+	if !isReplayText(row, llm.TypeUserInput, authored) {
 		t.Fatalf("unexpected preview: %+v", row)
 	}
 }
@@ -403,7 +403,7 @@ func TestReplayRetainedToolSupersession(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows := replay.Rows
-		if tc.tip >= entries[2].ID && len(rows) > 0 && rows[0].Label == "user · hello" {
+		if tc.tip >= entries[2].ID && len(rows) > 0 && isReplayText(rows[0], llm.TypeUserInput, "hello") {
 			rows = rows[1:] // Only the complete handoff includes the predecessor preview.
 		}
 		if len(rows) == 0 || rows[0].ID != entries[0].ID {

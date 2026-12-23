@@ -69,7 +69,8 @@ func TestAutomaticCompactionRefreshesConversationWithoutPopupAndPreservesDraft(t
 	p.mu.Unlock()
 	for _, message := range []llm.Message{
 		{Type: llm.TypeUserInput, Content: "Older research task"},
-		{Type: llm.TypeAssistant, Content: compactionFixtureEvidence(t, initial)},
+		{Type: llm.TypeAssistant, Content: compactionFixtureEvidence(t, initial) + "\n\n**Evidence complete**"},
+		{Type: llm.TypeUserInput, Content: "Review this\n**literally**"},
 	} {
 		if _, err := u.runtime.Store.Append(before, "", "main", "message", message.Role(), true, message); err != nil {
 			t.Fatal(err)
@@ -93,8 +94,8 @@ func TestAutomaticCompactionRefreshesConversationWithoutPopupAndPreservesDraft(t
 		t.Fatal("continuation assistant rendered twice", frame)
 	}
 	frame = u.wait(t, "Turn complete")
-	if strings.Count(frame, "older evidence") > 5 || strings.Count(frame, "Initial task complete.") != 1 {
-		t.Fatal("expected bounded conversation previews", frame)
+	if strings.Count(frame, "Evidence complete") != 1 || strings.Contains(frame, "**Evidence complete**") || !strings.Contains(frame, "**literally**") {
+		t.Fatal("expected rendered assistant Markdown and literal user text", frame)
 	}
 	if u.runtime.Current() == before {
 		t.Fatal("UI did not use continuation")
