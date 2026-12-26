@@ -6,16 +6,10 @@ import (
 )
 
 func TestCompactionMarkdownParagraphBreaks(t *testing.T) {
-	for _, tc := range []struct {
-		name, text, boundary string
-	}{
-		{"Compaction", Compaction, "\n\nKeep the handoff"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if !strings.Contains(tc.text, tc.boundary) {
-				t.Fatalf("Markdown paragraph break missing before %q", tc.boundary)
-			}
-		})
+	// Keep the task, handoff update, evidence guidance and heading introduction separate.
+	intro, _, _ := strings.Cut(Compaction, "\n## ")
+	if n := strings.Count(strings.TrimSpace(intro), "\n\n") + 1; n < 4 {
+		t.Errorf("compaction introduction has %d Markdown paragraphs, want at least 4", n)
 	}
 	for _, heading := range []string{"Goal and constraints", "Decisions", "Progress and evidence", "Next steps"} {
 		if !strings.Contains(Compaction, "\n\n## "+heading+"\n\n") {
