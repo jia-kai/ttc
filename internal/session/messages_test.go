@@ -138,7 +138,7 @@ func TestSessionCompactionDiagnosticAssets(t *testing.T) {
 func TestCompactionInstructionKeepsHandoffFocused(t *testing.T) {
 	// Markdown soft line breaks may move when the source is autoformatted.
 	instruction := strings.Join(strings.Fields(prompts.Compaction), " ")
-	for _, text := range []string{"Keep the handoff reasonably short", "Omit irrelevant details", "## Goal and constraints", "## Decisions", "## Progress and evidence", "## Next steps"} {
+	for _, text := range []string{"Update the previous handoff", "concise, self-contained checkpoint", "Carry forward unresolved requirements", "Remove superseded details", "## Goal and constraints", "## Decisions", "## Progress and evidence", "## Next steps"} {
 		if !strings.Contains(instruction, text) {
 			t.Fatalf("compaction instruction lost required guidance %q", text)
 		}

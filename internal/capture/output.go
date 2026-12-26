@@ -10,7 +10,7 @@ import (
 )
 
 // OutputOptions controls a combined stdout/stderr payload byte budget. Zero
-// values select head_tail and 8192 bytes. The hard ceiling is 8192 source bytes.
+// values select head_tail and DefaultOutputBytes.
 // StripANSI defaults to true; cleaning does not replenish the source budget.
 type OutputOptions struct {
 	Mode      string
@@ -21,10 +21,8 @@ type OutputOptions struct {
 const (
 	// DefaultOutputBytes is the modest combined stream payload budget.
 	DefaultOutputBytes = 8192
-	// MaxOutputBytes leaves room beneath the 64-KiB tool-result limit even when
-	// JSON expands every source byte into a six-byte escape. It does not bound
-	// unrelated metadata such as an arbitrarily long command label.
-	MaxOutputBytes = 8192
+	// MaxOutputBytes caps source bytes before cleaning and model projection.
+	MaxOutputBytes = 32 << 10
 )
 
 // Normalize supplies defaults and rejects invalid selection modes or budgets.

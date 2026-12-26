@@ -414,7 +414,7 @@ Input: `{path, format?, scope?}`.
   `caller_cancelled` or `runtime_cleanup`. Without recording, each call retains
   at most 64 MiB (32 MiB per stream) in the [shared cache](#execution-and-jobs).
   `output_bytes` is a combined stdout/stderr payload budget, default 8192, range
-  1–8192. Complete retained source output is selected whenever it fits.
+  1–32768. Complete retained source output is selected whenever it fits.
   Otherwise `output_mode` selects `head`, `tail`, or `head_tail` (default). Both
   streams share the budget; unused allowance goes to the other stream. Selection
   respects UTF-8 character boundaries. `stdout_selection` and `stderr_selection`

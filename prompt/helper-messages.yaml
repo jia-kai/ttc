@@ -31,10 +31,11 @@ JobOutputEvicted: "Job metadata and cached output evicted: %q."
 JobMarkRunning:
   "Only finished jobs can be marked read. Check job_list for running IDs."
 JobRetentionReminder: >-
-  Check older results with job_list(state=unread, job_ids=%s). If any IDs
-  expired, retry without them. Read the output you need or skip it with
-  job_mark_read(ids=[...]). Acknowledging these older jobs removes their
-  metadata immediately.
+  Resolve these older unread jobs promptly: job_list(state=unread, job_ids=%s).
+  Read needed results with job_read and acknowledge unneeded results together
+  with job_mark_read(ids=[...]). Otherwise, you may be reminded again after 5
+  minutes. Acknowledgment removes old job metadata immediately; cached output
+  remains readable by ID until evicted. If any IDs expired, retry without them.
 JobCapacity: >-
   No slot available among %d shared non-agent jobs. Use job_list and job_stop to
   release unneeded jobs you control, or retry with a longer

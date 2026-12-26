@@ -213,16 +213,17 @@ shell:
     its deadline. Set background=true or max_fg_wait_seconds=0 to return a
     job_id immediately after launch. Background completion notifies you. Check
     exit_code or signal: completed does not imply success. stdout and stderr
-    share output_bytes (default 8192, range 1–8192 raw bytes). For longer output
-    choose output_mode=head, tail or head_tail (default unless recording). Use
-    job_read to page or search beyond the preview. Set strip_ansi=false for raw
-    output (default true). To keep full raw logs and completion details, supply
-    a new record_dir under an existing parent, relative to cwd (not workdir) or
-    absolute. Recorded previews default to tail. Check record_error separately
-    from exit_code. Recording does not keep the command alive after TTC exits;
-    use tmux_run for that. For a stdio language server use protocol=lsp with
-    exec, no extra stdout and no record_dir. It runs in background without a
-    deadline unless specified. Query it with lsp_query.
+    share output_bytes (default 8192, range 1–32768 raw bytes). For longer
+    output choose output_mode=head, tail or head_tail (default unless
+    recording). Use job_read to page or search beyond the preview. Set
+    strip_ansi=false for raw output (default true). To keep full raw logs and
+    completion details, supply a new record_dir under an existing parent,
+    relative to cwd (not workdir) or absolute. Recorded previews default to
+    tail. Check record_error separately from exit_code. Recording does not keep
+    the command alive after TTC exits; use tmux_run for that. For a stdio
+    language server use protocol=lsp with exec, no extra stdout and no
+    record_dir. It runs in background without a deadline unless specified. Query
+    it with lsp_query.
   notes:
     role_main: Free slots with job_stop on unneeded jobs.
     role_child: >-

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"ttc/internal/capture"
 	"ttc/internal/jobs"
 )
 
@@ -42,27 +41,33 @@ func TestShellOutputArgumentsAndSelection(t *testing.T) {
 	}
 }
 
-func TestShellOutputCeilingFitsEncodedResult(t *testing.T) {
+func TestShellOutputBudgets(t *testing.T) {
 	r, w, x, req := toolFixture(t)
 	m := jobs.New(context.Background(), nil)
 	defer m.Close()
 	AddShell(r, m, w, nil)
 	for _, tc := range []struct {
 		command string
+		budget  int
 		want    string
 		omitted int64
 	}{
-		{"head -c 8192 /dev/zero", strings.Repeat("\x00", capture.MaxOutputBytes), 0},
-		{"head -c 10000 /dev/zero | tr '\\000' x", strings.Repeat("x", capture.MaxOutputBytes), 10000 - capture.MaxOutputBytes},
+		{"head -c 8193 /dev/zero", 0, strings.Repeat("\x00", 8192), 1},
+		{"head -c 32768 /dev/zero", 32768, strings.Repeat("\x00", 32768), 0},
+		{"head -c 32769 /dev/zero | tr '\\000' x", 32768, strings.Repeat("x", 32768), 1},
 	} {
-		args, err := json.Marshal(map[string]any{"command": tc.command, "output_bytes": capture.MaxOutputBytes})
+		params := map[string]any{"command": tc.command}
+		if tc.budget != 0 {
+			params["output_bytes"] = tc.budget
+		}
+		args, err := json.Marshal(params)
 		if err != nil {
 			t.Fatal(err)
 		}
 		record := invoke(t, r, w, x, req, "shell", string(args))
 		var result jobs.Snapshot
-		if err := json.Unmarshal(record.Result, &result); err != nil || result.Status != "completed" || result.Stdout != tc.want || result.StdoutSelection == nil || result.StdoutSelection.OmittedBytes != tc.omitted || result.StdoutSelection.LostPrefixBytes != 0 || len(record.Result) > 64<<10 {
-			t.Fatalf("encoded result length=%d status=%q: %v", len(record.Result), result.Status, err)
+		if err := json.Unmarshal(record.Result, &result); err != nil || result.Status != "completed" || result.Stdout != tc.want || result.StdoutSelection == nil || result.StdoutSelection.OmittedBytes != tc.omitted || result.StdoutSelection.LostPrefixBytes != 0 || result.Truncated != (tc.omitted > 0) || len(record.ProjectedText()) > 64<<10 {
+			t.Fatalf("%s: stdout=%d status=%q selection=%+v: %v", tc.command, len(result.Stdout), result.Status, result.StdoutSelection, err)
 		}
 	}
 }

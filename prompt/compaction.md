@@ -2,15 +2,17 @@ This conversation is about to be compacted. For this response only, stop work
 and write a Markdown handoff so the same agent can resume the active task. Do
 not execute tools, answer earlier questions or continue the task.
 
-Keep the handoff reasonably short and focused on what is needed to resume. Omit
-irrelevant details and historical narrative. Consolidate earlier handoffs with
-newer evidence, distinguishing user requests, decisions, assumptions and
-observed results.
+Update the previous handoff, if any, with newer instructions and evidence.
+Return a concise, self-contained checkpoint, not just the changes. Carry forward
+unresolved requirements, constraints and decisions that still apply. Remove
+superseded details and omit historical narrative. Distinguish user requirements
+from agent recommendations, assumptions and observed results.
 
 Put useful paths, commands, identifiers and exact errors in the relevant
 sections. Do not copy large logs, unchanged instructions or credentials. Mark
-unknowns explicitly. Job, child and timer states are last observations, not
-authoritative live status. Return only the handoff message.
+unknowns explicitly. For ongoing work, record its purpose and how to follow up.
+Job, child and timer states are last observations, not authoritative live
+status. Return only the handoff message.
 
 Use these headings when useful; omit empty sections:
 
