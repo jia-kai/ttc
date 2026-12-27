@@ -283,7 +283,7 @@ func TestGrepValidationRetentionAndCleanup(t *testing.T) {
 	m.pool = capture.NewPool(2048)
 	id := grepFixture(t, m, "main/child", strings.Repeat("discarded\n", 300)+"tail hit\n")
 	page, err := m.Read(context.Background(), "main/child", id, ReadOptions{Grep: "hit", Limit: 1024})
-	if err != nil || page.Output != "tail hit\n" || !page.Truncated {
+	if err != nil || page.Output != "tail hit\n" || !page.Truncated || page.GrepPageTruncated {
 		t.Fatal(page, err)
 	}
 	origin := *page.GrepOrigin
@@ -298,7 +298,7 @@ func TestGrepValidationRetentionAndCleanup(t *testing.T) {
 		_, _ = b.Write([]byte(strings.Repeat("z", 1024)))
 	}
 	lost, err := m.Read(context.Background(), "main", page.JobID, ReadOptions{Limit: 1024})
-	if err != nil || !lost.Truncated || lost.Output != "" || *lost.GrepOrigin != origin {
+	if err != nil || !lost.Truncated || !lost.GrepPageTruncated || lost.Output != "" || *lost.GrepOrigin != origin {
 		t.Fatal(lost, err)
 	}
 	for _, o := range []ReadOptions{{Grep: "hit", Cursor: "0", Limit: 10}, {Grep: "[", Limit: 10}, {Grep: "hit", Stream: "combined", Limit: 10}, {Grep: "hit", Limit: 0}} {

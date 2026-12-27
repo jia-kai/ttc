@@ -18,7 +18,7 @@ func jobExitContent(v jobs.Snapshot) string {
 		v.StderrSelection = nil
 		v.Truncated = v.StdoutTruncated
 		if v.StdoutSelection != nil {
-			v.Truncated = v.StdoutSelection.OmittedBytes > 0 || v.StdoutSelection.CleaningError != ""
+			v.Truncated = v.StdoutSelection.Truncated()
 		}
 	} else {
 		stderr = &v.Stderr

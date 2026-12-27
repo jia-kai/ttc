@@ -343,10 +343,14 @@ Input: `{path, format?, scope?}`.
   entries count only the reference size, not file data; disk usage is unbounded.
   TTC removes temporary list snapshots on reference eviction or runtime close,
   never user recordings.
-- A full foreground result or completion notice counts on delivery. A subagent
-  answer must match all captured stdout with no stderr diagnostics. Listing,
-  waiting and status alone do not count. Use [`job_mark_read`](#job_mark_read)
-  to acknowledge without fetching output.
+- A full foreground result or completion notice counts on delivery. Model text
+  flags acknowledged foreground shell results and shell, LSP and watcher exit
+  notices with `already_marked_read`. This concerns retention, not command
+  success. Withheld results, incomplete previews, recording errors and notices
+  recovered after reload do not qualify. A subagent answer must match all
+  captured stdout with no stderr diagnostics. Listing, waiting and status alone
+  do not count. Use [`job_mark_read`](#job_mark_read) to acknowledge without
+  fetching output.
 - After completion, any delivered `job_read` counts, even a partial page, one
   stream or an empty probe (`tail_lines:0`). Cursors still work while output is
   cached. A search counts for the new grep snapshot and its finished source if
@@ -420,12 +424,21 @@ Input: `{path, format?, scope?}`.
   respects UTF-8 character boundaries. `stdout_selection` and `stderr_selection`
   report total/omitted/lost-prefix source bytes and head/tail segment lengths.
   Head and tail are concatenated without an inserted separator; the lengths
-  identify the omitted gap. `truncated` includes selection omission or retained
-  loss. Raw output and `job_read` cursors remain independent of selection. The
-  same job settings govern its completion snapshot. Model previews distinguish
-  filtered bytes (after terminal cleanup) from raw stream size and report
-  preview omissions separately from lost prefixes. Cancellation reasons also
-  appear on `job_read` and exit notices.
+  identify the omitted gap. `truncated` means at least one stream's preview is
+  incomplete. Raw output and `job_read` cursors are independent of selection.
+  The same job settings govern its completion snapshot. Model previews
+  distinguish filtered bytes (after terminal cleanup) from raw stream size and
+  report preview omissions separately from lost prefixes. Cancellation reasons
+  also appear on `job_read` and exit notices.
+- Model previews omit the timeout and foreground wait, the implicit shell kind,
+  and empty streams unless filtering, omission or errors need reporting. Status
+  names each incomplete stream (`stdout_truncated`, `stderr_truncated`) or shows
+  `already_marked_read` for acknowledged foreground results.
+  `*promoted_to_background*` distinguishes a foreground handoff from a
+  `*background*` launch. `preview_omitted_bytes` were skipped but retained at
+  selection time; use `job_read` while available. `lost_prefix_bytes` are no
+  longer in the capture. For `cleaning_error`, try `strip_ansi:false`.
+  Successful ANSI filtering alone does not count as truncation.
 - See [async messages](#async-messages-sent-to-the-model) for completion after
   foreground or background execution, including promotion races.
 - `record_dir` saves raw `stdout`, `stderr`, and `completion.json` in a new
@@ -741,9 +754,10 @@ Input: `{path, format?, scope?}`.
   short names, not commands. A child's own assignment label is omitted from both
   job and child entries in `job_list` and runtime context. The parent still sees
   it. `details=true` adds exact `command` values even for read-only jobs. Text
-  rows show true flags as `*read_only*`, `*unread*`, `*promoted*` or `*easy*`;
-  JSON retains boolean fields. Use `job_read` for captured output. Watch
-  metadata also includes `record_dir`; terminal metadata may include `signal`.
+  rows omit generic shell and LSP labels and show true flags as `*read_only*`,
+  `*unread*`, `*promoted_to_background*` or `*easy*`; JSON retains boolean
+  fields. Use `job_read` for captured output. Watch metadata also includes
+  `record_dir`; terminal metadata may include `signal`.
 - Include
   `children:[{child_id:string,label?:string,easy?:boolean,child_state:"running"|"idle",assignment_status:"running"|"completed"|"failed"|"cancelled",job_id:string,child_turn_id:string}]`
   for retained coding children. The `running` filter excludes idle children;
@@ -834,8 +848,10 @@ Input: `{path, format?, scope?}`.
   filtered output can advance: use `next_cursor`, never the displayed length.
   When caught up, a running job returns a cursor and model text renders false as
   `not_yet(job_running)`; a finished stream returns null and `has_more: false`.
-  Saved `job_read` results remain inspectable after reload. Inspector paging is
-  independent of the capture cursor.
+  Model text groups cursors and `has_more` on one line, flags loss with
+  `*stdout_truncated*` or `*stderr_truncated*` on the page or grep origin, and
+  skips empty output blocks. Saved `job_read` results remain inspectable after
+  reload. Inspector paging is independent of the capture cursor.
 
 ### `job_stop`
 
@@ -1097,8 +1113,10 @@ children may have a smaller input reserve). Notices are projected to a total 6
 KiB per event; when necessary, retain a raw UTF-8 prefix and metadata/source
 reference rather than dropping the notice. Job stdout and stderr receive
 separate, fairly redistributed budgets (a short stream leaves room for the
-other) and separate verbatim payload blocks; empty streams are omitted.
-Per-field `*_delivery_truncated` flags mark omitted delivered bytes.
+other) and separate verbatim payload blocks; empty streams are omitted. On
+`job_exit`, `stdout_truncated` and `stderr_truncated` describe the original
+preview, as for foreground shells. `stdout_delivery_truncated` and
+`stderr_delivery_truncated` flag additional clipping to fit the notice budget.
 `output_omitted` stays true when only a prefix is delivered: full source remains
 available through history/export and UI inspection. Capture truncation,
 stored-answer `answer_truncated` and notice-delivery truncation are distinct.
@@ -1116,7 +1134,10 @@ source `event_seq`. See [message shapes](system_prompt.md#message-shapes).
 
 ```xml
 <runtime_notification>
+already_marked_read: true
+exit_code: 0
 job_id: j-ab12-7
+kind: shell
 status: completed
 type: job_exit
 </runtime_notification>

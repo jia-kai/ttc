@@ -106,7 +106,7 @@ func (r *Runtime) childResult(child *codingChild, assignment *childAssignment, v
 		if view.StdoutSelection != nil {
 			selection := *view.StdoutSelection
 			result.StdoutSelection = &selection
-			result.Truncated = selection.OmittedBytes > 0 || selection.CleaningError != ""
+			result.Truncated = selection.Truncated()
 		}
 	}
 	return result

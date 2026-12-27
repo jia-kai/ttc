@@ -94,7 +94,10 @@ type ReadResult struct {
 	CancellationReason string      `json:"cancellation_reason,omitempty"`
 	RecordError        string      `json:"record_error,omitempty"`
 	GrepOrigin         *GrepOrigin `json:"grep_origin,omitempty"`
-	finishedSource     string      // Set only on the initial grep read of a finished source.
+	// The wire format combines source and first-page loss. Preserve the
+	// latter separately so the model can distinguish the two streams.
+	GrepPageTruncated bool   `json:"-"`
+	finishedSource    string // Set only on the initial grep read of a finished source.
 }
 
 // ReadPage presents a stream range. StartByte and NextCursor refer to raw
@@ -187,6 +190,7 @@ func (j *content) readResult(options ReadOptions, stream string, pages [2]captur
 	}
 	if j.grep != nil {
 		out.GrepOrigin = new(*j.grep)
+		out.GrepPageTruncated = pages[0].Truncated
 		pages[0].Truncated = pages[0].Truncated || j.grep.Truncated
 	}
 	readPage := func(page capture.Page) *ReadPage {

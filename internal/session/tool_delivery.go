@@ -69,7 +69,7 @@ func (b *toolResultBudget) deliver(original tool.Record) (tool.Record, resultdel
 	if len(original.Files) > 0 {
 		facts = append(facts, fmt.Sprintf(prompts.SessionToolResultFilesWithheld, len(original.Files)))
 	}
-	ref, err := resultdelivery.Save(text)
+	ref, err := resultdelivery.Save(original.ScratchText(source))
 	code := "result_too_large"
 	if err == nil {
 		message += "\n" + fmt.Sprintf(prompts.SessionToolResultPath, ref.Path)

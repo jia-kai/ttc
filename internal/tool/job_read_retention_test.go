@@ -60,8 +60,8 @@ func TestJobReadBothToolAndInspector(t *testing.T) {
 		t.Fatal("missing model projection")
 	}
 	for _, want := range []string{
-		"stdout:\nstart_byte: 4\nnext_cursor: 8\ntotal_bytes: 9\nhas_more: true\ntruncated: false\noutput (4 bytes):\nalph",
-		"stderr:\nstart_byte: 5\nnext_cursor: 8\ntotal_bytes: 9\nhas_more: true\ntruncated: false\noutput (3 bytes):\nbet",
+		"stdout:\nstart_byte: 4  next_cursor: 8  total_bytes: 9  has_more: true\noutput (4 bytes):\nalph",
+		"stderr:\nstart_byte: 5  next_cursor: 8  total_bytes: 9  has_more: true\noutput (3 bytes):\nbet",
 	} {
 		if !strings.Contains(*record.ModelText, want) {
 			t.Fatalf("model text: %s", *record.ModelText)
@@ -121,7 +121,7 @@ func TestJobReadCursorInputs(t *testing.T) {
 	for _, cursor := range []string{`3`, `"3"`, `"eof:-7:bytes"`} {
 		record := read(cursor)
 		ok(t, record)
-		if !strings.Contains(record.ProjectedText(), "next_cursor: 7\ntotal_bytes: 10\nhas_more: true") || !strings.Contains(record.ProjectedText(), "🐟") {
+		if !strings.Contains(record.ProjectedText(), "next_cursor: 7  total_bytes: 10  has_more: true") || !strings.Contains(record.ProjectedText(), "🐟") {
 			t.Fatal(cursor, record.ProjectedText())
 		}
 	}
@@ -140,6 +140,7 @@ func TestJobReadModelStates(t *testing.T) {
 	for _, tc := range []struct{ result, want string }{
 		{`{"status":"running","stdout":{"has_more":false},"stderr":{"has_more":true}}`, "stdout:\nhas_more: not_yet(job_running)\nstderr:\nhas_more: true"},
 		{`{"status":"cancelled","cancellation_reason":"execution_deadline","has_more":false}`, "cancellation_reason: execution_deadline\nhas_more: false"},
+		{`{"status":"completed","stdout":{"has_more":false,"truncated":true},"stderr":{"has_more":true,"truncated":true}}`, "stdout:\nhas_more: false  *stdout_truncated*\nstderr:\nhas_more: true  *stderr_truncated*"},
 	} {
 		var p Projection
 		if err := json.Unmarshal([]byte(tc.result), &p.Fields); err != nil {
@@ -149,4 +150,13 @@ func TestJobReadModelStates(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
+}
+
+func TestGrepSourceAndPageLoss(t *testing.T) {
+	p := projectionFixture(t, `{"kind":"grep","stream":"stdout","grep_origin":{"stream":"stderr","truncated":true},"truncated":true,"has_more":false}`)
+	result := &jobs.ReadResult{Kind: "grep"}
+	p.Value = result
+	assertProjection(t, projectJobRead(p), []string{"*stderr_truncated*"}, []string{"*stdout_truncated*"})
+	result.GrepPageTruncated = true
+	assertProjection(t, projectJobRead(p), []string{"*stderr_truncated*", "has_more: false  *stdout_truncated*"}, nil)
 }

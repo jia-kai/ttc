@@ -9,15 +9,20 @@ import (
 // structured fields for shared formatting and heterogeneous result variants.
 // Value is nil when an already encoded result is finalized later.
 type Projection struct {
-	Value     any
-	Fields    map[string]json.RawMessage
-	jobOutput *[]JobOutput // Populated only by successful job output projections.
+	Value      any
+	Fields     map[string]json.RawMessage
+	jobOutput  *[]JobOutput // Populated only by successful job output projections.
+	hasReceipt bool         // Delivery will acknowledge this result, unless withheld.
 }
 
 // FieldsText prints selected fields in order, omitting absent and null fields.
 // Single-line strings are unquoted, while structured values retain JSON syntax.
 // Use a separate text block for substantial free-form content.
 func (p Projection) FieldsText(keys ...string) string {
+	return p.joinFields("\n", keys...)
+}
+
+func (p Projection) joinFields(separator string, keys ...string) string {
 	var b strings.Builder
 	for _, key := range keys {
 		raw := p.Fields[key]
@@ -32,7 +37,7 @@ func (p Projection) FieldsText(keys ...string) string {
 			}
 		}
 		if b.Len() != 0 {
-			b.WriteByte('\n')
+			b.WriteString(separator)
 		}
 		b.WriteString(key)
 		b.WriteString(": ")
@@ -66,10 +71,21 @@ func (r Record) ProjectedText() string {
 	return string(r.Result)
 }
 
+// ScratchText returns the withheld projection using the already decoded result
+// fields. Scratch storage never acknowledges a job. Rebuild shell previews
+// without the receipt rather than editing arbitrary command output.
+func (r Record) ScratchText(fields map[string]json.RawMessage) string {
+	if r.Name == "shell" && r.JobReceipt != nil {
+		p := Projection{Fields: fields}
+		return p.finishText(projectShell(p))
+	}
+	return r.ProjectedText()
+}
+
 func (r *Registry) projectRecord(record *Record, value any, fields map[string]json.RawMessage) {
 	record.ModelText = nil
 	record.JobOutput = nil
-	p := Projection{Value: value, Fields: fields, jobOutput: &record.JobOutput}
+	p := Projection{Value: value, Fields: fields, jobOutput: &record.JobOutput, hasReceipt: record.JobReceipt != nil}
 	project := r.projectors[record.Name]
 	var text string
 	if string(fields["ok"]) == "false" {
@@ -102,9 +118,13 @@ func (r *Registry) projectRecord(record *Record, value any, fields map[string]js
 	} else {
 		return
 	}
+	text = p.finishText(text)
+	record.ModelText = &text
+}
+
+func (p Projection) finishText(text string) string {
 	if warnings := p.FieldsText("warnings"); warnings != "" {
 		text = warnings + "\n" + text
 	}
-	text = strings.ToValidUTF8(text, "\uFFFD")
-	record.ModelText = &text
+	return strings.ToValidUTF8(text, "\uFFFD")
 }

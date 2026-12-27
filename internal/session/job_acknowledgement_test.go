@@ -140,6 +140,15 @@ func TestJobAcknowledgementDeliveryBoundaries(t *testing.T) {
 		if err := json.Unmarshal(record.Result, &results[i]); err != nil || results[i].ID == "" {
 			t.Fatal(string(record.Result), err)
 		}
+		if calls[i].Name == "shell" {
+			text := record.ProjectedText()
+			if strings.Contains(text, "already_marked_read") != (i == 0) || strings.Contains(text, ", stdout_truncated") != results[i].Truncated {
+				t.Fatalf("%s: %s", calls[i].ID, text)
+			}
+		}
+	}
+	if got, want := records[0].ProjectedText(), "job_id: "+results[0].ID+"\nstatus: completed, already_marked_read\nexit_code: 0\nstdout (7 bytes):\nvisible"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 	for range 2 {
 		for receive(t, events).Kind != "job" {
@@ -175,10 +184,21 @@ func TestJobAcknowledgementDeliveryBoundaries(t *testing.T) {
 	check(2, true)
 	check(4, true)
 	checkJobReminderCount(t, request.Messages, 1, results[4].ID)
+	seen := 0
 	for _, m := range request.Messages {
+		if n := decodeNoticeDelivery(m); n.Type == "job_exit" {
+			seen++
+			text, err := m.ModelContent()
+			if err != nil || strings.Contains(text, "already_marked_read: true") != (n.JobID == results[1].ID) {
+				t.Fatalf("completion marker: %s, %v", text, err)
+			}
+		}
 		if m.Type == llm.TypeRuntimeInstruction && strings.Contains(m.Content, results[1].ID) {
 			t.Fatalf("reminder includes job evicted by this admission: %s", m.Content)
 		}
+	}
+	if seen != 2 {
+		t.Fatalf("got %d completion notices, want 2", seen)
 	}
 	if err := r.Store.FinishTurn(turn, "completed"); err != nil {
 		t.Fatal(err)

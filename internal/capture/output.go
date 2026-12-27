@@ -65,6 +65,12 @@ type Selection struct {
 	CleaningError   string `json:"cleaning_error,omitempty"` // Explicit bounded-context failure; raw capture remains readable.
 }
 
+// Truncated reports an incomplete preview, not necessarily lost capture data.
+// Successful terminal cleanup alone does not count as truncation.
+func (s *Selection) Truncated() bool {
+	return s != nil && (s.OmittedBytes > 0 || s.CleaningError != "")
+}
+
 // SelectOutput snapshots separate streams under their shared pool lock, using
 // one combined budget. Each gets half when both are large; unused space goes
 // to the other stream. Complete retained output is returned whenever it fits.

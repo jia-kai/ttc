@@ -108,7 +108,8 @@ def main():
                         output = results['parallel_' + side]
                         stdout = side + '-overlapped'
                         assert scalar_field(output, 'exit_code') == 0, output
-                        assert f'\nstdout ({len(stdout)} bytes):\n{stdout}\n' in output, output
+                        assert scalar_field(output, 'status') == 'completed, already_marked_read', output
+                        assert output.endswith(f'\nstdout ({len(stdout)} bytes):\n{stdout}'), output
                 # Undo/redo can introduce another baseline; model switches use
                 # flattened YAML updates, never a nested set/type discriminator.
                 runtime_context(body)

@@ -50,7 +50,7 @@ func TestBuiltinProjectionPolicies(t *testing.T) {
 		"shell": {`{"job_id":"job_a","kind":"shell","status":"completed","started_at":"timestamp","exit_code":7,"stdout":"\nhello\n","stderr":"err","truncated":false}`,
 			[]string{"exit_code: 7", "stdout (7 bytes):\n\nhello\n", "stderr (3 bytes):\nerr"}, []string{"started_at", "timestamp"}},
 		"job_list": {`{"jobs":[{"job_id":"job_a","kind":"shell","status":"completed","exit_code":0,"read_only":true,"promoted":true,"unread":true,"owner_actor_id":"main","command":"echo 'hi'\n"}],"children":[{"child_id":"main/child_a","child_turn_id":"ct_a","job_id":"job_b","child_state":"idle","assignment_status":"failed","easy":true}]}`,
-			[]string{"jobs: 1", "exit_code: 0", "*unread*", "*promoted*", "*read_only*", "command (10 bytes):\necho 'hi'\n", "child_state: idle  assignment_status: failed  *easy*"}, []string{"owner_actor_id", ": true"}},
+			[]string{"jobs: 1", "exit_code: 0", "*unread*", "*promoted_to_background*", "*read_only*", "command (10 bytes):\necho 'hi'\n", "child_state: idle  assignment_status: failed  *easy*"}, []string{"owner_actor_id", ": true"}},
 		"job_read": {`{"job_id":"job_filtered","kind":"grep","stream":"stdout","start_byte":9007199254740993,"next_cursor":9007199254741001,"status":"completed","truncated":true,"grep_origin":{"source_job_id":"job_source","stream":"stderr","start_byte":9007199254740992},"output":"match\n"}`,
 			[]string{"job_id: job_filtered", "start_byte: 9007199254740993", "next_cursor: 9007199254741001", "grep_origin:  source_job_id: job_source", "start_byte: 9007199254740992", "output (6 bytes):\nmatch\n"}, nil},
 		"job_mark_read": {`{"marked_count":2}`, []string{"marked_count: 2"}, nil},
@@ -176,7 +176,7 @@ path: "/a\nλ"
 	})
 	t.Run("watch identity and operation status both survive", func(t *testing.T) {
 		assertProjection(t, projectTmuxRun(projectionFixture(t, `{"record_dir":"/run","status":"watching","job_id":"j","watcher":{"kind":"watch","job_id":"j","status":"failed","record_error":"failure","stdout":"logged","stderr":""}}`)),
-			[]string{"status: watching", "job_id: j", "watcher:\nkind: watch\nstatus: failed", "record_error: failure", "stdout (6 bytes):\nlogged"}, []string{prompts.BuiltinProjectionTmuxCheckRecords})
+			[]string{"status: watching", "job_id: j", "watcher:\nkind: watch\nstatus: failed", "record_error: failure", "stdout (6 bytes):\nlogged"}, []string{prompts.BuiltinProjectionTmuxCheckRecords, "already_marked_read", "stderr ("})
 	})
 	t.Run("typed and deferred shell projections match", func(t *testing.T) {
 		zero := 0
@@ -198,8 +198,33 @@ path: "/a\nλ"
 		if typed != deferred {
 			t.Fatalf("typed and deferred projections differ: %q != %q", typed, deferred)
 		}
-		assertProjection(t, typed, []string{"exit_code: 0", "preview_omitted_bytes: 9223372036854775794", "lost_prefix_bytes: 9", "head_bytes: 2  tail_bytes: 2", `cleaning_error: "capture warning"`, "stdout (8 filtered, 9223372036854775807 raw bytes):\nx��\n", "stderr (0 bytes):\n"}, []string{"total_bytes"})
+		assertProjection(t, typed, []string{"status: completed, stdout_truncated", "exit_code: 0", "preview_omitted_bytes: 9223372036854775794", "lost_prefix_bytes: 9", "head_bytes: 2  tail_bytes: 2", `cleaning_error: "capture warning"`, "stdout (8 filtered, 9223372036854775807 raw bytes):\nx��\n"}, []string{"total_bytes", "stderr (", "already_marked_read"})
 	})
+}
+
+func TestJobListCompactLabels(t *testing.T) {
+	p := Projection{Value: map[string]any{"jobs": []jobs.Metadata{
+		{ID: "a", Kind: "shell", Label: prompts.JobLabelShell},
+		{ID: "b", Kind: "lsp", Label: prompts.JobLabelLSP},
+		{ID: "c", Kind: "shell", Label: "build"},
+	}}}
+	assertProjection(t, projectJobList(p), []string{`label: "build"`, "jobs: 3"}, []string{prompts.JobLabelLSP, prompts.JobLabelShell})
+}
+
+func TestShellPreviewFlags(t *testing.T) {
+	p := projectionFixture(t, `{"status":"running","promoted":true,"background":true}`)
+	if got := projectShell(p); got != "status: running  *promoted_to_background*" {
+		t.Fatal(got)
+	}
+	for _, tc := range []struct{ selections, flags string }{
+		{`"stderr_selection":{"total_bytes":5,"omitted_bytes":5}`, "stderr_truncated"},
+		{`"stdout_selection":{"total_bytes":5,"omitted_bytes":5,"lost_prefix_bytes":5},"stderr_selection":{"cleaning_error":"warning"}`, "stdout_truncated, stderr_truncated"},
+	} {
+		p := projectionFixture(t, `{"status":"completed","truncated":true,"stdout":"","stderr":"",`+tc.selections+`}`)
+		if header, _, _ := strings.Cut(projectShell(p), "\n"); header != "status: completed, "+tc.flags {
+			t.Fatal(header)
+		}
+	}
 }
 
 func TestShellProjectionStreamAccounting(t *testing.T) {

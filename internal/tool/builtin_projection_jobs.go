@@ -24,37 +24,55 @@ func (p Projection) track(job, stream, text string, parts []capture.Part) {
 }
 
 func projectShell(p Projection) string {
+	snapshot, typed := p.Value.(jobs.Snapshot)
+	if !typed {
+		snapshot.Stdout, _ = projectionField[string](p, "stdout")
+		snapshot.Stderr, _ = projectionField[string](p, "stderr")
+		snapshot.StdoutSelection, _ = projectionField[*capture.Selection](p, "stdout_selection")
+		snapshot.StderrSelection, _ = projectionField[*capture.Selection](p, "stderr_selection")
+	}
 	var text resultText
-	text.section(p.FieldsText("job_id", "kind", "status", "exit_code", "signal", "cancellation_reason", "background", "promoted", "timeout_seconds", "max_fg_wait_seconds", "record_dir", "record_error", "truncated"))
-	appendSnapshotOutput(&text, p)
+	text.section(p.FieldsText("job_id"))
+	if kind, _ := projectionField[string](p, "kind"); kind != "shell" {
+		text.section(p.FieldsText("kind"))
+	}
+	text.section(p.FieldsText("status"))
+	if out, errOut := snapshot.StdoutSelection.Truncated(), snapshot.StderrSelection.Truncated(); out || errOut {
+		if out {
+			text.WriteString(prompts.BuiltinProjectionStdoutTruncated)
+		}
+		if errOut {
+			text.WriteString(prompts.BuiltinProjectionStderrTruncated)
+		}
+	} else if truncated, _ := projectionField[bool](p, "truncated"); truncated {
+		text.WriteString(prompts.BuiltinProjectionTruncated) // No stream provenance.
+	} else if p.hasReceipt && len(p.Fields["record_error"]) == 0 {
+		text.WriteString(prompts.BuiltinProjectionMarkedRead)
+	}
+	if promoted, _ := projectionField[bool](p, "promoted"); promoted {
+		text.rowFlag(prompts.BuiltinProjectionPromoted, true)
+	} else if background, _ := projectionField[bool](p, "background"); background {
+		text.rowFlag("background", true)
+	}
+	text.section(p.FieldsText("exit_code", "signal", "cancellation_reason", "record_dir", "record_error"))
+	appendStream := func(stream, value string, selection *capture.Selection) {
+		appendCapturedStream(&text, stream, value, selection)
+		if snapshot.Background && selection != nil {
+			p.track(snapshot.ID, stream, value, selection.Parts)
+		}
+	}
+	appendStream("stdout", snapshot.Stdout, snapshot.StdoutSelection)
+	appendStream("stderr", snapshot.Stderr, snapshot.StderrSelection)
 	return text.String()
-}
-
-func appendSnapshotOutput(text *resultText, p Projection) {
-	if snapshot, ok := p.Value.(jobs.Snapshot); ok {
-		appendStream := func(stream, value string, selection *capture.Selection) {
-			appendCapturedStream(text, stream, value, selection)
-			if snapshot.Background && selection != nil {
-				p.track(snapshot.ID, stream, value, selection.Parts)
-			}
-		}
-		appendStream("stdout", snapshot.Stdout, snapshot.StdoutSelection)
-		appendStream("stderr", snapshot.Stderr, snapshot.StderrSelection)
-		return
-	}
-	for _, stream := range []string{"stdout", "stderr"} {
-		if value, ok := projectionField[string](p, stream); ok {
-			selection, _ := projectionField[*capture.Selection](p, stream+"_selection")
-			appendCapturedStream(text, stream, value, selection)
-		}
-	}
 }
 
 func appendCapturedStream(text *resultText, stream, value string, selection *capture.Selection) {
 	value = validProjectionUTF8(value)
 	p := llm.ProjectOutput(selection, len(value), false)
 	if p == nil {
-		text.framedBlock(stream, value, "")
+		if value != "" {
+			text.framedBlock(stream, value, "")
+		}
 		return
 	}
 	if p.PreviewOmittedBytes > 0 || p.LostPrefixBytes > 0 || p.CleaningError != "" {
@@ -87,7 +105,9 @@ func projectJobList(p Projection) string {
 		text.section(p.FieldsText("omitted_count", "list_job_id"))
 		for _, job := range list {
 			fmt.Fprintf(&text, "\njob_id: %s  kind: %s  status: %s", job.ID, job.Kind, job.Status)
-			text.rowString("label", job.Label)
+			if !(job.Kind == "shell" && job.Label == prompts.JobLabelShell || job.Kind == "lsp" && job.Label == prompts.JobLabelLSP) {
+				text.rowString("label", job.Label)
+			}
 			text.rowFlag("unread", job.Unread)
 			if job.ExitCode != nil {
 				fmt.Fprintf(&text, "  exit_code: %d", *job.ExitCode)
@@ -96,7 +116,7 @@ func projectJobList(p Projection) string {
 			text.rowString("cancellation_reason", job.CancellationReason)
 			text.rowString("record_dir", job.RecordDir)
 			text.rowString("record_error", job.RecordError)
-			text.rowFlag("promoted", job.Promoted)
+			text.rowFlag(prompts.BuiltinProjectionPromoted, job.Promoted)
 			text.rowFlag("read_only", job.ReadOnly)
 			text.grepOrigin(job.Grep)
 			if job.Command != "" {
@@ -135,22 +155,27 @@ func (t *resultText) grepOrigin(g *jobs.GrepOrigin) {
 	t.section("grep_origin:")
 	fmt.Fprintf(t, "  source_job_id: %s  stream: %s  pattern: ", g.SourceJobID, g.Stream)
 	t.quoted(g.Pattern)
-	fmt.Fprintf(t, "  literal: %t  case_sensitive: %t\n  start_byte: %d  end_byte: %d  match_count: %d  truncated: %t",
-		g.Literal, g.CaseSensitive, g.StartByte, g.EndByte, g.MatchCount, g.Truncated)
+	fmt.Fprintf(t, "  literal: %t  case_sensitive: %t\n  start_byte: %d  end_byte: %d  match_count: %d",
+		g.Literal, g.CaseSensitive, g.StartByte, g.EndByte, g.MatchCount)
+	t.rowFlag(g.Stream+"_truncated", g.Truncated)
 	t.rowString("record_error", g.RecordError)
 }
 
-func (t *resultText) jobPage(p Projection, running bool) {
-	t.section(p.FieldsText("start_byte", "next_cursor", "total_bytes"))
-	if more, ok := projectionField[bool](p, "has_more"); ok {
-		if running && !more {
-			t.section(prompts.BuiltinProjectionCaughtUp)
-		} else {
-			t.section(p.FieldsText("has_more"))
-		}
+func (t *resultText) jobPage(p Projection, stream string, running, sourceOnly bool) {
+	page := p.joinFields("  ", "start_byte", "next_cursor", "total_bytes")
+	more := p.FieldsText("has_more")
+	if running && string(p.Fields["has_more"]) == "false" {
+		more = prompts.BuiltinProjectionCaughtUp
 	}
-	t.section(p.FieldsText("truncated"))
-	t.fieldBlock(p, "output")
+	if page != "" && more != "" {
+		page += "  "
+	}
+	t.section(page + more)
+	truncated, _ := projectionField[bool](p, "truncated")
+	t.rowFlag(stream+"_truncated", truncated && !sourceOnly)
+	if value, _ := projectionField[string](p, "output"); value != "" {
+		t.block("output", value)
+	}
 }
 
 func projectJobRead(p Projection) string {
@@ -158,7 +183,8 @@ func projectJobRead(p Projection) string {
 	text.section(p.FieldsText("job_id", "kind", "status", "exit_code", "cancellation_reason", "record_error", "stream"))
 	origin, _ := projectionField[*jobs.GrepOrigin](p, "grep_origin")
 	text.grepOrigin(origin)
-	if result, ok := p.Value.(*jobs.ReadResult); ok && result.Kind != "grep" {
+	result, _ := p.Value.(*jobs.ReadResult)
+	if result != nil && result.Kind != "grep" {
 		track := func(stream string, page *jobs.ReadPage) {
 			if page != nil {
 				p.track(result.JobID, stream, page.Output, page.Parts)
@@ -169,15 +195,18 @@ func projectJobRead(p Projection) string {
 		track("stderr", result.Stderr)
 	}
 	status, _ := projectionField[string](p, "status")
+	// The first page inherits grep source loss already shown on grep_origin.
+	sourceOnly := origin != nil && origin.Truncated && (result == nil || !result.GrepPageTruncated)
 	if _, both := p.Fields["stdout"]; !both {
-		text.jobPage(p, status == "running")
+		stream, _ := projectionField[string](p, "stream")
+		text.jobPage(p, stream, status == "running", sourceOnly)
 		return text.String()
 	}
 	for _, stream := range []string{"stdout", "stderr"} {
 		if fields, ok := projectionField[map[string]json.RawMessage](p, stream); ok {
 			page := Projection{Fields: fields}
 			text.section(stream + ":")
-			text.jobPage(page, status == "running")
+			text.jobPage(page, stream, status == "running", sourceOnly && stream == "stdout")
 		}
 	}
 	return text.String()
@@ -204,9 +233,10 @@ func projectTmuxRun(p Projection) string {
 		if values, ok := p.Value.(map[string]any); ok {
 			w.Value = values["watcher"]
 		}
+		delete(watcherFields, "job_id") // Already shown with the launch status.
+		delete(watcherFields, "record_dir")
 		text.section("watcher:")
-		text.section(w.FieldsText("kind", "status", "exit_code", "signal", "cancellation_reason", "record_error", "truncated"))
-		appendSnapshotOutput(&text, w)
+		text.section(projectShell(w))
 	}
 	return text.String()
 }

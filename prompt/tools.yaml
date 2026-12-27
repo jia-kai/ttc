@@ -132,8 +132,8 @@ job_read:
 
     total_bytes and cursors count bytes before filtering. A page containing only
     ANSI codes can therefore show no text but still advance the cursor.
-    truncated or grep_origin.truncated means output was lost, not that another
-    page is available.
+    stdout_truncated or stderr_truncated on a page or grep origin means output
+    was lost, not that another page is available.
 
     For finished jobs you control, receiving even one page or search result
     marks the job as read. You can still read the remaining pages.
@@ -215,15 +215,16 @@ shell:
     exit_code or signal: completed does not imply success. stdout and stderr
     share output_bytes (default 8192, range 1–32768 raw bytes). For longer
     output choose output_mode=head, tail or head_tail (default unless
-    recording). Use job_read to page or search beyond the preview. Set
-    strip_ansi=false for raw output (default true). To keep full raw logs and
-    completion details, supply a new record_dir under an existing parent,
-    relative to cwd (not workdir) or absolute. Recorded previews default to
-    tail. Check record_error separately from exit_code. Recording does not keep
-    the command alive after TTC exits; use tmux_run for that. For a stdio
-    language server use protocol=lsp with exec, no extra stdout and no
-    record_dir. It runs in background without a deadline unless specified. Query
-    it with lsp_query.
+    recording). stdout_truncated or stderr_truncated means the preview is
+    incomplete. Use job_read for preview_omitted_bytes; lost_prefix_bytes are no
+    longer available. Set strip_ansi=false for raw output (default true). To
+    keep full raw logs and completion details, supply a new record_dir under an
+    existing parent, relative to cwd (not workdir) or absolute. Recorded
+    previews default to tail. Check record_error separately from exit_code.
+    Recording does not keep the command alive after TTC exits; use tmux_run for
+    that. For a stdio language server use protocol=lsp with exec, no extra
+    stdout and no record_dir. It runs in background without a deadline unless
+    specified. Query it with lsp_query.
   notes:
     role_main: Free slots with job_stop on unneeded jobs.
     role_child: >-

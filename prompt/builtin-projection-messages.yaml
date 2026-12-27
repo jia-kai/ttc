@@ -1,4 +1,9 @@
 BuiltinProjectionCaughtUp: "has_more: not_yet(job_running)"
+BuiltinProjectionMarkedRead: ", already_marked_read"
+BuiltinProjectionPromoted: "promoted_to_background"
+BuiltinProjectionTruncated: ", truncated"
+BuiltinProjectionStdoutTruncated: ", stdout_truncated"
+BuiltinProjectionStderrTruncated: ", stderr_truncated"
 BuiltinProjectionStreamBytes: "%d filtered, %d raw bytes"
 BuiltinProjectionPreviewBytes: "%d shown, %d raw bytes"
 BuiltinProjectionTmuxCheckRecords: >-

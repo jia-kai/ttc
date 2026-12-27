@@ -114,7 +114,14 @@ func TestWithheldJobResultPreservesHandleNotReceipt(t *testing.T) {
 	if withheld.JobReceipt != nil || !strings.Contains(delivery.Text, "job_id:") {
 		t.Fatalf("withheld output must keep only the handle: %s", delivery.Text)
 	}
-	visible, _ := testDelivery(t, &toolResultBudget{limit: 4096}, original)
+	saved, err := os.ReadFile(delivery.Overflow.Path)
+	if err != nil || strings.Contains(string(saved)+delivery.Text, "already_marked_read") || !strings.Contains(string(saved), "stdout (8 bytes):\ncomplete") {
+		t.Fatalf("scratch: %q, %v", saved, err)
+	}
+	visible, full := testDelivery(t, &toolResultBudget{limit: 4096}, original)
+	if !strings.Contains(full.Text, "status: completed, already_marked_read\nexit_code: 0") {
+		t.Fatal(full.Text)
+	}
 	if visible.JobReceipt != original.JobReceipt {
 		t.Fatal("lost receipt for complete delivery")
 	}

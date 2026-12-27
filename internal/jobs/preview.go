@@ -9,8 +9,8 @@ type outputPreview struct {
 func (p outputPreview) apply(view Snapshot) Snapshot {
 	view.Stdout, view.Stderr = p.stdout.Output, p.stderr.Output
 	view.StdoutSelection, view.StderrSelection = &p.stdout, &p.stderr
-	view.StdoutTruncated = p.stdout.OmittedBytes > 0 || p.stdout.CleaningError != ""
-	view.Truncated = view.StdoutTruncated || p.stderr.OmittedBytes > 0 || p.stderr.CleaningError != ""
+	view.StdoutTruncated = p.stdout.Truncated()
+	view.Truncated = view.StdoutTruncated || p.stderr.Truncated()
 	return view
 }
 

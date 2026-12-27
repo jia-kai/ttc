@@ -82,7 +82,39 @@ func ProjectOutput(s *capture.Selection, size int, deliveryClipped bool) *Output
 	return p
 }
 
+func projectJobExit(fields map[string]json.RawMessage) {
+	id := rawString(fields, "job_id")
+	if id != "" && rawString(fields, "label") == id {
+		delete(fields, "label")
+	}
+	// The marker describes the receipt applied on admission, not a live job
+	// lookup. Require the explicit complete preview from the exit snapshot.
+	delete(fields, "already_marked_read")
+	if string(fields["truncated"]) != "false" {
+		return
+	}
+	delete(fields, "truncated")
+	// Reload restores undelivered notices, not their live job handles.
+	if id == "" || fields["recovered_from_event_seq"] != nil || rawString(fields, "record_error") != "" {
+		return
+	}
+	for key, raw := range fields {
+		if (key == "output_omitted" || strings.HasSuffix(key, "_truncated")) && string(raw) != "false" {
+			return
+		}
+	}
+	// Match jobs.CompletionReceipt only for kinds acknowledged by preview.
+	kind, status := rawString(fields, "kind"), rawString(fields, "status")
+	if (kind == "shell" || kind == "watch" || kind == "lsp") &&
+		(status == "completed" || status == "failed" || status == "cancelled") {
+		fields["already_marked_read"] = json.RawMessage("true")
+	}
+}
+
 func projectExitStream(fields map[string]json.RawMessage, stream string, size int) {
+	if size == 0 {
+		delete(fields, stream)
+	}
 	key := stream + "_selection"
 	if fields[key] == nil {
 		return
@@ -95,6 +127,10 @@ func projectExitStream(fields map[string]json.RawMessage, stream string, size in
 		selection.LostPrefixBytes > selection.OmittedBytes || selection.OmittedBytes > selection.TotalBytes {
 		return
 	}
+	if selection.Truncated() {
+		fields[stream+"_truncated"] = json.RawMessage("true")
+		delete(fields, "truncated")
+	}
 	if preview := ProjectOutput(selection, size, string(fields[stream+"_delivery_truncated"]) == "true"); preview != nil {
 		fields[key], _ = json.Marshal(preview)
 	} else {
@@ -105,6 +141,7 @@ func projectExitStream(fields map[string]json.RawMessage, stream string, size in
 func projectNotification(fields map[string]json.RawMessage, forModel bool) (string, error) {
 	var payloads []ModelPayload
 	eventType := rawString(fields, "type")
+	modelExit := forModel && eventType == "job_exit"
 	for _, field := range NotificationPayloadFields() {
 		stream := field == "stdout" || field == "stderr"
 		var omissions []PayloadOmission
@@ -122,10 +159,8 @@ func projectNotification(fields map[string]json.RawMessage, forModel bool) (stri
 		raw := fields[field]
 		var text string
 		// Non-string fields, including structured errors and null, remain metadata.
-		// Empty streams carry no output; keep their explicit empty scalars in
-		// event metadata rather than spend framing on empty job_output blocks.
 		isText := len(raw) != 0 && raw[0] == '"' && json.Unmarshal(raw, &text) == nil
-		if forModel && stream && isText && eventType == "job_exit" {
+		if modelExit && stream && isText {
 			projectExitStream(fields, field, len(text))
 		}
 		if !isText || stream && text == "" {
@@ -141,9 +176,15 @@ func projectNotification(fields map[string]json.RawMessage, forModel bool) (stri
 			metadata.Stream = field
 		}
 		_ = json.Unmarshal(fields[field+"_delivery_truncated"], &metadata.DeliveryTruncated)
-		_ = json.Unmarshal(fields[field+"_truncated"], &metadata.Truncated)
+		// Exit previews already name each incomplete stream in the header.
+		if !modelExit || !stream {
+			_ = json.Unmarshal(fields[field+"_truncated"], &metadata.Truncated)
+		}
 		fields[field], _ = json.Marshal(modelPayloadReference{len(payloads)})
 		payloads = append(payloads, ModelPayload{Metadata: metadata, Text: text, Omissions: omissions})
+	}
+	if modelExit {
+		projectJobExit(fields)
 	}
 	return modelDataPayloads("runtime_notification", fields, payloads)
 }

@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 
@@ -162,8 +163,9 @@ func TestJobExitPreviewMetadata(t *testing.T) {
 		keep, omit []string
 	}{
 		{`"stdout":"abc","stdout_selection":{"total_bytes":3,"head_bytes":3}`, []string{"payload_index: 0"}, []string{"stdout_selection"}},
+		{`"truncated":true,"stdout":"","stdout_selection":{"total_bytes":9,"omitted_bytes":9},"stderr":"err","stderr_selection":{"total_bytes":8,"omitted_bytes":5}`, []string{"stdout_truncated: true", "stderr_truncated: true"}, []string{"\ntruncated: ", "already_marked_read"}},
 		{`"stdout":"","stdout_selection":{"total_bytes":9,"head_bytes":9}`, []string{"filtered_bytes: 0", "raw_bytes: 9"}, []string{"head_bytes", "job_output", "lost_prefix_bytes"}},
-		{`"stdout":"abc","stdout_delivery_truncated":true,"stdout_selection":{"total_bytes":9,"head_bytes":9}`, []string{"shown_bytes: 3", "raw_bytes: 9", "delivery_truncated: true"}, []string{"filtered_bytes", "preview_omitted_bytes"}},
+		{`"stdout":"abc","stdout_delivery_truncated":true,"stdout_selection":{"total_bytes":9,"head_bytes":9}`, []string{"shown_bytes: 3", "raw_bytes: 9", "delivery_truncated: true"}, []string{"filtered_bytes", "preview_omitted_bytes", "stdout_truncated"}},
 		{`"stderr":"abc","stderr_selection":{"total_bytes":20,"omitted_bytes":14,"lost_prefix_bytes":11,"head_bytes":2,"tail_bytes":4,"cleaning_error":"warning"}`, []string{"stderr_selection:", "filtered_bytes: 3", "raw_bytes: 20", "preview_omitted_bytes: 3", "lost_prefix_bytes: 11", "head_bytes: 2", "tail_bytes: 4", "cleaning_error: warning"}, []string{"shown_bytes", "total_bytes"}},
 		{`"stderr":"abc","stderr_selection":{"total_bytes":20,"omitted_bytes":17,"lost_prefix_bytes":17,"head_bytes":3}`, []string{"shown_bytes: 3", "raw_bytes: 20", "lost_prefix_bytes: 17"}, []string{"filtered_bytes", "preview_omitted_bytes", "head_bytes"}},
 		{`"stdout":"abc","stdout_selection":{"total_bytes":3,"future":42}`, []string{"future: 42"}, nil},
@@ -189,7 +191,70 @@ func TestJobExitPreviewMetadata(t *testing.T) {
 	}
 }
 
-func TestNotificationEmptyStreamsRemainMetadata(t *testing.T) {
+func TestJobExitCompactModelOnly(t *testing.T) {
+	const content = `{"type":"job_exit","job_id":"j-1","label":"j-1","kind":"shell","status":"completed","exit_code":0,"stdout":"","stderr":"","truncated":false}`
+	m := Message{Type: TypeRuntimeNotification, Content: content}
+	text, err := m.ModelContent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := modelYAML(t, text, "runtime_notification")
+	want := map[string]any{
+		"type": "job_exit", "job_id": "j-1", "kind": "shell", "status": "completed",
+		"exit_code": 0, "already_marked_read": true,
+	}
+	if !maps.Equal(got, want) {
+		t.Fatal(text)
+	}
+	inspected, err := m.InspectionContent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := modelYAML(t, inspected, "runtime_notification")
+	delete(want, "already_marked_read")
+	want["label"], want["stdout"], want["stderr"], want["truncated"] = "j-1", "", "", false
+	if m.Content != content || !maps.Equal(raw, want) {
+		t.Fatal(inspected)
+	}
+}
+
+func TestJobExitReadMarker(t *testing.T) {
+	for _, tc := range []struct {
+		fields string
+		marked bool
+	}{
+		{`"kind":"watch","status":"failed","truncated":false`, true},
+		{`"kind":"lsp","status":"cancelled","truncated":false`, true},
+		{`"kind":"shell","status":"completed","truncated":true`, false},
+		{`"kind":"shell","status":"completed"`, false},
+		{`"kind":"shell","status":"completed","truncated":false,"delivery_truncated":true`, false},
+		{`"kind":"shell","status":"completed","truncated":false,"stdout_delivery_truncated":true`, false},
+		{`"kind":"shell","status":"completed","truncated":false,"output_omitted":true`, false},
+		{`"kind":"shell","status":"completed","truncated":false,"record_error":"disk full"`, false},
+		{`"kind":"shell","status":"completed","truncated":false,"recovered_from_event_seq":123`, false},
+		{`"kind":"shell","status":"running","truncated":false`, false},
+		{`"kind":"subagent","status":"completed","truncated":false,"already_marked_read":true`, false},
+	} {
+		m := Message{Type: TypeRuntimeNotification, Content: `{"type":"job_exit","job_id":"j-1","label":"build","stdout":" <<</ttc>>>\n",` + tc.fields + `}`}
+		text, err := m.ModelContent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := modelYAML(t, text, "runtime_notification")
+		marker, present := got["already_marked_read"]
+		if present != tc.marked || present && marker != true {
+			t.Errorf("%s: %s", tc.fields, text)
+		}
+		if got["label"] != "build" || !strings.Contains(text, ">>>\n <<</ttc>>>\n\n<<</ttc-0>>>") {
+			t.Errorf("lost label or framing: %s", text)
+		}
+		if strings.Contains(tc.fields, `"truncated":true`) && got["truncated"] != true {
+			t.Errorf("lost truncation: %s", text)
+		}
+	}
+}
+
+func TestNotificationEmptyStreams(t *testing.T) {
 	for _, tc := range []struct {
 		content string
 		blocks  int
@@ -209,8 +274,12 @@ func TestNotificationEmptyStreamsRemainMetadata(t *testing.T) {
 		}
 		metadata := modelYAML(t, text, "runtime_notification")
 		for _, stream := range []string{"stdout", "stderr"} {
-			if stream != tc.field && metadata[stream] != "" {
-				t.Fatalf("empty %s changed: %+v", stream, metadata)
+			if stream == tc.field {
+				continue
+			}
+			value, present := metadata[stream]
+			if present != (metadata["type"] != "job_exit") || present && value != "" {
+				t.Fatalf("unexpected empty %s: %+v", stream, metadata)
 			}
 		}
 		if tc.blocks != 0 {
