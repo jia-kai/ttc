@@ -208,6 +208,16 @@ Input: `{path, format?, scope?}`.
   preprocessing and limits apply. Report canvas dimensions, including for GIFs
   with offset or smaller frames; reject animated or incomplete GIF containers
   without flattening them. Images require a vision-capable model.
+- Audio result:
+  `{kind:"audio", path:string, sha256:string, mime_type:string, duration_ms:integer, bytes:integer, truncated:false}`.
+  Models advertising `audio` receive original bytes as `input_audio`, not a
+  transcript. Limit: 32 MiB or a lower announced limit. TTC validates PCM and
+  floating-point WAV directly. MP3, M4A, Ogg and WebM require
+  [ffprobe](../README.md#installation) to inspect the snapshot (10-second
+  timeout, up to eight streams including cover art). Require a positive
+  duration, rounded up to milliseconds, and audio tracks only, apart from
+  embedded cover art. No video or automatic conversion. Backend format and size
+  limits apply.
 - Document result:
   `{kind:"document", path:string, sha256:string, mime_type:string, bytes:integer, truncated:false}`,
   accompanied by native file input associated with the tool call. Recognized

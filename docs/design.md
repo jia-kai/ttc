@@ -406,7 +406,7 @@ and
   inline bytes. On a cache miss the resolver verifies the source again; it never
   substitutes changed bytes. Provider encoding and unavailable-original notices
   follow [model input behavior](models.md#live-input-prefix).
-- Cached original image bytes, thumbnails and formula rasters share one
+- Cached binary originals, thumbnails and formula rasters share one
   content-addressed cache. Recipe mappings reference bytes without duplicating
   them. Recipes use source bytes, not paths, and include render parameters and
   renderer version. See [cache limits](../README.md#interactive-usage) and

@@ -66,9 +66,39 @@ func (a *Adapter) observeOwnedBoundary(req llm.Request, attempt int, direction s
 	return nil
 }
 
+// nativeAttachment retains the occupancy next to the wire part so estimation
+// needs neither a second media probe nor a reverse parse of the data URL.
+type nativeAttachment struct {
+	AudioURL string `json:"audio_url,omitempty"`
+	FileData string `json:"file_data,omitempty"`
+	Filename string `json:"filename,omitempty"`
+	ImageURL string `json:"image_url,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Type     string `json:"type"`
+	tokens   int
+}
+
+// dataURL streams directly into one pre-sized string. EncodeToString followed
+// by concatenation can otherwise hold multiple full-size copies of a recording.
+func dataURL(payload llm.BinaryPayload) (string, error) {
+	var b strings.Builder
+	b.Grow(len("data:;base64,") + len(payload.MIMEType) + base64.StdEncoding.EncodedLen(len(payload.Data)))
+	b.WriteString("data:")
+	b.WriteString(payload.MIMEType)
+	b.WriteString(";base64,")
+	encoder := base64.NewEncoder(base64.StdEncoding, &b)
+	if _, err := encoder.Write(payload.Data); err != nil {
+		return "", err
+	}
+	if err := encoder.Close(); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
 // binaryPart degrades only unavailable original bytes, not invalid references,
 // cancellation or cache failures. Canonical messages remain unchanged.
-func binaryPart(ctx context.Context, file llm.BinaryFile, model llm.ModelSpec, textKind string, resolve func(context.Context, llm.BinaryFile) (llm.BinaryPayload, error)) (map[string]any, error) {
+func binaryPart(ctx context.Context, file llm.BinaryFile, model llm.ModelSpec, textKind string, resolve func(context.Context, llm.BinaryFile) (llm.BinaryPayload, error)) (*nativeAttachment, error) {
 	if resolve == nil {
 		return nil, errors.New(prompts.OpenAIRequiresBinaryResolver)
 	}
@@ -86,7 +116,8 @@ func binaryPart(ctx context.Context, file llm.BinaryFile, model llm.ModelSpec, t
 			} else if !model.Images {
 				return nil, errors.New(prompts.OpenAIImagesUnsupported)
 			}
-			return map[string]any{"type": textKind, "text": unavailable.Error()}, nil
+			text := unavailable.Error()
+			return &nativeAttachment{Type: textKind, Text: text, tokens: textTokens(text)}, nil
 		}
 		return nil, err
 	}
@@ -94,13 +125,33 @@ func binaryPart(ctx context.Context, file llm.BinaryFile, model llm.ModelSpec, t
 	if err != nil {
 		return nil, err
 	}
-	url := "data:" + payload.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(payload.Data)
-	if format.Kind == "image" {
-		return map[string]any{"type": "input_image", "image_url": url}, nil
+	file.MIMEType, file.Bytes = payload.MIMEType, len(payload.Data)
+	if format.Kind == llm.BinaryKindAudio && (file.DurationMS <= 0 || file.Bytes == 0) {
+		return nil, errors.New(prompts.BinaryAudioMetadataRequired)
 	}
+	url, err := dataURL(payload)
+	if err != nil {
+		return nil, err
+	}
+	part := &nativeAttachment{tokens: file.EstimatedTokens()}
+	switch format.Kind {
+	case llm.BinaryKindImage:
+		part.Type, part.ImageURL = "input_image", url
+	case llm.BinaryKindAudio:
+		part.Type, part.AudioURL = "input_audio", url
+	case llm.BinaryKindDocument:
+		part.Type, part.FileData = "input_file", url
+		part.Filename, err = transportFilename(file, format)
+	default:
+		return nil, errors.New(prompts.OpenAIInvalidBinaryMetadata)
+	}
+	return part, err
+}
+
+func transportFilename(file llm.BinaryFile, format llm.BinaryFileType) (string, error) {
 	name := filepath.Base(file.Path)
 	if file.Path == "" || name == "." || name == string(filepath.Separator) {
-		return nil, errors.New(prompts.OpenAIDocumentFilenameRequired)
+		return "", errors.New(prompts.OpenAIDocumentFilenameRequired)
 	}
 	// Content-detected documents may be extensionless or have a misleading
 	// suffix. Supply a parser-consistent transport filename without changing
@@ -116,7 +167,7 @@ func binaryPart(ctx context.Context, file llm.BinaryFile, model llm.ModelSpec, t
 	if !matched && len(format.Extensions) > 0 {
 		name += "." + strings.TrimPrefix(format.Extensions[0], ".")
 	}
-	return map[string]any{"type": "input_file", "filename": name, "file_data": url}, nil
+	return name, nil
 }
 
 func supportedBinaryType(model llm.ModelSpec, mt string, size int) (llm.BinaryFileType, error) {
@@ -124,7 +175,7 @@ func supportedBinaryType(model llm.ModelSpec, mt string, size int) (llm.BinaryFi
 		if format.MIMEType != mt {
 			continue
 		}
-		if format.Kind != "image" && format.Kind != "document" || format.MaxBytes <= 0 {
+		if !format.Kind.Valid() || format.MaxBytes <= 0 {
 			return llm.BinaryFileType{}, errors.New(prompts.OpenAIInvalidBinaryMetadata)
 		}
 		if size > format.MaxBytes {
@@ -228,8 +279,8 @@ func projectInput(ctx context.Context, selection llm.Selection, messages []llm.M
 			var output any = m.Content
 			if len(m.Files) > 0 {
 				parts := []any{map[string]any{"type": "input_text", "text": m.Content}}
-				for _, im := range m.Files {
-					part, err := binaryPart(ctx, im, selection.Model, "input_text", resolve)
+				for _, file := range m.Files {
+					part, err := binaryPart(ctx, file, selection.Model, "input_text", resolve)
 					if err != nil {
 						return fmt.Errorf(prompts.OpenAIToolBinaryFile, m.CallID, err)
 					}
@@ -251,8 +302,8 @@ func projectInput(ctx context.Context, selection llm.Selection, messages []llm.M
 			if m.Content != "" {
 				content = append(content, map[string]any{"type": kind, "text": m.Content})
 			}
-			for _, im := range m.Files {
-				part, err := binaryPart(ctx, im, selection.Model, kind, resolve)
+			for _, file := range m.Files {
+				part, err := binaryPart(ctx, file, selection.Model, kind, resolve)
 				if err != nil {
 					return fmt.Errorf(prompts.OpenAIMessageBinaryFile, m.Role(), err)
 				}

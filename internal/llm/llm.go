@@ -75,7 +75,7 @@ type ModelSpec struct {
 	VariantDescriptions map[string]string `json:"variant_descriptions,omitempty"` // Provider explanations keyed by variant ID.
 	DefaultVariant      string            `json:"default_variant"`
 	Images              bool              `json:"images"`
-	BinaryFiles         []BinaryFileType  `json:"binary_files"`       // Declared document formats; image formats are gated by Images.
+	BinaryFiles         []BinaryFileType  `json:"binary_files"`       // Declared native formats in addition to the Images defaults.
 	SupportsReasoning   bool              `json:"supports_reasoning"` // Variants are explicit reasoning efforts, including "none" when listed.
 	Budget              Budget            `json:"budget"`
 	Revision            string            `json:"revision"`
@@ -152,10 +152,11 @@ type ToolProgress struct {
 // bytes live in a disposable filesystem cache; a cache miss verifies the source
 // without resizing, recompression or substituting changed contents.
 type BinaryFile struct {
-	Path     string `json:"path"`
-	SHA256   string `json:"sha256,omitempty"`    // Lowercase hex SHA-256 of original encoded bytes.
-	MIMEType string `json:"mime_type,omitempty"` // Required for file-backed documents; images may derive it from original bytes.
-	Bytes    int    `json:"bytes"`               // Original byte size, before base64 encoding. Zero allows deriving an image's size.
+	Path       string `json:"path"`
+	SHA256     string `json:"sha256,omitempty"`      // Lowercase hex SHA-256 of original encoded bytes.
+	MIMEType   string `json:"mime_type,omitempty"`   // Required except for images, which may derive it from original bytes.
+	DurationMS int64  `json:"duration_ms,omitempty"` // Audio duration rounded up to milliseconds; zero for other formats.
+	Bytes      int    `json:"bytes"`                 // Original byte size, before base64 encoding. Zero allows deriving an image's size.
 }
 
 // ReplayState is an immutable, versioned adapter-owned response payload. Model

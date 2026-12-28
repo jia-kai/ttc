@@ -57,7 +57,7 @@ The composer soft-wraps without changing text and grows to six rows, limited by 
 - **/** — Show command suggestions at the start of input.
 - **@** — Show file attachment suggestions. Path and Ctrl+R search split words on non-letter characters; words match substrings in any order, while non-space separators must also occur in order.
 - **Tab / Enter in suggestions** — Accept the selection. Enter runs an already complete command. Esc dismisses suggestions.
-- **/attach PATH** — Snapshot text, directories, or supported native images/documents.
+- **/attach PATH** — Snapshot text, directories, or supported images, audio and documents.
 
 ## Sessions and history
 

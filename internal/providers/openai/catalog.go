@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"syscall"
 	"time"
@@ -153,11 +154,15 @@ func (a *Adapter) Models(ctx context.Context) ([]llm.ModelInfo, error) {
 			variants = []string{"none"}
 			m.Default = "none"
 		}
-		images := false
-		for _, mode := range m.Modalities {
-			images = images || mode == "image"
+		model := llm.ModelInfo{
+			ID: m.Slug, Name: m.Name, Variants: variants, VariantDescriptions: descriptions,
+			DefaultVariant: m.Default, SupportsReasoning: len(m.Levels) > 0,
+			Images: slices.Contains(m.Modalities, string(llm.BinaryKindImage)), BinaryFiles: documentFileTypes(),
+			Limits: llm.ModelLimits{ContextLimit: capacity}, Revision: resp.Header.Get("ETag"),
 		}
-		model := llm.ModelInfo{ID: m.Slug, Name: m.Name, Variants: variants, VariantDescriptions: descriptions, DefaultVariant: m.Default, Images: images, BinaryFiles: documentFileTypes(), SupportsReasoning: len(m.Levels) > 0, Limits: llm.ModelLimits{ContextLimit: capacity}, Revision: resp.Header.Get("ETag")}
+		if slices.Contains(m.Modalities, string(llm.BinaryKindAudio)) {
+			model.BinaryFiles = append(model.BinaryFiles, audioFileTypes()...)
+		}
 		out = append(out, model)
 		for _, tier := range m.Tiers {
 			if tier.Name != "Fast" {
@@ -185,7 +190,8 @@ func ValidateCatalog(models []llm.ModelInfo) error {
 	if err := llm.ValidateCatalog(models); err != nil {
 		return err
 	}
-	formats := documentFileTypes()
+	documents := documentFileTypes()
+	withAudio := append(documents, audioFileTypes()...)
 	byID := make(map[string]llm.ModelInfo, len(models))
 	for _, m := range models {
 		byID[m.ID] = m
@@ -194,8 +200,8 @@ func ValidateCatalog(models []llm.ModelInfo) error {
 		if !m.SupportsReasoning && (len(m.Variants) != 1 || m.Variants[0] != "none") {
 			return fmt.Errorf("model %q has reasoning variants without reasoning support", m.ID)
 		}
-		if !reflect.DeepEqual(m.BinaryFiles, formats) {
-			return fmt.Errorf("model %q has invalid document formats", m.ID)
+		if !reflect.DeepEqual(m.BinaryFiles, documents) && !reflect.DeepEqual(m.BinaryFiles, withAudio) {
+			return fmt.Errorf("model %q has invalid binary formats", m.ID)
 		}
 		if m.BaseID == "" {
 			if m.ServiceTier != "" {
@@ -206,7 +212,10 @@ func ValidateCatalog(models []llm.ModelInfo) error {
 			if !ok || base.BaseID != "" || m.ID != m.BaseID+"/fast" || (m.ServiceTier != "fast" && m.ServiceTier != "priority") {
 				return fmt.Errorf("model %q has invalid base model or service tier", m.ID)
 			}
-			if m.Limits != base.Limits || m.DefaultVariant != base.DefaultVariant || m.Images != base.Images || m.SupportsReasoning != base.SupportsReasoning || m.Revision != base.Revision || !reflect.DeepEqual(m.Variants, base.Variants) || !reflect.DeepEqual(m.VariantDescriptions, base.VariantDescriptions) {
+			if m.Limits != base.Limits || m.DefaultVariant != base.DefaultVariant || m.Images != base.Images ||
+				m.SupportsReasoning != base.SupportsReasoning || m.Revision != base.Revision ||
+				!reflect.DeepEqual(m.BinaryFiles, base.BinaryFiles) || !reflect.DeepEqual(m.Variants, base.Variants) ||
+				!reflect.DeepEqual(m.VariantDescriptions, base.VariantDescriptions) {
 				return fmt.Errorf("model %q disagrees with its base model", m.ID)
 			}
 		}

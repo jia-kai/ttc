@@ -15,6 +15,7 @@ import (
 
 	"ttc/internal/binaryinput"
 	"ttc/internal/llm"
+	"ttc/internal/testaudio"
 )
 
 func TestAdapterBinaryInputWithInMemoryResolver(t *testing.T) {
@@ -122,22 +123,25 @@ func TestDocumentFormatCatalog(t *testing.T) {
 	}
 }
 
-func TestNativeDocumentsInHumanAndToolContent(t *testing.T) {
-	for _, format := range documentFileTypes() {
+func TestNativeFilesInHumanAndToolContent(t *testing.T) {
+	formats := append(documentFileTypes(), audioFileTypes()...)
+	for _, format := range formats {
 		for _, role := range []string{"user", "tool"} {
 			t.Run(format.MIMEType+"/"+role, func(t *testing.T) {
-				// Transport fixtures need no parser or installed office software:
-				// bytes are preserved, not converted or extracted locally.
-				data := []byte("original native document bytes")
+				// The resolver verifies original bytes; admission validates content.
+				data := []byte("original native bytes")
 				file := originalBinaryFile(t, "fixture"+format.Extensions[0], data)
 				file.MIMEType, file.Bytes = format.MIMEType, len(data)
 				selection := llm.Selection{Provider: "openai", Model: llm.ScriptModel()}
-				selection.Model.BinaryFiles = documentFileTypes()
+				selection.Model.BinaryFiles = formats
+				if format.Kind == llm.BinaryKindAudio {
+					file.DurationMS = 1001
+				}
 				m := llm.Message{Type: llm.TypeUserInput, Content: "metadata", Files: []llm.BinaryFile{file}}
 				if role == "tool" {
-					m.Type, m.CallID = llm.TypeToolResult, "read-document"
+					m.Type, m.CallID = llm.TypeToolResult, "read-file"
 				}
-				req := llm.Request{ConversationID: "documents", Selection: selection, Messages: []llm.Message{m}}
+				req := llm.Request{ConversationID: "files", Selection: selection, Messages: []llm.Message{m}}
 				body, err := wire(context.Background(), req, binaryinput.Resolve)
 				if err != nil {
 					t.Fatal(err)
@@ -150,9 +154,14 @@ func TestNativeDocumentsInHumanAndToolContent(t *testing.T) {
 				if role == "tool" {
 					field = "output"
 				}
-				want := []any{map[string]any{"type": "input_text", "text": "metadata"}, map[string]any{"type": "input_file", "filename": "fixture" + format.Extensions[0], "file_data": "data:" + format.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(data)}}
+				url := "data:" + format.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(data)
+				part := map[string]any{"type": "input_file", "filename": "fixture" + format.Extensions[0], "file_data": url}
+				if format.Kind == llm.BinaryKindAudio {
+					part = map[string]any{"type": "input_audio", "audio_url": url}
+				}
+				want := []any{map[string]any{"type": "input_text", "text": "metadata"}, part}
 				if len(decoded.Input) != 1 || !reflect.DeepEqual(decoded.Input[0][field], want) {
-					t.Fatalf("wrong document transport: %s", body)
+					t.Fatalf("wrong file transport: %s", body)
 				}
 				if role == "tool" && decoded.Input[0]["call_id"] != m.CallID {
 					t.Fatal("tool association lost")
@@ -162,6 +171,34 @@ func TestNativeDocumentsInHumanAndToolContent(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAudioReplayAndOccupancy(t *testing.T) {
+	data := testaudio.WAV()
+	file := originalBinaryFile(t, "clip.wav", data)
+	file.MIMEType, file.Bytes, file.DurationMS = "audio/wav", len(data), 1000
+	req := tokenRequest("listen")
+	req.Selection.Model.BinaryFiles = audioFileTypes()
+	req.Messages = append(req.Messages, llm.Message{Type: llm.TypeToolResult, CallID: "read", Content: "audio"})
+	a := NewAdapter(Config{ResolveBinary: binaryinput.Resolve})
+	base := estimated(t, a, req)
+	for i := range req.Messages {
+		req.Messages[i].Files = []llm.BinaryFile{file}
+	}
+	if delta := estimated(t, a, req).Input - base.Input; delta != 20 {
+		t.Fatalf("two seconds of audio cost %d tokens", delta)
+	}
+	if err := os.Remove(file.Path); err != nil {
+		t.Fatal(err)
+	}
+	body, err := wire(t.Context(), req, binaryinput.Resolve)
+	if err != nil || strings.Count(string(body), "data:audio/wav;base64,"+base64.StdEncoding.EncodeToString(data)) != 2 {
+		t.Fatal("cached audio not replayed exactly", err)
+	}
+	req.Selection.Model.BinaryFiles = documentFileTypes()
+	if _, err := wire(t.Context(), req, binaryinput.Resolve); err == nil || !strings.Contains(err.Error(), "does not support") {
+		t.Fatal("audio accepted by unsupported model", err)
 	}
 }
 
@@ -178,7 +215,7 @@ func TestDetectedDocumentTransportFilename(t *testing.T) {
 			if !strings.HasSuffix(strings.ToLower(name), ".pdf") {
 				want += ".pdf"
 			}
-			if err != nil || part["filename"] != want || !strings.HasSuffix(file.Path, name) {
+			if err != nil || part.Filename != want || !strings.HasSuffix(file.Path, name) {
 				t.Fatal("detected document has inconsistent filename", part, err)
 			}
 		})

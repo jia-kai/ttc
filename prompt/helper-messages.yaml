@@ -1,6 +1,7 @@
 # Authored helper guidance and attachment scaffolds delivered to models.
 # Protocol keys, source data and external diagnostic payloads remain in Go.
 AttachmentImage: "\nImage attachment: %s"
+AttachmentAudio: "\nAudio attachment: %s"
 AttachmentDocument: "\nDocument attachment: %s"
 AttachmentText: "\n\nAttachment (%s): %s\n%s"
 AttachmentTruncated: "\n[attachment truncated]"

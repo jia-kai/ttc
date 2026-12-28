@@ -31,11 +31,12 @@ func (e *Error) Error() string { return e.Code + ": " + e.Message }
 
 // Result holds a validated native original. Data owns the bytes read from the
 // descriptor; callers must not modify it or the metadata before calling Store.
-// Width and Height are the image canvas dimensions in pixels, or zero for documents.
+// Non-applicable dimensions and duration are zero.
 type Result struct {
-	Kind          string // "image" or "document".
+	Kind          llm.BinaryKind
 	MIMEType      string // The selected capability's original MIME type.
-	Width, Height int
+	Width, Height int    // Image canvas dimensions in pixels.
+	DurationMS    int64  // Audio duration rounded up to whole milliseconds.
 	Data          []byte
 }
 
@@ -54,7 +55,7 @@ func (r *Result) Store(ctx context.Context, path string) (llm.BinaryFile, error)
 	if err := cache.Put(ctx, "original", checksum, r.Data); err != nil {
 		return llm.BinaryFile{}, fmt.Errorf(prompts.BinaryCacheFile, err)
 	}
-	return llm.BinaryFile{Path: path, SHA256: checksum, MIMEType: r.MIMEType, Bytes: len(r.Data)}, nil
+	return llm.BinaryFile{Path: path, SHA256: checksum, MIMEType: r.MIMEType, Bytes: len(r.Data), DurationMS: r.DurationMS}, nil
 }
 
 // Read sniffs the caller's already-opened regular file without reopening path.
@@ -76,11 +77,11 @@ func IsBinary(ctx context.Context, reader *bufio.Reader, path string, types []ll
 	return kind != "", err
 }
 
-func sniffBinary(ctx context.Context, reader *bufio.Reader, path string, types []llm.BinaryFileType) (string, string, string, error) {
+func sniffBinary(ctx context.Context, reader *bufio.Reader, path string, types []llm.BinaryFileType) (llm.BinaryKind, string, string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", "", "", err
 	}
-	header, err := reader.Peek(8)
+	header, err := reader.Peek(12)
 	if ctx.Err() != nil {
 		return "", "", "", ctx.Err()
 	}
@@ -104,33 +105,59 @@ func imageMIME(header []byte) string {
 	}
 }
 
-// binaryKind preserves content-based image detection, then classifies documents
-// using the producing request's catalog. Text MIME types retain pagination.
+// audioMIME identifies candidates only. Include binary markers in the sniff so
+// text about ID3 tags, Ogg pages or RIFF containers stays paginated.
+func audioMIME(header []byte) string {
+	switch {
+	case len(header) >= 12 && string(header[:4]) == "RIFF" && header[7] <= 1 && string(header[8:12]) == "WAVE":
+		// A RIFF size within the 32 MiB input limit has high byte 0 or 1.
+		return "audio/wav"
+	case len(header) >= 4 && string(header[:3]) == "ID3" && header[3] >= 2 && header[3] <= 4:
+		return "audio/mpeg"
+	case len(header) >= 2 && header[0] == 0xff && header[1]&0xe6 == 0xe2 && header[1]&0x18 != 0x08:
+		// MPEG frame sync, Layer III, non-reserved version.
+		return "audio/mpeg"
+	case len(header) >= 8 && header[0] == 0 && string(header[4:8]) == "ftyp":
+		return "audio/mp4"
+	case bytes.HasPrefix(header, []byte("\x1a\x45\xdf\xa3")):
+		return "audio/webm"
+	case bytes.HasPrefix(header, []byte("OggS\x00")):
+		return "audio/ogg"
+	default:
+		return ""
+	}
+}
+
+// binaryKind prefers image and audio signatures, then announced extensions.
+// Text MIME types retain pagination.
 // Recognizable unannounced containers never fall through to ASCII text reads.
-func binaryKind(path string, header []byte, types []llm.BinaryFileType) (kind, mime, extension string) {
+func binaryKind(path string, header []byte, types []llm.BinaryFileType) (kind llm.BinaryKind, mime, extension string) {
 	if mime = imageMIME(header); mime != "" {
-		return "image", mime, ""
+		return llm.BinaryKindImage, mime, ""
+	}
+	if mime = audioMIME(header); mime != "" {
+		return llm.BinaryKindAudio, mime, ""
 	}
 	extension = strings.ToLower(filepath.Ext(path))
 	for _, format := range types {
-		if format.Kind != "document" || paginatedTextMIME(format.MIMEType) {
+		if (format.Kind != llm.BinaryKindDocument && format.Kind != llm.BinaryKindAudio) || paginatedTextMIME(format.MIMEType) {
 			continue
 		}
 		for _, ext := range format.Extensions {
 			if normalizedExtension(ext) == extension && extension != "" {
-				return "document", "", extension
+				return format.Kind, "", extension
 			}
 		}
 	}
 	switch {
 	case bytes.HasPrefix(header, []byte("%PDF-")):
-		return "document", "application/pdf", ".pdf"
+		return llm.BinaryKindDocument, "application/pdf", ".pdf"
 	case bytes.HasPrefix(header, []byte("{\\rtf")):
-		return "document", "application/rtf", ".rtf"
+		return llm.BinaryKindDocument, "application/rtf", ".rtf"
 	case bytes.HasPrefix(header, []byte("PK\x03\x04")), bytes.HasPrefix(header, []byte("PK\x05\x06")):
-		return "document", "application/zip", ""
+		return llm.BinaryKindDocument, "application/zip", ""
 	case bytes.HasPrefix(header, oleMagic):
-		return "document", "application/x-ole-storage", ""
+		return llm.BinaryKindDocument, "application/x-ole-storage", ""
 	default:
 		return "", "", ""
 	}
@@ -162,7 +189,7 @@ func paginatedTextMIME(mime string) bool {
 	}
 }
 
-func readBinary(ctx context.Context, reader io.Reader, size int64, kind, mime, extension string, types []llm.BinaryFileType) (*Result, error) {
+func readBinary(ctx context.Context, reader io.Reader, size int64, kind llm.BinaryKind, mime, extension string, types []llm.BinaryFileType) (*Result, error) {
 	var capability *llm.BinaryFileType
 	for i := range types {
 		t := &types[i]
@@ -173,7 +200,7 @@ func readBinary(ctx context.Context, reader io.Reader, size int64, kind, mime, e
 			capability = t
 			break
 		}
-		if kind == "document" && mime == "" {
+		if mime == "" && extension != "" {
 			for _, ext := range t.Extensions {
 				if normalizedExtension(ext) == extension {
 					capability = t
@@ -206,6 +233,14 @@ func readBinary(ctx context.Context, reader io.Reader, size int64, kind, mime, e
 	if size > int64(maxBytes) {
 		return nil, tooLarge()
 	}
+	if kind == llm.BinaryKindAudio {
+		select {
+		case audioSlots <- struct{}{}:
+			defer func() { <-audioSlots }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	data, overflow, err := readBinaryBytes(ctx, reader, size, maxBytes)
 	if err != nil {
 		return nil, err
@@ -218,20 +253,25 @@ func readBinary(ctx context.Context, reader io.Reader, size int64, kind, mime, e
 		return nil, &Error{Code: "unsupported_content", Message: prompts.BinaryEmpty}
 	}
 	result := &Result{Data: data, MIMEType: capability.MIMEType, Kind: kind}
-	if kind == "image" {
-		config, err := validateReadImage(ctx, data)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, &Error{Code: "unsupported_content", Message: err.Error()}
-		}
+	switch kind {
+	case llm.BinaryKindImage:
+		config, imageErr := validateReadImage(ctx, data)
+		err = imageErr
 		result.Width, result.Height = config.Width, config.Height
-	} else if err := validateReadDocument(ctx, data, capability.MIMEType); err != nil {
+	case llm.BinaryKindDocument:
+		if err = validateReadDocument(ctx, data, capability.MIMEType); err != nil {
+			err = fmt.Errorf(prompts.BinaryInvalidDocument, capability.MIMEType, err)
+		}
+	case llm.BinaryKindAudio:
+		result.DurationMS, err = validateAudio(ctx, data, capability.MIMEType)
+	default:
+		return nil, &Error{Code: "invalid_binary_capability", Message: prompts.BinaryInvalidCapability}
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, &Error{Code: "unsupported_content", Message: fmt.Sprintf(prompts.BinaryInvalidDocument, capability.MIMEType, err)}
+		return nil, &Error{Code: "unsupported_content", Message: err.Error()}
 	}
 	return result, ctx.Err()
 }

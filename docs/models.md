@@ -25,7 +25,7 @@
   the file at 64 KiB, reject invalid input and serialize read-modify-write saves
   across instances with a short file lock.
 - Cache raw remote `ModelInfo`, not resolved budgets, in private `0600`
-  `openai-models.json` beside TTC's credentials (4 MiB maximum). Schema v2 is
+  `openai-models.json` beside TTC's credentials (4 MiB maximum). Schema v3 is
   scoped to provider, account, endpoint and catalog/client version; account and
   endpoint are stored only as SHA-256 hashes. Other schemas are cache misses,
   not migration inputs. Empty cache paths disable disk caching.
@@ -82,6 +82,9 @@
   model-visible occupancy, not encrypted transport JSON size.
 - Writable loads keep runtime/CLI choice and record a target-session switch if
   needed. Read-only loads display stored selection without enabling requests.
+- Retained audio requires a model advertising `audio` in `input_modalities`.
+  Switching to a model without it blocks requests containing those attachments,
+  even if the originals are unavailable. TTC does not substitute a transcript.
 
 ## Live input prefix
 
@@ -157,10 +160,11 @@
 - Budget from `context_window`, using `max_context_window` only if absent; apply
   `effective_context_window_percent`, not the larger maximum automatically. The
   sidebar shows the latest parent request's resolved budget.
-- Estimate each document as `max(4096, original_bytes)` tokens and each image as
-  4096 tokens, not base64 transport size. These are heuristics, not expansion
-  bounds: compressed text, PDF page images and provider augmentation can cost
-  more.
+- Estimate each document as `max(4096, original_bytes)` tokens, each image as
+  4096 tokens and audio at 10 tokens per second, rounded up and capped at 12,000
+  tokens per file. The cap affects estimates only, not the audio sent. Do not
+  count base64 transport size. These are heuristics, not expansion bounds:
+  compressed text, PDF page images and provider augmentation can cost more.
 
 ### Budget metadata
 

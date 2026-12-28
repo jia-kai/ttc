@@ -10,8 +10,8 @@ container.
 - Background jobs, subagents, wakeup timers, and
   [durable tmux runs](docs/tools.md#tmux_run) for work that must outlive TTC.
 - Terminal-native image previews and rendered math. [`read`](docs/tools.md#read)
-  supports multiple line ranges, original PNG/JPEG/single-frame GIF inputs and
-  provider-supported documents.
+  supports multiple line ranges, original PNG/JPEG/single-frame GIF inputs,
+  audio and provider-supported documents.
 - Inspect saved request and tool details; in the tool inspector, press `M` for
   the exact text delivered to the model.
 - Reads `AGENTS.md` and `.agents/skills`; bundles planning, tmux, LSP and
@@ -256,7 +256,7 @@ requires Kitty graphics and supports the shared pan/zoom controls. Redirected
 Markdown output is plain text wrapped at 80 columns; redirected images fail.
 File viewing cannot be combined with agent launch flags.
 
-Original `read()` images and rendered thumbnails/formulas share the disposable
+Original binary inputs and rendered thumbnails/formulas share the disposable
 `${XDG_CACHE_HOME:-~/.cache}/ttc/assets` cache (4 GiB, least-recently-used
 eviction and 30-day idle retention). Active images are not pinned.
 

@@ -199,7 +199,7 @@ type Attachment struct {
 	Path      string          `json:"path"`
 	Kind      string          `json:"kind"`
 	Text      string          `json:"text,omitempty"`
-	File      *llm.BinaryFile `json:"file,omitempty"` // Checksum-backed native image or document; original bytes live in the shared blob cache.
+	File      *llm.BinaryFile `json:"file,omitempty"` // Native reference; original bytes live in the shared blob cache.
 	Truncated bool            `json:"truncated"`
 }
 
@@ -311,7 +311,7 @@ func snapshotOpened(ctx stdcontext.Context, path string, f *os.File, types []llm
 		if err != nil {
 			return Attachment{}, err
 		}
-		a.Kind, a.File = binary.Kind, &file
+		a.Kind, a.File = string(binary.Kind), &file
 		return a, nil
 	}
 	if st.Size() > 8<<20 {
@@ -362,9 +362,12 @@ func (i Input) Message() llm.Message {
 	for _, a := range i.Attachments {
 		if a.File != nil {
 			m.Files = append(m.Files, *a.File)
-			if a.Kind == "image" {
+			switch llm.BinaryKind(a.Kind) {
+			case llm.BinaryKindImage:
 				fmt.Fprintf(&content, prompts.AttachmentImage, a.Path)
-			} else {
+			case llm.BinaryKindAudio:
+				fmt.Fprintf(&content, prompts.AttachmentAudio, a.Path)
+			case llm.BinaryKindDocument:
 				fmt.Fprintf(&content, prompts.AttachmentDocument, a.Path)
 			}
 			continue

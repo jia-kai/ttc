@@ -80,7 +80,8 @@ func ValidateCatalog(models []ModelInfo) error {
 			if !ValidBinaryMIME(f.MIMEType) {
 				return fmt.Errorf("model %q has invalid binary MIME type", m.ID)
 			}
-			if !safeCatalogText(f.MIMEType) || f.MaxBytes <= 0 || (f.Kind != "image" && f.Kind != "document") || len(f.Extensions) == 0 {
+			if !safeCatalogText(f.MIMEType) || f.MaxBytes <= 0 || !f.Kind.Valid() || len(f.Extensions) == 0 ||
+				(f.Kind == BinaryKindAudio) != strings.HasPrefix(f.MIMEType, "audio/") {
 				return fmt.Errorf("model %q has invalid binary format", m.ID)
 			}
 			for _, ext := range f.Extensions {

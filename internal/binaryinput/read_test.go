@@ -22,6 +22,7 @@ import (
 
 	"ttc/internal/blobcache"
 	"ttc/internal/llm"
+	"ttc/internal/testaudio"
 )
 
 func zipFixture(t *testing.T, entries map[string]string) []byte {
@@ -99,7 +100,7 @@ func TestImageValidatorRejectsEveryGIFPrefix(t *testing.T) {
 }
 
 func TestReadTextDoesNotConsumeBytes(t *testing.T) {
-	for _, text := range []string{"", "short", "first\nsecond\n"} {
+	for _, text := range []string{"", "short", "first\nsecond\n", "ID3 tags", "OggS pages", "RIFF....WAVE", "RIFF...\nWAVE", "fileftypM4A "} {
 		reader := bufio.NewReader(strings.NewReader(text))
 		result, err := Read(context.Background(), reader, "source.txt", int64(len(text)), nil)
 		if err != nil || result != nil {
@@ -112,9 +113,64 @@ func TestReadTextDoesNotConsumeBytes(t *testing.T) {
 	}
 }
 
+func TestAudioSignaturesAndExtensions(t *testing.T) {
+	for _, test := range []struct{ header, mime, ext string }{
+		{"RIFF\x24\x00\x00\x00WAVE", "audio/wav", ".wav"},
+		{"ID3\x04\x00", "audio/mpeg", ".mp3"},
+		{"\xff\xfb\x90\x00", "audio/mpeg", ".mp3"},
+		{"\x00\x00\x00\x20ftypM4A ", "audio/mp4", ".m4a"},
+		{"\x1a\x45\xdf\xa3", "audio/webm", ".webm"},
+		{"OggS\x00", "audio/ogg", ".ogg"},
+	} {
+		reader := bufio.NewReader(strings.NewReader(test.header))
+		if ok, err := IsBinary(t.Context(), reader, "original", nil); !ok || err != nil {
+			t.Fatalf("missed %s signature: %v", test.mime, err)
+		}
+		_, err := Read(t.Context(), reader, "original", int64(len(test.header)), nil)
+		var failure *Error
+		if !errors.As(err, &failure) || failure.Code != "unsupported_binary_input" || !strings.Contains(failure.Message, test.mime) {
+			t.Fatalf("unannounced %s: %v", test.mime, err)
+		}
+		capability := llm.BinaryFileType{Kind: llm.BinaryKindAudio, MIMEType: test.mime, Extensions: []string{test.ext}, MaxBytes: 100}
+		reader = bufio.NewReader(strings.NewReader("malformed"))
+		if ok, err := IsBinary(t.Context(), reader, "sample"+strings.ToUpper(test.ext), []llm.BinaryFileType{capability}); !ok || err != nil {
+			t.Fatalf("missed announced %s: %v", test.ext, err)
+		}
+	}
+}
+
+func TestAudioReadStoreAndResolve(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	data := testaudio.WAV()
+	types := []llm.BinaryFileType{{Kind: llm.BinaryKindAudio, MIMEType: "audio/wav", Extensions: []string{".wav"}, MaxBytes: len(data)}}
+	read := func(path string, data []byte) (*Result, error) {
+		return Read(t.Context(), bufio.NewReader(bytes.NewReader(data)), path, int64(len(data)), types)
+	}
+	result, err := read("original", data)
+	if err != nil || result == nil || result.Kind != llm.BinaryKindAudio || result.MIMEType != "audio/wav" || result.DurationMS != 1000 || result.Width != 0 || result.Height != 0 {
+		t.Fatalf("wrong WAV metadata: %v", err)
+	}
+	ref, err := result.Store(t.Context(), filepath.Join(t.TempDir(), "missing-original"))
+	if err != nil || ref.DurationMS != result.DurationMS || ref.Bytes != len(data) {
+		t.Fatalf("audio reference: %+v, %v", ref, err)
+	}
+	payload, err := Resolve(t.Context(), ref)
+	if err != nil || payload.MIMEType != "audio/wav" || !bytes.Equal(payload.Data, data) {
+		t.Fatalf("audio original not preserved: %v", err)
+	}
+	var failure *Error
+	if _, err := read("bad.WAV", []byte("malformed")); !errors.As(err, &failure) || failure.Code != "unsupported_content" {
+		t.Fatalf("malformed audio accepted as text: %v", err)
+	}
+	types[0].MaxBytes--
+	if _, err := read("original.wav", data); !errors.As(err, &failure) || failure.Code != "binary_too_large" {
+		t.Fatalf("audio byte limit ignored: %v", err)
+	}
+}
+
 func TestReadLimitsAndCancellation(t *testing.T) {
 	data := []byte("%PDF-1.7\n%%EOF\n")
-	capability := llm.BinaryFileType{Kind: "document", MIMEType: "application/pdf", Extensions: []string{".pdf"}, MaxBytes: len(data) - 1}
+	capability := llm.BinaryFileType{Kind: llm.BinaryKindDocument, MIMEType: "application/pdf", Extensions: []string{".pdf"}, MaxBytes: len(data) - 1}
 	for _, size := range []int64{0, int64(len(data))} {
 		_, err := Read(context.Background(), bufio.NewReader(bytes.NewReader(data)), "source.pdf", size, []llm.BinaryFileType{capability})
 		var failure *Error
@@ -185,7 +241,7 @@ func TestReadAndStoreContentDetectedImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result == nil || result.Kind != "image" || result.MIMEType != "image/png" || result.Width != 3 || result.Height != 2 || !bytes.Equal(result.Data, data) {
+	if result == nil || result.Kind != llm.BinaryKindImage || result.MIMEType != "image/png" || result.Width != 3 || result.Height != 2 || !bytes.Equal(result.Data, data) {
 		t.Fatalf("wrong classification: %+v", result)
 	}
 	ref, err := result.Store(context.Background(), "missing-original")

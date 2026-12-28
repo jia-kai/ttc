@@ -7,7 +7,7 @@ import (
 
 func projectRead(p Projection) string {
 	var text resultText
-	text.section(p.FieldsText("path", "kind", "start_line", "mime_type", "bytes", "width", "height"))
+	text.section(p.FieldsText("path", "kind", "start_line", "mime_type", "bytes", "width", "height", "duration_ms"))
 	// Binary reads also carry truncated: false, but are not paginated.
 	if p.Fields["next_offset"] != nil || p.Fields["excerpts"] != nil {
 		text.pageMetadata(p)

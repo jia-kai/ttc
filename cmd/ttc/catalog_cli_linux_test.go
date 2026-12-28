@@ -95,7 +95,7 @@ func TestCatalogCLIColdAndWarmStartup(t *testing.T) {
 	if err := json.Unmarshal(cacheRaw, &envelope); err != nil {
 		t.Fatal(err)
 	}
-	if envelope.Version != 2 || envelope.Provider != "openai" || envelope.CatalogVersion != openai.CatalogVersion || len(envelope.Models) != 1 {
+	if envelope.Version != 3 || envelope.Provider != "openai" || envelope.CatalogVersion != openai.CatalogVersion || len(envelope.Models) != 1 {
 		t.Fatalf("unexpected neutral catalog envelope: %s", cacheRaw)
 	}
 	if strings.Contains(string(cacheRaw), server.URL) || strings.Contains(string(cacheRaw), `"budget"`) || strings.Contains(string(cacheRaw), `"access_token"`) {

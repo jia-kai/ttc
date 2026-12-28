@@ -60,6 +60,10 @@ func TestBinaryCapabilitiesAndEstimates(t *testing.T) {
 		{BinaryFile{MIMEType: "image/png", Bytes: 99999}, 4096},
 		{BinaryFile{MIMEType: "application/pdf", Bytes: 5000}, 5000},
 		{BinaryFile{MIMEType: "application/pdf", Bytes: 1}, 4096},
+		{BinaryFile{MIMEType: "audio/wav", Bytes: 50000, DurationMS: 1}, 1},
+		{BinaryFile{MIMEType: "audio/mpeg", DurationMS: 1000}, 10},
+		{BinaryFile{MIMEType: "audio/mp4", DurationMS: 1001}, 11},
+		{BinaryFile{MIMEType: "audio/ogg", DurationMS: 3600000}, 12000},
 	} {
 		if got := tt.f.EstimatedTokens(); got != tt.want {
 			t.Fatal(tt, got)

@@ -13,7 +13,7 @@ import (
 )
 
 func TestBinaryReadValidationUsesPromptAssets(t *testing.T) {
-	valid := llm.BinaryFileType{Kind: "document", MIMEType: "application/pdf", MaxBytes: 8}
+	valid := llm.BinaryFileType{Kind: llm.BinaryKindDocument, MIMEType: "application/pdf", MaxBytes: 8}
 	invalid := valid
 	invalid.MaxBytes = 0
 	for _, test := range []struct {
@@ -30,7 +30,7 @@ func TestBinaryReadValidationUsesPromptAssets(t *testing.T) {
 		{"invalid document", "bad", 3, []llm.BinaryFileType{valid}, "unsupported_content", fmt.Sprintf(prompts.BinaryInvalidDocument, "application/pdf", errors.New("missing PDF version header"))},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := readBinary(context.Background(), bytes.NewBufferString(test.data), test.size, "document", "application/pdf", ".pdf", test.types)
+			_, err := readBinary(context.Background(), bytes.NewBufferString(test.data), test.size, llm.BinaryKindDocument, "application/pdf", ".pdf", test.types)
 			var failure *Error
 			if !errors.As(err, &failure) || failure.Code != test.code || failure.Message != test.want {
 				t.Fatalf("validation = %v, want %s: %q", err, test.code, test.want)

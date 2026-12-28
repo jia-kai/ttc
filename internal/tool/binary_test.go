@@ -21,6 +21,7 @@ import (
 	"ttc/internal/blobcache"
 	"ttc/internal/llm"
 	"ttc/internal/prompts"
+	"ttc/internal/testaudio"
 )
 
 func documentCapability(extension string) llm.BinaryFileType {
@@ -142,6 +143,32 @@ func TestReadDocumentsPreserveOriginalBytesAndReferences(t *testing.T) {
 				t.Fatalf("source modified: %v", err)
 			}
 		})
+	}
+}
+
+func TestReadAudioMetadataAndPagination(t *testing.T) {
+	r, w, x, req := toolFixture(t)
+	x.BinaryFiles = []llm.BinaryFileType{{MIMEType: "audio/wav", Extensions: []string{".wav"}, Kind: llm.BinaryKindAudio, MaxBytes: assets.MaxBytes}}
+	path := filepath.Join(w.Root, "clip.wav")
+	data := testaudio.WAV()
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	record := invoke(t, r, w, x, req, "read", `{"path":"clip.wav"}`)
+	ok(t, record)
+	var metadata map[string]any
+	if err := json.Unmarshal(record.Result, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if metadata["kind"] != "audio" || metadata["mime_type"] != "audio/wav" || metadata["duration_ms"] != float64(1000) || metadata["width"] != nil || metadata["height"] != nil || metadata["truncated"] != false {
+		t.Fatalf("wrong audio metadata: %s", record.Result)
+	}
+	assertProjection(t, record.ProjectedText(), []string{"kind: audio", "duration_ms: 1000", "mime_type: audio/wav"}, []string{"width:", "height:", "has_more:"})
+	for _, args := range []string{`{"path":"clip.wav","offset":2}`, `{"path":"clip.wav","limit":1}`, `{"path":"clip.wav","lines":[{"start":1}]}`} {
+		record := invoke(t, r, w, x, req, "read", args)
+		if len(record.Files) != 0 || !strings.Contains(string(record.Result), `"code":"invalid_input"`) {
+			t.Fatalf("accepted audio pagination %s: %s", args, record.Result)
+		}
 	}
 }
 

@@ -16,7 +16,6 @@ OpenAIPrepareInputItem: "prepare native input item: %w"
 OpenAIUnsupportedEstimateItem:
   unsupported native input item for token estimation
 OpenAIInvalidEstimateContent: invalid native input content for token estimation
-OpenAIInvalidEstimateBinary: invalid native binary content for token estimation
 OpenAIRequiresCredentialsSource:
   "OpenAI transport requires a credentials source"
 OpenAIRequiresAccessAndAccount:

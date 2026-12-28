@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 
 	"ttc/internal/llm"
@@ -352,6 +351,14 @@ func nativePartsTokens(value any) (int, error) {
 	parts, _ := value.([]any)
 	n := 0
 	for _, value := range parts {
+		if attachment, ok := value.(*nativeAttachment); ok {
+			var err error
+			n, err = tokenSum(n, attachment.tokens)
+			if err != nil {
+				return 0, err
+			}
+			continue
+		}
 		part, ok := value.(map[string]any)
 		if !ok {
 			return 0, errors.New(prompts.OpenAIInvalidEstimateContent)
@@ -361,24 +368,6 @@ func nativePartsTokens(value any) (int, error) {
 			text, _ := part[key].(string)
 			var err error
 			count, err = tokenSum(count, textTokens(text))
-			if err != nil {
-				return 0, err
-			}
-		}
-		for _, key := range []string{"image_url", "file_data"} {
-			url, ok := part[key].(string)
-			if !ok {
-				continue
-			}
-			metadata, data, ok := strings.Cut(url, ";base64,")
-			if !ok {
-				return 0, errors.New(prompts.OpenAIInvalidEstimateBinary)
-			}
-			size := len(data)/4*3 + len(data)%4*3/4
-			size -= len(data) - len(strings.TrimRight(data, "="))
-			file := llm.BinaryFile{MIMEType: strings.TrimPrefix(metadata, "data:"), Bytes: size}
-			var err error
-			count, err = tokenSum(count, file.EstimatedTokens())
 			if err != nil {
 				return 0, err
 			}

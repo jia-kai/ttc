@@ -54,11 +54,13 @@ func TestBinaryDiagnosticPromptBytes(t *testing.T) {
 		prompts.BinaryReferencePath:          "binary file path must be absolute: %q",
 		prompts.BinaryReferenceChecksum:      "binary file %q requires a lowercase hex SHA-256 checksum",
 		prompts.BinaryDocumentSizeRequired:   "file-backed document requires original byte size",
+		prompts.BinaryAudioMetadataRequired:  "file-backed audio requires original byte size and positive duration in milliseconds",
+		prompts.BinaryNonAudioDuration:       "only audio references can specify duration",
 		prompts.BinaryReferenceFailure:       "binary file %q: %w",
 		prompts.BinaryOpenFileCache:          "open binary file cache: %w",
 		prompts.BinaryReadCachedFile:         "read cached binary file: %w",
 		prompts.BinaryReferenceSizeMismatch:  "binary file byte size differs from original",
-		prompts.BinaryReferenceImageType:     "unsupported image type %q; document references require MIME type",
+		prompts.BinaryReferenceImageType:     "unsupported image type %q; document and audio references require MIME type",
 		prompts.BinaryReferenceMIMEMismatch:  "binary file MIME type differs from original image",
 		prompts.BinaryCacheReconstructedFile: "cache reconstructed binary file: %w",
 		prompts.BinarySourceRegularFile:      "source is not a regular file",
@@ -108,8 +110,8 @@ func TestBinaryDocumentDiagnosticExactOutput(t *testing.T) {
 		{"ODT MIME value", odt, zipFixture(t, map[string]string{"mimetype": "wrong", "content.xml": "", "META-INF/manifest.xml": ""}), "incorrect ODT MIME identifier"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			types := []llm.BinaryFileType{{Kind: "document", MIMEType: test.mime, MaxBytes: 1 << 20}}
-			_, err := readBinary(context.Background(), bytes.NewReader(test.data), int64(len(test.data)), "document", test.mime, "", types)
+			types := []llm.BinaryFileType{{Kind: llm.BinaryKindDocument, MIMEType: test.mime, MaxBytes: 1 << 20}}
+			_, err := readBinary(context.Background(), bytes.NewReader(test.data), int64(len(test.data)), llm.BinaryKindDocument, test.mime, "", types)
 			want := "unsupported_content: invalid " + test.mime + " document: " + test.inner + "; provide an original file matching its extension and supported native format"
 			if err == nil || err.Error() != want {
 				t.Fatalf("document diagnostic = %v, want %q", err, want)
@@ -163,6 +165,12 @@ func TestBinaryReferenceDiagnosticExactOutputAndWrapping(t *testing.T) {
 		{llm.BinaryFile{Path: "relative-%s", SHA256: checksum}, "binary file path must be absolute: \"relative-%s\""},
 		{llm.BinaryFile{Path: "/original-%s", SHA256: "bad"}, "binary file \"/original-%s\" requires a lowercase hex SHA-256 checksum"},
 		{llm.BinaryFile{Path: "/original", SHA256: checksum, MIMEType: "application/pdf"}, "file-backed document requires original byte size"},
+		{llm.BinaryFile{Path: "/original", SHA256: checksum, MIMEType: "audio/wav", DurationMS: 1}, prompts.BinaryAudioMetadataRequired},
+		{llm.BinaryFile{Path: "/original", SHA256: checksum, MIMEType: "audio/wav", Bytes: 1}, prompts.BinaryAudioMetadataRequired},
+		{llm.BinaryFile{Path: "/original", SHA256: checksum, MIMEType: "audio/wav", Bytes: 1, DurationMS: -1}, prompts.BinaryAudioMetadataRequired},
+		{llm.BinaryFile{Path: "/original", SHA256: checksum, MIMEType: "application/pdf", Bytes: 1, DurationMS: 1}, prompts.BinaryNonAudioDuration},
+		{llm.BinaryFile{Path: "/original", SHA256: checksum, MIMEType: "image/png", DurationMS: -1}, prompts.BinaryNonAudioDuration},
+		{llm.BinaryFile{Path: "/original", SHA256: checksum, DurationMS: 1}, prompts.BinaryNonAudioDuration},
 	} {
 		_, err := Resolve(context.Background(), test.file)
 		if err == nil || err.Error() != test.want {
@@ -204,7 +212,7 @@ func TestBinaryImageDiagnosticExactOutputAndWrapping(t *testing.T) {
 	if err == nil || err.Error() != "invalid GIF block marker 0x7f" {
 		t.Fatalf("GIF diagnostic = %v", err)
 	}
-	_, err = readBinary(context.Background(), bytes.NewReader(gif), int64(len(gif)), "image", "image/gif", "", (llm.ModelSpec{Images: true}).BinaryFileTypes())
+	_, err = readBinary(context.Background(), bytes.NewReader(gif), int64(len(gif)), llm.BinaryKindImage, "image/gif", "", (llm.ModelSpec{Images: true}).BinaryFileTypes())
 	if err == nil || err.Error() != "unsupported_content: invalid GIF block marker 0x7f" {
 		t.Fatalf("model-facing GIF diagnostic = %v", err)
 	}

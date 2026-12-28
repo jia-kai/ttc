@@ -18,20 +18,19 @@ import (
 	"ttc/internal/prompts"
 )
 
-const maxBinaryFileBytes = 32 << 20
-
 // Resolve retrieves checksum-verified original bytes cache-first. Reads are
 // cancelable and bounded to 32 MiB; nonregular descriptors are rejected without
 // blocking on FIFOs. Missing or changed sources return UnavailableBinaryFileError,
 // while invalid references and operational cache failures are fatal. Documents
-// require explicit MIME and byte size; image MIME can be detected from bytes.
+// and audio require explicit MIME and byte size; only audio carries duration.
+// Image MIME can be detected from bytes.
 // Pixel limits are checked before tool results or attachment snapshots are created.
 func Resolve(ctx context.Context, f llm.BinaryFile) (llm.BinaryPayload, error) {
 	if err := ctx.Err(); err != nil {
 		return llm.BinaryPayload{}, err
 	}
-	if f.Bytes < 0 || f.Bytes > maxBinaryFileBytes {
-		return llm.BinaryPayload{}, fmt.Errorf(prompts.BinaryReferenceSize, maxBinaryFileBytes)
+	if f.Bytes < 0 || f.Bytes > blobcache.MaxBytes {
+		return llm.BinaryPayload{}, fmt.Errorf(prompts.BinaryReferenceSize, blobcache.MaxBytes)
 	}
 	if f.MIMEType != "" && !llm.ValidBinaryMIME(f.MIMEType) {
 		return llm.BinaryPayload{}, errors.New(prompts.BinaryReferenceMIME)
@@ -45,7 +44,14 @@ func Resolve(ctx context.Context, f llm.BinaryFile) (llm.BinaryPayload, error) {
 	if len(f.SHA256) != sha256.Size*2 || strings.Trim(f.SHA256, "0123456789abcdef") != "" {
 		return llm.BinaryPayload{}, fmt.Errorf(prompts.BinaryReferenceChecksum, f.Path)
 	}
-	if f.MIMEType != "" && !strings.HasPrefix(f.MIMEType, "image/") && f.Bytes == 0 {
+	switch {
+	case strings.HasPrefix(f.MIMEType, "audio/"):
+		if f.Bytes == 0 || f.DurationMS <= 0 {
+			return llm.BinaryPayload{}, errors.New(prompts.BinaryAudioMetadataRequired)
+		}
+	case f.DurationMS != 0:
+		return llm.BinaryPayload{}, errors.New(prompts.BinaryNonAudioDuration)
+	case f.MIMEType != "" && !strings.HasPrefix(f.MIMEType, "image/") && f.Bytes == 0:
 		return llm.BinaryPayload{}, errors.New(prompts.BinaryDocumentSizeRequired)
 	}
 	payload, err := resolveOriginal(ctx, f)
@@ -117,18 +123,18 @@ func sourceBytes(ctx context.Context, f llm.BinaryFile) ([]byte, error) {
 	if !st.Mode().IsRegular() {
 		return nil, errors.New(prompts.BinarySourceRegularFile)
 	}
-	if st.Size() > maxBinaryFileBytes {
-		return nil, fmt.Errorf(prompts.BinarySourceTooLarge, maxBinaryFileBytes)
+	if st.Size() > blobcache.MaxBytes {
+		return nil, fmt.Errorf(prompts.BinarySourceTooLarge, blobcache.MaxBytes)
 	}
-	data, err := io.ReadAll(binaryContextReader{ctx: ctx, r: io.LimitReader(source, maxBinaryFileBytes+1)})
+	data, err := io.ReadAll(binaryContextReader{ctx: ctx, r: io.LimitReader(source, blobcache.MaxBytes+1)})
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxBinaryFileBytes {
-		return nil, fmt.Errorf(prompts.BinarySourceTooLarge, maxBinaryFileBytes)
+	if len(data) > blobcache.MaxBytes {
+		return nil, fmt.Errorf(prompts.BinarySourceTooLarge, blobcache.MaxBytes)
 	}
 	checksum := sha256.Sum256(data)
 	if hex.EncodeToString(checksum[:]) != f.SHA256 {

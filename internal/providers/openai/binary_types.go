@@ -4,8 +4,23 @@ import (
 	"ttc/internal/llm"
 )
 
-// documentMaxBytes is the original-byte cap announced by this protocol adapter.
-const documentMaxBytes = 32 << 20
+// binaryMaxBytes caps original bytes per document or audio file.
+const binaryMaxBytes = 32 << 20
+
+func audioFileTypes() []llm.BinaryFileType {
+	formats := []llm.BinaryFileType{
+		{MIMEType: "audio/wav", Extensions: []string{".wav"}},
+		{MIMEType: "audio/mpeg", Extensions: []string{".mp3"}},
+		{MIMEType: "audio/mp4", Extensions: []string{".m4a"}},
+		{MIMEType: "audio/webm", Extensions: []string{".webm"}},
+		{MIMEType: "audio/ogg", Extensions: []string{".ogg"}},
+	}
+	for i := range formats {
+		formats[i].Kind = llm.BinaryKindAudio
+		formats[i].MaxBytes = binaryMaxBytes
+	}
+	return formats
+}
 
 // documentFileTypes follows the binary document MIME/extension catalog at
 // https://developers.openai.com/api/docs/guides/file-inputs (2026-10-04).
@@ -28,8 +43,8 @@ func documentFileTypes() []llm.BinaryFileType {
 		{MIMEType: "application/vnd.apple.iwork", Extensions: []string{".pages", ".key"}},
 	}
 	for i := range formats {
-		formats[i].Kind = "document"
-		formats[i].MaxBytes = documentMaxBytes
+		formats[i].Kind = llm.BinaryKindDocument
+		formats[i].MaxBytes = binaryMaxBytes
 	}
 	return formats
 }

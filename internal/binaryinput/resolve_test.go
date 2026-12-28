@@ -131,7 +131,7 @@ func TestFileResolveSourceFailures(t *testing.T) {
 	}
 	t.Run("oversized", func(t *testing.T) {
 		im := fileBinaryFile(t, nil)
-		if err := os.Truncate(im.Path, maxBinaryFileBytes+1); err != nil {
+		if err := os.Truncate(im.Path, blobcache.MaxBytes+1); err != nil {
 			t.Fatal(err)
 		}
 		if url, err := Resolve(context.Background(), im); err == nil || len(url.Data) != 0 || url.MIMEType != "" || !strings.Contains(err.Error(), "exceeds") {

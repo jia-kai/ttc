@@ -108,8 +108,11 @@ func AddFiles(r *Registry, w *workspace.Manager) {
 				return "", err
 			}
 			metadata := map[string]any{"kind": binary.Kind, "path": path, "sha256": file.SHA256, "mime_type": file.MIMEType, "bytes": file.Bytes, "truncated": false}
-			if binary.Kind == "image" {
+			switch binary.Kind {
+			case llm.BinaryKindImage:
 				metadata["width"], metadata["height"] = binary.Width, binary.Height
+			case llm.BinaryKindAudio:
+				metadata["duration_ms"] = file.DurationMS
 			}
 			value = Output{
 				Value: metadata,

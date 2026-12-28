@@ -17,7 +17,7 @@ import (
 	"ttc/internal/privatefile"
 )
 
-const cacheVersion = 2
+const cacheVersion = 3
 const maxCacheBytes = 4 << 20
 
 // ErrInvalidCache identifies corrupt contents. Open warns and fetches a
