@@ -274,7 +274,7 @@ func (s tmuxServer) findRunSession(ctx context.Context) (string, error) {
 // Let tmux arbitrate concurrent creation by its unique session name. Configure
 // lifetime and ownership in the creation queue. Guard each mutation against hooks that rename
 // or replace the target: only this invocation's new session has its token.
-func (s tmuxServer) createRunSession(ctx context.Context, token string) (string, error) {
+func (s tmuxServer) createRunSession(ctx context.Context, token string) ([]string, error) {
 	target := "=" + runSessionName + ":"
 	guard := "#{==:#{" + runSessionInit + "}," + token + "}"
 	const info = `printf '%s\n' 'TTC watched runs appear in this session, one window per run.' 'Closing this session can interrupt all active runs.'; exec /bin/sleep infinity`
@@ -288,22 +288,57 @@ func (s tmuxServer) createRunSession(ctx context.Context, token string) (string,
 		";", "if-shell", "-F", "-t", target, guard, "set-option -t "+target+" destroy-unattached off",
 		";", "if-shell", "-F", "-t", target, guard, "set-option -t "+target+" "+runSessionMarker+" "+runSessionFormat,
 		";", "if-shell", "-F", "-t", target, guard, "set-environment -u -t "+target+" "+runSessionInit)
-	if s.pid == "" {
-		// This is the only path allowed to start a new tmux server.
-		return tmuxOutput(ctx, s.path, args...)
+	if s.pid != "" {
+		args = append([]string{"-N", "-S", s.socket}, args...)
 	}
-	return s.query(ctx, args...)
+	cmd := exec.CommandContext(ctx, s.path, args...)
+	out := &anchorOutput{token: token, ready: make(chan struct{})}
+	cmd.Stdout = out
+	cmd.WaitDelay = time.Second // Bound pipe draining if a descendant inherits stdout.
+	// The server can already be running a blocking hook while the client
+	// still has the new pane's identity in transit. On cancellation, drain
+	// that frame for cleanup, but never wait indefinitely for a stuck client.
+	cmd.Cancel = func() error {
+		select {
+		case <-out.ready:
+		case <-time.After(time.Second):
+		}
+		return cmd.Process.Kill()
+	}
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return out.identity, err
 }
 
-func createdAnchor(out, token string) []string {
+type anchorOutput struct {
+	token    string
+	ready    chan struct{}
+	buf      strings.Builder
+	identity []string
+}
+
+func (o *anchorOutput) Write(p []byte) (int, error) {
 	// Hooks can print to the same client, and socket paths can contain newlines.
-	_, framed, ok := strings.Cut("\n"+out+"\n", "\n"+token+" ")
-	if ok {
-		if identity, _, ok := strings.Cut(framed, " "+token+"\n"); ok {
-			return strings.SplitN(identity, " ", 4)
+	for rest := string(p); rest != "" && o.identity == nil; {
+		line, tail, complete := strings.Cut(rest, "\n")
+		o.buf.WriteString(line)
+		if !complete {
+			break
 		}
+		framed, ok := strings.CutPrefix(o.buf.String(), o.token+" ")
+		if !ok {
+			o.buf.Reset()
+		} else if identity, ok := strings.CutSuffix(framed, " "+o.token); ok {
+			o.identity = strings.SplitN(identity, " ", 4)
+			close(o.ready)
+		} else {
+			o.buf.WriteByte('\n')
+		}
+		rest = tail
 	}
-	return nil
+	return len(p), nil
 }
 
 // Remove only our own initial pane if setup failed (e.g. a hook renamed the
@@ -329,8 +364,7 @@ func (s *tmuxServer) runSession(ctx context.Context, token string) (id string, e
 		}
 	}
 	if id == "" {
-		out, createErr := s.createRunSession(ctx, token)
-		anchor := createdAnchor(out, token)
+		anchor, createErr := s.createRunSession(ctx, token)
 		if s.pid == "" {
 			if len(anchor) == 4 && decimalID(anchor[2]) && filepath.IsAbs(anchor[3]) {
 				// Pin the server that reported creating the session. Reprobing

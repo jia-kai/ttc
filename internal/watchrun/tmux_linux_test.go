@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -370,6 +371,65 @@ func TestTmuxLaunchOutsideColdStartAndReuse(t *testing.T) {
 			t.Fatalf("run %d completion %+v %v %q", i, c, err, out)
 		}
 		f.waitOutput(t, ctx, anchor, "list-windows", "-t", session, "-F", "#{window_id}")
+	}
+}
+
+func TestTmuxCancellationDrainsPendingAnchorIdentity(t *testing.T) {
+	t.Run("delayed frame", func(t *testing.T) { testCanceledCreation(t, true) })
+	t.Run("incomplete frame", func(t *testing.T) { testCanceledCreation(t, false) })
+}
+
+func testCanceledCreation(t *testing.T, complete bool) {
+	root := t.TempDir()
+	// Model a client that has only forwarded part of the server's output
+	// when cancellation arrives. A blocked hook keeps it from exiting.
+	installTmuxTestClient(t, root, `#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+printf 'hook output\ntoken %%1 123 '
+touch pending
+if [ "$TTC_TEST_COMPLETE" != yes ]; then exec sleep 10; fi
+while [ ! -f release ]; do sleep 0.01; done
+printf '456 /tmp/socket\npath token\n'
+exec sleep 10
+`)
+	var want []string
+	t.Setenv("TTC_TEST_COMPLETE", "no")
+	if complete {
+		t.Setenv("TTC_TEST_COMPLETE", "yes")
+		want = []string{"%1", "123", "456", "/tmp/socket\npath"}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := tmuxServer{path: filepath.Join(root, "tmux")}
+	done := make(chan struct{})
+	var anchor []string
+	var err error
+	go func() {
+		defer close(done)
+		anchor, err = s.createRunSession(ctx, "token")
+	}()
+	deadline := time.After(5 * time.Second)
+	for {
+		if _, e := os.Stat(filepath.Join(root, "pending")); e == nil {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("client did not start")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	if e := os.WriteFile(filepath.Join(root, "release"), nil, 0600); e != nil {
+		t.Fatal(e)
+	}
+	select {
+	case <-done:
+		if !errors.Is(err, context.Canceled) || !slices.Equal(anchor, want) {
+			t.Fatalf("canceled creation returned %q, %v", anchor, err)
+		}
+	case <-deadline:
+		t.Fatal("cancellation waited for the blocked hook")
 	}
 }
 
