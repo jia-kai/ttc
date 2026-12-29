@@ -1,5 +1,8 @@
 .DEFAULT_GOAL := build
 
+CGO_ENABLED ?= 0
+export CGO_ENABLED
+
 .PHONY: prompts build test check format format-check integration rail-integration demo math-test kitty-test ci-test full-test
 # Share build prerequisites, but never run suites concurrently, even with -j.
 .NOTPARALLEL: ci-test full-test
@@ -17,7 +20,7 @@ build: prompts
 test: prompts
 	go test ./...
 check: prompts
-	go test -race ./...
+	CGO_ENABLED=1 go test -race ./...
 	go vet ./...
 
 integration: build

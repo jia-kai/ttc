@@ -48,10 +48,12 @@ details and from the full provider request on its own row.
 ## Installation
 
 Build on Linux with Go 1.26.5 or later. `make` generates embedded
-[prompt assets](prompt/README.md) before compiling. Install `rg` for recursive
-file search and GNU `diff` (`diffutils` on Arch) for edit previews and child
-diffs. If `diff` is unavailable, edits still work, but previews and text line
-counts may be unavailable.
+[prompt assets](prompt/README.md) and builds a static binary by default. Use
+`make build CGO_ENABLED=1` for libc-based DNS and user lookups.
+
+Install `rg` for recursive file search and GNU `diff` (`diffutils` on Arch) for
+edit previews and child diffs. If `diff` is unavailable, edits still work, but
+previews and text line counts may be unavailable.
 
 For [durable runs](docs/tools.md#tmux_run), install tmux 3.2 or later on PATH.
 TTC does not need to run inside tmux to launch them.
@@ -297,7 +299,8 @@ make format-check
 
 Validation uses self-contained unit tests and a **local mock OpenAI HTTP
 server** with synthetic credentials. Normal tests make no live inference
-requests:
+requests. Unit tests and vet use the same CGO setting as the build. Race tests
+always enable CGO and require a C compiler:
 
 ```sh
 make test
