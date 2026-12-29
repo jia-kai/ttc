@@ -200,7 +200,7 @@ func (r *Runtime) finishChild(child *codingChild, task childTask, err error) err
 	delete(r.awaitRequests, child.id)
 	delete(r.actorSignals, child.id)
 	r.orderMu.Unlock()
-	var transcript string
+	var transcript history.TranscriptArchive
 	var exportErr error
 	if status != "completed" {
 		r.routeMu.RLock()
@@ -283,7 +283,7 @@ func (r *Runtime) finishChild(child *codingChild, task childTask, err error) err
 	return nil
 }
 
-func childFailureMetadata(finish *history.ChildFinish, inherited bool, transcript string, exportErr error) {
+func childFailureMetadata(finish *history.ChildFinish, inherited bool, transcript history.TranscriptArchive, exportErr error) {
 	if finish.Answer == "" {
 		finish.Answer = prompts.ChildNoAssistantText
 	}
@@ -295,9 +295,11 @@ func childFailureMetadata(finish *history.ChildFinish, inherited bool, transcrip
 		finish.TranscriptExportError = exportErr.Error()
 		finish.Warning += fmt.Sprintf(prompts.ChildTranscriptExportFailure, exportErr)
 	} else {
-		finish.TranscriptPath = transcript
-		finish.TranscriptJSONLPath = transcript + ".jsonl"
-		finish.Warning += fmt.Sprintf(prompts.ChildTranscriptReferences, transcript, finish.TranscriptJSONLPath)
+		finish.TranscriptID = transcript.MarkdownID
+		finish.TranscriptJSONLID = transcript.JSONLID
+		finish.TranscriptPath = transcript.Path
+		finish.TranscriptJSONLPath = transcript.Path + ".jsonl"
+		finish.Warning += fmt.Sprintf(prompts.ChildTranscriptReferences, finish.TranscriptPath, finish.TranscriptJSONLPath)
 	}
 }
 

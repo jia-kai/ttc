@@ -2,114 +2,118 @@ package history
 
 import (
 	"context"
-	"encoding/json"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
+
+	"ttc/internal/llm"
 )
 
-func corruptArtifact(t *testing.T, path, kind string, limit int) {
-	t.Helper()
+func TestCurrentHistoryRequiresArtifactDatabase(t *testing.T) {
+	s, session, turn, request := historyFixture(t)
+	if _, err := s.RecordSystemPrompt(session.ID, turn, "main", request, "important"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.Root, "cas.sqlite")
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	var err error
-	switch kind {
-	case "symlink":
-		target := filepath.Join(t.TempDir(), "outside")
-		err = os.WriteFile(target, []byte("external sentinel"), 0600)
-		if err == nil {
-			err = os.Symlink(target, path)
-		}
-	case "fifo":
-		err = syscall.Mkfifo(path, 0600)
-	case "oversize":
-		err = os.WriteFile(path, []byte(strings.Repeat("x", limit+1)), 0600)
-	case "conflict":
-		err = os.WriteFile(path, []byte("wrong"), 0600)
+	if opened, err := Open(s.Root); err == nil {
+		opened.Close()
+		t.Fatal("silently replaced missing CAS")
 	}
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("missing artifact database was recreated", err)
 	}
 }
 
-func assertArtifactFailure(t *testing.T, path string, call func() error) {
+// Fault injection goes through a separate SQLite handle, never the CAS API.
+func removeObject(t *testing.T, s *Store, id string) {
 	t.Helper()
-	done := make(chan error, 1)
-	go func() { done <- call() }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("unsafe or corrupt artifact accepted")
-		}
-	case <-time.After(time.Second):
-		// Release a regressed blocking FIFO open/read so test teardown can join.
-		if f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
-			f.Close()
-		}
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-		}
-		t.Fatal("artifact read blocked")
-	}
-}
-
-func TestArtifactReuseRejectsUnsafeOrCorruptFiles(t *testing.T) {
-	for _, kind := range []string{"symlink", "fifo", "oversize", "conflict"} {
-		t.Run(kind, func(t *testing.T) {
-			s, session, _, _ := historyFixture(t)
-			data := []byte("original sentinel")
-			path, err := s.Artifact(session.ID, "details", data)
-			if err != nil {
-				t.Fatal(err)
-			}
-			corruptArtifact(t, path, kind, len(data))
-			assertArtifactFailure(t, path, func() error { _, err := s.Artifact(session.ID, "details", data); return err })
-		})
-	}
-	s, session, _, _ := historyFixture(t)
-	path, err := s.Artifact(session.ID, "details", []byte("unchanged"))
+	db, err := sql.Open("sqlite", filepath.Join(s.Root, "cas.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reused, err := s.Artifact(session.ID, "details", []byte("unchanged")); err != nil || reused != path {
-		t.Fatal("valid immutable reuse failed", reused, err)
+	defer db.Close()
+	res, err := db.Exec("DELETE FROM objects WHERE id=unhex(?)", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("delete object: rows=%d err=%v", n, err)
 	}
 }
 
-func TestInstructionReadsRejectUnsafeAndOversizedSnapshots(t *testing.T) {
-	for _, kind := range []string{"symlink", "fifo", "oversize"} {
-		t.Run(kind, func(t *testing.T) {
-			s, session, turn, request := historyFixture(t)
-			id, err := s.RecordSystemPrompt(session.ID, turn, "main", request, "original instructions")
-			if err != nil {
-				t.Fatal(err)
-			}
-			entry, err := s.Entry(id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var status struct{ Path string }
-			if err := json.Unmarshal(entry.Content, &status); err != nil {
-				t.Fatal(err)
-			}
-			corruptArtifact(t, status.Path, kind, instructionSnapshotBytes)
-			for name, call := range map[string]func() error{
-				"inspect": func() error { _, err := s.ReadInspection(context.Background(), id); return err },
-				"page":    func() error { _, err := s.InspectPage(context.Background(), id, 0, 100); return err },
-				"jsonl":   func() error { _, err := s.TranscriptJSONL(session.ID, 0); return err },
-				"export":  func() error { return s.Export(session.ID, filepath.Join(t.TempDir(), "transcript.md")) },
-			} {
-				t.Run(name, func(t *testing.T) { assertArtifactFailure(t, status.Path, call) })
-			}
-		})
-	}
+func TestMissingInstructionFailsInspectionExportAndSweep(t *testing.T) {
 	s, session, turn, request := historyFixture(t)
+	ctx := t.Context()
+	id, err := s.RecordSystemPrompt(session.ID, turn, "main", request, "original instructions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.ReadEntryView(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeObject(t, s, view.Prompt.ObjectID)
+	orphan, err := s.cas.Put([]byte("not referenced"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range map[string]func() error{
+		"inspect": func() error { _, err := s.ReadInspection(ctx, id); return err },
+		"page":    func() error { _, err := s.InspectPage(ctx, id, 0, 100); return err },
+		"jsonl":   func() error { _, err := s.TranscriptJSONL(session.ID, 0); return err },
+		"export":  func() error { return s.Export(session.ID, filepath.Join(t.TempDir(), "transcript.md")) },
+		"sweep":   func() error { return s.collectArtifacts(ctx, nil) },
+	} {
+		if err := call(); err == nil {
+			t.Errorf("%s succeeded despite missing snapshot", name)
+		}
+	}
+	if _, err := s.cas.Get(orphan, 100); err != nil {
+		t.Fatal("incomplete mark allowed destructive sweep", err)
+	}
 	if _, err := s.RecordSystemPrompt(session.ID, turn, "main", request, strings.Repeat("x", instructionSnapshotBytes+1)); err == nil {
 		t.Fatal("saved instructions larger than inspection/export can read")
+	}
+}
+
+func TestCollectArtifactsPreservesReachableHistory(t *testing.T) {
+	s, session, turn, request := historyFixture(t)
+	id, err := s.RecordSystemPrompt(session.ID, turn, "main", request, "original instructions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.RecordBoundary(session.ID, turn, "main", request, "context", llm.BoundaryEvent{
+		Attempt: 1, Direction: "request", Payload: []byte(`{"exact":true}`), Inspection: testInspection("example"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.TranscriptJSONL(session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan, err := s.cas.Put([]byte("unpublished"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.collectArtifacts(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.cas.Get(orphan, 100); err == nil {
+		t.Fatal("unreferenced object survived sweep")
+	}
+	if got, err := s.ReadInspection(t.Context(), id); err != nil || got.Text != "original instructions" {
+		t.Fatal(got, err)
+	}
+	if after, err := s.TranscriptJSONL(session.ID, 0); err != nil || string(after) != string(before) {
+		t.Fatal("GC changed export", err)
 	}
 }

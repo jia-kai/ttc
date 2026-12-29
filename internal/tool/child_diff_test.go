@@ -1,7 +1,6 @@
 package tool
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,6 +10,7 @@ import (
 	"testing"
 
 	"ttc/internal/history"
+	"ttc/internal/historytest"
 	"ttc/internal/llm"
 	"ttc/internal/workspace"
 )
@@ -175,25 +175,12 @@ func TestChildDiffSnapshotPreviewLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	finishChildDiffAssignment(t, w, child, turn, "failed", 6)
-	var missingEdits int
-	if _, err := w.Store.ReadChildChanges(context.Background(), main.SessionID, child.Actor, turn, func(owned bool, raw json.RawMessage) error {
-		if !owned {
-			return nil
-		}
-		var changes []workspace.PathChange
-		if err := json.Unmarshal(raw, &changes); err != nil {
-			return err
-		}
-		for _, change := range changes {
-			if filepath.Base(change.Path) == "missing" {
-				missingEdits++
-				if missingEdits == 2 {
-					return os.Remove(change.After.Blob)
-				}
-			}
-		}
-		return nil
-	}); err != nil {
+	// Point only the final edit at an absent object, leaving the first segment intact.
+	missing := strings.Repeat("0", 64)
+	if _, err := historytest.DB(t, w.Store).Exec(`UPDATE file_changes SET paths_json =
+		json_set(paths_json, '$[0].after.hash', ?)
+		WHERE id = (SELECT max(id) FROM file_changes WHERE json_extract(paths_json, '$[0].path') = ?)`,
+		missing, filepath.Join(w.Root, "missing")); err != nil {
 		t.Fatal(err)
 	}
 	result := readChildDiff(t, r, main, `{"child_id":"main/child_a","summary_only":false}`)

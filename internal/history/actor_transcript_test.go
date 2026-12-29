@@ -87,11 +87,11 @@ func TestArchiveActorTranscriptIncludesOriginalCompactionAncestryAndPreviousAssi
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, err := s.ArchiveActorTranscript(continued.ID, actor, nil)
+	archive, err := s.ArchiveActorTranscript(continued.ID, actor, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	markdown, err := os.ReadFile(path)
+	markdown, err := os.ReadFile(archive.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestArchiveActorTranscriptIncludesOriginalCompactionAncestryAndPreviousAssi
 	if bytes.Contains(markdown, []byte("Unrelated sibling")) || bytes.Contains(markdown, []byte("Main summary")) {
 		t.Fatal("unrelated actor or summary leaked into child export", string(markdown))
 	}
-	exact, err := os.ReadFile(path + ".jsonl")
+	exact, err := os.ReadFile(archive.Path + ".jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestArchiveActorTranscriptIncludesOriginalCompactionAncestryAndPreviousAssi
 			t.Fatal("wrong conversation chronology", ids, want)
 		}
 	}
-	for _, name := range []string{path, path + ".jsonl"} {
+	for _, name := range []string{archive.Path, archive.Path + ".jsonl"} {
 		info, err := os.Stat(name)
 		if err != nil || info.Mode().Perm() != 0600 {
 			t.Fatal("artifact is not private", name, info, err)
@@ -147,8 +147,8 @@ func TestArchiveActorTranscriptIncludesOriginalCompactionAncestryAndPreviousAssi
 
 func TestArchiveActorTranscriptRejectsEmptyActor(t *testing.T) {
 	s, v, _, _ := historyFixture(t)
-	if path, err := s.ArchiveActorTranscript(v.ID, " \t", nil); err == nil || path != "" || !strings.Contains(err.Error(), "actor") {
-		t.Fatal(path, err)
+	if archive, err := s.ArchiveActorTranscript(v.ID, " \t", nil); err == nil || archive != (TranscriptArchive{}) || !strings.Contains(err.Error(), "actor") {
+		t.Fatal(archive, err)
 	}
 }
 
@@ -204,11 +204,11 @@ func TestArchiveActorTranscriptFollowsSelectedCutsOnly(t *testing.T) {
 		{"manual_snapshot", snapshot.ID, []int64{first, second, third}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path, err := s.ArchiveActorTranscript(tc.session, actor, nil)
+			archive, err := s.ArchiveActorTranscript(tc.session, actor, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			exact, err := os.ReadFile(path + ".jsonl")
+			exact, err := os.ReadFile(archive.Path + ".jsonl")
 			if err != nil {
 				t.Fatal(err)
 			}

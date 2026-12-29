@@ -239,6 +239,30 @@ Use `/help` for the full keyboard and command guide.
   not compact. Failed or interrupted main turns pause automatic notification
   turns; see [how to resume](docs/compaction.md#failure-policy).
 
+### History storage
+
+TTC stores conversations in `history.sqlite` and shares immutable artifacts
+across sessions in `cas.sqlite` and `objects/` under the private data directory.
+TTC uses `--data-dir`, `TTC_DATA_DIR`, an absolute `$XDG_DATA_HOME/ttc`, or
+`~/.local/share/ttc`, in that order. Back up the whole directory with TTC
+stopped. Don't delete individual databases or object files.
+
+On the first session startup with older history, stop other TTC instances and
+allow roughly another copy of `lineages/` plus working space. Startup checks
+free space before importing. A mandatory upgrade shows progress, verifies and
+imports referenced artifacts, then removes the old `lineages/` tree after
+committing the new references. If interrupted, restart TTC to retry. Older
+versions cannot open upgraded history.
+
+At startup, two independent weekly checks require exclusive access for cleanup.
+Other running instances defer cleanup. When history database plus WAL storage
+reaches 2 GiB, TTC removes conversation families inactive for 30 days. Artifact
+cleanup removes only objects no longer referenced by history, regardless of
+store size. The startup CAS size includes its database, WAL and external
+objects, not readable transcript copies. Neither policy caps active history.
+
+### File viewer
+
 View a file directly without starting an agent session:
 
 ```sh

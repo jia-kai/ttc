@@ -251,7 +251,7 @@ func (s *Store) ReadInspection(ctx context.Context, id int64) (inspection Inspec
 	if err != nil {
 		return Inspection{}, err
 	}
-	data, err := loadInspectionPresentation(ctx, q, entry)
+	data, err := s.loadInspectionPresentation(ctx, q, entry)
 	if err != nil {
 		return Inspection{}, err
 	}
@@ -272,7 +272,7 @@ func (s *Store) ReadInspection(ctx context.Context, id int64) (inspection Inspec
 	return inspection, err
 }
 
-func loadInspectionPresentation(ctx context.Context, q historyReader, entry Entry) (entryPresentation, error) {
+func (s *Store) loadInspectionPresentation(ctx context.Context, q historyReader, entry Entry) (entryPresentation, error) {
 	data, err := decodePresentation(entry)
 	if err != nil {
 		return data, err
@@ -303,7 +303,7 @@ func loadInspectionPresentation(ctx context.Context, q historyReader, entry Entr
 		data.Call = &callPresentation{Name: name, Arguments: json.RawMessage(args), Result: json.RawMessage(result.String)}
 	}
 	if data.Prompt != nil {
-		text, _, err := instructionPage(ctx, data.Prompt.Path, 0, instructionSnapshotBytes)
+		text, _, err := s.instructionPage(ctx, data.Prompt.ObjectID, 0, instructionSnapshotBytes)
 		if err != nil {
 			return data, err
 		}

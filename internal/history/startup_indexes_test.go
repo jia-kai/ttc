@@ -100,7 +100,7 @@ func TestMigratedSchemaIndexesMatchFreshSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if err := migrate.Apply(tx, nil); err != nil {
+	if err := migrate.Apply(tx, nil, fresh.Root, fresh.cas); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {

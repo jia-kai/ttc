@@ -199,7 +199,7 @@ func (s *Store) WriteActorTranscript(ctx context.Context, w io.Writer, session, 
 	if format == "jsonl" {
 		err = s.writeTranscriptJSONLEntries(ctx, q, w, entries)
 	} else {
-		err = s.writeTranscriptEntries(ctx, q, w, "Conversation · "+actor, entries)
+		err = s.writeTranscriptEntries(ctx, q, w, "Conversation · "+actor, entries, nil)
 	}
 	if err != nil {
 		return err

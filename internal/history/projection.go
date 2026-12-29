@@ -93,14 +93,11 @@ func decodePresentation(entry Entry) (entryPresentation, error) {
 		data.Status.Type = marker.Type
 		switch marker.Type {
 		case "system_prompt":
-			var prompt struct {
-				Path      string
-				RequestID int64 `json:"request_id"`
-			}
+			var prompt promptRecord
 			if err := json.Unmarshal(entry.Content, &prompt); err != nil {
 				return data, err
 			}
-			data.Prompt = &PromptMetadata{Actor: entry.Actor, Purpose: "coding", Path: prompt.Path, RequestID: prompt.RequestID}
+			data.Prompt = &PromptMetadata{Actor: entry.Actor, Purpose: "coding", ObjectID: prompt.ObjectID, RequestID: prompt.RequestID}
 		case "request_message":
 			var request struct{ Purpose, Role string }
 			if err := json.Unmarshal(entry.Content, &request); err != nil {

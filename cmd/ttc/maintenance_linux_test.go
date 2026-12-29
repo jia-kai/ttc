@@ -79,8 +79,8 @@ func TestStartupMaintenanceSmallHistoryAndLoadedProtection(t *testing.T) {
 			if err != nil || len(notices) != 1 || !strings.Contains(notices[0], "History database:") || !strings.Contains(notices[0], "~") {
 				t.Fatal(notices, err)
 			}
-			if !large && out.Len() != 0 {
-				t.Fatal("small startup produced cleanup progress", out.String())
+			if strings.Contains(out.String(), "discovering inactive") != large || !strings.Contains(out.String(), "collecting unused artifacts") {
+				t.Fatal("unexpected startup phases", out.String())
 			}
 			if strings.Contains(strings.Join(notices, "\n"), "removed") {
 				t.Fatal("loaded family was deleted", notices)
@@ -92,16 +92,14 @@ func TestStartupMaintenanceSmallHistoryAndLoadedProtection(t *testing.T) {
 	}
 }
 
-func TestStartupMaintenanceReportsCommittedDeletionOnAssetFailure(t *testing.T) {
+func TestStartupMaintenanceReportsCommittedDeletionOnClockFailure(t *testing.T) {
 	s, v, _ := startupHistoryFixture(t, true)
-	asset := filepath.Join(s.Root, "lineages", v.LineageID)
-	if err := os.MkdirAll(asset, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(asset, 0755); err != nil {
-		t.Fatal(err)
-	}
 	p, out, _ := testStartupProgress(false, 80)
+	p.out = onProgress{out, "measuring history storage", func() {
+		if err := os.Mkdir(filepath.Join(s.Root, "cas-gc.time"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}}
 	var stdout bytes.Buffer
 	notices, err := maintainHistory(context.Background(), s, "", p, &stdout)
 	if stdout.String() != "History maintenance: removed 2 entries.\n" {
@@ -165,27 +163,27 @@ func TestStartupMaintenanceReportWriteFailure(t *testing.T) {
 	}
 }
 
-type cancelOnProgress struct {
-	out    *bytes.Buffer
-	match  string
-	cancel context.CancelFunc
+type onProgress struct {
+	out   *bytes.Buffer
+	match string
+	run   func()
 }
 
-func (w cancelOnProgress) Write(p []byte) (int, error) {
+func (w onProgress) Write(p []byte) (int, error) {
 	if strings.Contains(string(p), w.match) {
-		w.cancel()
+		w.run()
 	}
 	return w.out.Write(p)
 }
 
 func TestStartupMaintenanceCancellation(t *testing.T) {
-	for _, phase := range []string{"before work", "discovering", "removing deleted conversation assets"} {
+	for _, phase := range []string{"before work", "discovering", "collecting unused artifacts"} {
 		t.Run(phase, func(t *testing.T) {
 			s, v, _ := startupHistoryFixture(t, true)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			p, out, _ := testStartupProgress(false, 80)
-			p.out = cancelOnProgress{out, phase, cancel}
+			p.out = onProgress{out, phase, cancel}
 			if phase == "before work" {
 				cancel()
 			}
@@ -194,7 +192,7 @@ func TestStartupMaintenanceCancellation(t *testing.T) {
 			if !errors.Is(err, context.Canceled) || len(notices) != 0 {
 				t.Fatal("canceled startup continued", notices, err)
 			}
-			committed := phase == "removing deleted conversation assets"
+			committed := phase == "collecting unused artifacts"
 			if committed && stdout.String() != "History maintenance: removed 2 entries.\n" {
 				t.Fatal("committed deletion missing on cancellation", stdout.String())
 			}
@@ -285,11 +283,11 @@ func TestHistoryStorageStatus(t *testing.T) {
 		result history.MaintenanceResult
 		want   string
 	}{
-		{"normal", history.MaintenanceResult{Stats: history.StorageStats{Bytes: 432327884, Entries: 83817, OldestMS: now.Add(-12*24*time.Hour - 9*time.Hour - 36*time.Minute).UnixMilli()}}, "History database: 412.3 MiB · ~83,817 entries · oldest 12.4 days"},
-		{"empty ignores timestamp", history.MaintenanceResult{Stats: history.StorageStats{Bytes: 1024, OldestMS: 1}}, "History database: 1.0 KiB · ~0 entries · oldest n/a (empty history)"},
-		{"unix epoch is not empty", history.MaintenanceResult{Stats: history.StorageStats{Bytes: 2 << 30, Entries: 1}}, "History database: 2.0 GiB · ~1 entry · oldest 50.0 days"},
-		{"future timestamp", history.MaintenanceResult{Stats: history.StorageStats{Bytes: 42, Entries: 2, OldestMS: now.Add(time.Hour).UnixMilli()}, RemovedLineages: 2}, "History database: 42.0 B · ~2 entries · oldest 0.0 days · removed 2 inactive conversation families"},
-		{"one removed family", history.MaintenanceResult{Stats: history.StorageStats{}, RemovedLineages: 1}, "History database: 0.0 B · ~0 entries · oldest n/a (empty history) · removed 1 inactive conversation family"},
+		{"normal", history.MaintenanceResult{Stats: history.StorageStats{Bytes: 432327884, CASBytes: 3 << 30, Entries: 83817, OldestMS: now.Add(-12*24*time.Hour - 9*time.Hour - 36*time.Minute).UnixMilli()}}, "History database: 412.3 MiB · CAS: 3.0 GiB · ~83,817 entries · oldest 12.4 days"},
+		{"empty ignores timestamp", history.MaintenanceResult{Stats: history.StorageStats{Bytes: 1024, OldestMS: 1}}, "History database: 1.0 KiB · CAS: 0.0 B · ~0 entries · oldest n/a (empty history)"},
+		{"unix epoch is not empty", history.MaintenanceResult{Stats: history.StorageStats{Bytes: 2 << 30, Entries: 1}}, "History database: 2.0 GiB · CAS: 0.0 B · ~1 entry · oldest 50.0 days"},
+		{"future timestamp", history.MaintenanceResult{Stats: history.StorageStats{Bytes: 42, Entries: 2, OldestMS: now.Add(time.Hour).UnixMilli()}, RemovedLineages: 2}, "History database: 42.0 B · CAS: 0.0 B · ~2 entries · oldest 0.0 days · removed 2 inactive conversation families"},
+		{"one removed family", history.MaintenanceResult{Stats: history.StorageStats{}, RemovedLineages: 1}, "History database: 0.0 B · CAS: 0.0 B · ~0 entries · oldest n/a (empty history) · removed 1 inactive conversation family"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := historyStorageStatus(tc.result, now); got != tc.want {

@@ -216,7 +216,7 @@ def main():
                        for item in project_context['available_skills'])
             source_tip = db.execute('SELECT source_tip_id FROM compactions').fetchone()[0]
             assert source_tip > 0
-        assert not list(data.glob('lineages/*/compactions')), 'Compaction eagerly created archive directories'
+        assert not list(data.glob('transcripts/*')), 'Compaction eagerly created archive directories'
         os.write(fd, b'export history\r')
         expect('On-demand history lookup verified.', 'Turn complete', completed_turns=5)
         original = (root / 'history.md').read_bytes()
@@ -224,7 +224,7 @@ def main():
         expect('Existing export preserved.', 'Turn complete', completed_turns=6)
         with sqlite3.connect(data / 'history.sqlite') as db:
             verify_exports(db, root, original)
-        assert not list(data.glob('lineages/*/compactions')), 'On-demand export created eager archive directories'
+        assert not list(data.glob('transcripts/*')), 'On-demand export created eager archive directories'
         os.write(fd, b'\x03')
         # Drain pending frames while joining: terminal writes can otherwise
         # fill the PTY buffer and prevent the child from processing Ctrl-C.

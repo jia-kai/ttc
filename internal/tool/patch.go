@@ -195,7 +195,7 @@ func addPatch(r *Registry, w *workspace.Manager) {
 			ops[i].Actor = x.Actor
 		}
 		res, e := w.Apply(ctx, x.SessionID, x.CallID, ops)
-		return mutationResult(ctx, map[string]any{"files": files}, res, e, true)
+		return mutationResult(ctx, w.Store.CAS(), map[string]any{"files": files}, res, e, true)
 	})
 	r.SetProjector("patch", func(p Projection) string { return p.FieldsText("files") })
 }

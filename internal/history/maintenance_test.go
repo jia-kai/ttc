@@ -40,10 +40,12 @@ func TestMaintainWeeklyGate(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			reports := 0
-			result, err := s.maintain(context.Background(), now, "", 1, func(MaintenanceProgress) { reports++ })
-			if err != nil || (result.RemovedLineages == 1) != tc.due || (reports > 0) != tc.due {
-				t.Fatal("wrong weekly gate decision", result, reports, err)
+			swept := false
+			result, err := s.maintain(context.Background(), now, "", 1, func(p MaintenanceProgress) {
+				swept = swept || p.Phase == "discovery"
+			})
+			if err != nil || (result.RemovedLineages == 1) != tc.due || swept != tc.due {
+				t.Fatal("wrong weekly gate decision", result, swept, err)
 			}
 			if result.Stats.Bytes != physicalHistoryBytes(t, s) {
 				t.Fatal("missing storage statistics", result)
@@ -189,10 +191,13 @@ func TestMaintainBelowProductionThresholdRefreshesLoadedFamily(t *testing.T) {
 	s, v, _, _ := historyFixture(t)
 	now := time.Now()
 	ageLineage(t, s, v.LineageID, now.Add(-31*24*time.Hour))
-	reports := 0
-	result, err := s.Maintain(context.Background(), now, v.ID, func(MaintenanceProgress) { reports++ })
-	if err != nil || result.RemovedLineages != 0 || result.Stats.Bytes >= historyMaintenanceThreshold || reports != 0 {
-		t.Fatal(result, err, "progress reports", reports)
+	result, err := s.Maintain(context.Background(), now, v.ID, func(p MaintenanceProgress) {
+		if p.Phase == "discovery" {
+			t.Error("small history was swept")
+		}
+	})
+	if err != nil || result.RemovedLineages != 0 || result.Stats.Bytes >= historyMaintenanceThreshold {
+		t.Fatal(result, err)
 	}
 	saved, err := s.Session(v.ID)
 	if err != nil || saved.LastActivityMS != now.UnixMilli() {
@@ -228,31 +233,29 @@ func TestMaintainRefreshesActivityBeforeWaitingForMaintenanceGate(t *testing.T) 
 	}
 }
 
-func TestMaintainInvalidatesTimestampAfterDirectorySyncFailure(t *testing.T) {
+func TestMaintenanceClockInvalidatesTimestampAfterDirectorySyncFailure(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("requires unprivileged directory permissions")
 	}
-	s, _, _, _ := historyFixture(t)
-	t.Cleanup(func() { os.Chmod(s.Root, 0700) })
-	_, err := s.maintain(context.Background(), time.Now(), "", 1, func(p MaintenanceProgress) {
-		if p.Phase == "statistics" {
-			// Allow temp-file creation and rename, but deny the directory read
-			// required by AtomicFile's final directory fsync.
-			if err := os.Chmod(s.Root, 0300); err != nil {
-				t.Fatal(err)
-			}
-		}
-	})
+	root := t.TempDir()
+	t.Cleanup(func() { os.Chmod(root, 0700) })
+	clock := maintenanceClock{filepath.Join(root, "history-maintenance.time"), "history maintenance"}
+	// Allow temp-file creation and rename, but deny the directory read
+	// required by AtomicFile's final directory fsync.
+	if err := os.Chmod(root, 0300); err != nil {
+		t.Fatal(err)
+	}
+	err := clock.record(time.Now())
 	if err == nil || !strings.Contains(err.Error(), "record successful history maintenance") {
 		t.Fatal("expected post-rename directory sync failure", err)
 	}
-	if err := os.Chmod(s.Root, 0700); err != nil {
+	if err := os.Chmod(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(s.Root, "history-maintenance.time")); !os.IsNotExist(err) {
+	if _, err := os.Stat(clock.path); !os.IsNotExist(err) {
 		t.Fatal("unconfirmed timestamp would suppress retries", err)
 	}
-	if _, err := s.Maintain(context.Background(), time.Now(), "", nil); err != nil {
+	if err := clock.record(time.Now()); err != nil {
 		t.Fatal("maintenance was not retryable", err)
 	}
 }
@@ -457,9 +460,6 @@ func TestMaintainCancellation(t *testing.T) {
 	if err != nil || saved.LastActivityMS != old.UnixMilli() {
 		t.Fatal("cancelled maintenance changed history", saved.LastActivityMS, err)
 	}
-	if err := s.reclaimHistory(ctx, true, nil); !errors.Is(err, context.Canceled) {
-		t.Fatal("reclamation ignored cancellation", err)
-	}
 }
 
 func TestMaintainRetriesReclamationAfterBusyCheckpoint(t *testing.T) {
@@ -593,52 +593,87 @@ func TestCleanupIndexesCoverEveryDeletedParentLookup(t *testing.T) {
 	}
 }
 
-func TestMaintainContinuesAssetsAndReclaimsAfterAssetFailure(t *testing.T) {
-	s, first, _, _ := historyFixture(t)
-	second, _ := startHistorySession(t, s, t.TempDir(), first.Model, "second old family")
-	bad, good := first, second
-	if bad.LineageID > good.LineageID {
-		bad, good = good, bad
-	}
-	for _, v := range []Session{bad, good} {
-		dir := filepath.Join(s.Root, "lineages", v.LineageID)
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "asset"), []byte("managed bytes"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The first sorted family fails the private-directory safety check. Its
-	// failure must not prevent cleanup of the later family's managed assets.
-	if err := os.Chmod(filepath.Join(s.Root, "lineages", bad.LineageID), 0755); err != nil {
+func TestMaintainArtifactCollectionIndependentWeeklyClock(t *testing.T) {
+	s, _, _, _ := historyFixture(t)
+	now := time.Now().UTC()
+	ctx := context.Background()
+	// Stagger the two weekly checks by one day.
+	if err := os.WriteFile(filepath.Join(s.Root, "history-maintenance.time"), []byte(now.Add(-24*time.Hour).Format(time.RFC3339Nano)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec("UPDATE entries SET content_json=json_set(content_json,'$.content',?) WHERE session_id=?", strings.Repeat("old payload", 100000), bad.ID); err != nil {
+	for _, tc := range []struct {
+		day            int
+		sweep, collect bool
+	}{{0, false, true}, {6, true, false}, {7, false, true}} {
+		var swept, collected bool
+		_, err := s.maintain(ctx, now.Add(time.Duration(tc.day)*24*time.Hour), "", 1, func(p MaintenanceProgress) {
+			swept = swept || p.Phase == "discovery"
+			collected = collected || p.Phase == "cas-gc"
+		})
+		if err != nil || swept != tc.sweep || collected != tc.collect {
+			t.Fatalf("day %d: sweep=%v collect=%v err=%v", tc.day, swept, collected, err)
+		}
+	}
+}
+
+func TestMaintainDefersArtifactCollectionBelowHistoryThreshold(t *testing.T) {
+	s, _, _, _ := historyFixture(t)
+	other, err := Open(s.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	id, err := other.cas.Put([]byte("unpublished artifact"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	for _, v := range []Session{bad, good} {
-		ageLineage(t, s, v.LineageID, now.Add(-31*24*time.Hour))
+	result, err := s.Maintain(context.Background(), now, "", nil)
+	if err != nil || !result.Deferred {
+		t.Fatal(result, err)
 	}
-	before := physicalHistoryBytes(t, s)
-	result, err := s.maintain(context.Background(), now, "", 1, nil)
-	if err == nil || !strings.Contains(err.Error(), "mode 0700") || result.RemovedLineages != 2 {
-		t.Fatal("asset failure or committed deletion count lost", result, err)
+	if _, err := other.cas.Get(id, 1024); err != nil {
+		t.Fatal("collected while peer open", err)
 	}
-	for _, v := range []Session{bad, good} {
-		if _, err := s.Session(v.ID); !errors.Is(err, sql.ErrNoRows) {
-			t.Fatal("asset failure did not leave committed deletion", v.ID, err)
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	result, err = s.Maintain(context.Background(), now, "", nil)
+	if err != nil || result.Deferred {
+		t.Fatal(result, err)
+	}
+	if _, err := s.cas.Get(id, 1024); err == nil {
+		t.Fatal("deferred collection was not retried")
+	}
+}
+
+func TestMaintainRetriesFailedCollectionWithoutRepeatingSweep(t *testing.T) {
+	s, v, turn, request := historyFixture(t)
+	const prompt = "retained prompt"
+	id, err := s.RecordSystemPrompt(v.ID, turn, "main", request, prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.ReadEntryView(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeObject(t, s, view.Prompt.ObjectID)
+	now := time.Now()
+	if _, err := s.maintain(t.Context(), now, "", 1, nil); err == nil || !strings.Contains(err.Error(), "collect history artifacts") {
+		t.Fatal("missing artifact did not fail collection", err)
+	}
+	if _, err := s.cas.Put([]byte(prompt)); err != nil {
+		t.Fatal(err)
+	}
+	var collected bool
+	_, err = s.maintain(t.Context(), now, "", 1, func(p MaintenanceProgress) {
+		if p.Phase == "discovery" {
+			t.Error("successful history sweep repeated")
 		}
+		collected = collected || p.Phase == "cas-gc"
+	})
+	if err != nil || !collected {
+		t.Fatal("failed collection not retried", err)
 	}
-	if _, err := os.Stat(filepath.Join(s.Root, "lineages", good.LineageID)); !os.IsNotExist(err) {
-		t.Fatal("later family assets were orphaned", err)
-	}
-	if _, err := os.Stat(filepath.Join(s.Root, "lineages", bad.LineageID, "asset")); err != nil {
-		t.Fatal("unsafe directory was traversed", err)
-	}
-	if after := physicalHistoryBytes(t, s); after >= before/2 {
-		t.Fatal("asset error prevented database reclamation", before, after)
-	}
-	assertNoCleanupIndexes(t, s)
 }

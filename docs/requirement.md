@@ -172,17 +172,20 @@
 
 ## Data retention
 
-- Check only at startup; refresh loaded-session activity for other instances.
-  When SQLite database plus WAL storage is at least 2 GiB, expire entire
-  lineages after 30 inactive days; copies share retention. Sweep once and
+- Check history and artifacts independently each week at startup. Require
+  exclusive use for cleanup; refresh loaded-session activity for other
+  instances. When history database plus WAL storage is at least 2 GiB, expire
+  entire lineages after 30 inactive days; copies share retention. Sweep once and
   reclaim space without deleting newer history to meet a size target. Show
-  database size, estimated entry count and oldest-entry age in days in the
-  startup conversation pane.
-- Delete history, tools, requests, snapshots, attachments and archives together;
-  keep predecessor data required by retained continuations. Private managed
-  files belong to one lineage, without cross-lineage blobs. Asset deletion is
-  best effort without restart repair; credentials/preferences are not
-  conversation data.
+  history and artifact sizes, estimated entry count and oldest-entry age in days
+  in the startup conversation pane.
+- Preserve predecessor data required by retained continuations. Deduplicate
+  immutable artifacts across lineages within a private store without granting
+  access across conversations. Reclaim only unreachable objects, including
+  unpublished writes. Credentials and preferences are not conversation data.
+- Upgrade existing stores automatically with progress and exclusive access.
+  Retire old storage only after the new references are durable. An interrupted
+  upgrade must be safe to retry.
 - Use absolute `$XDG_DATA_HOME/ttc`, falling back to `~/.local/share/ttc` when
   unset or relative. Deletion stays inside managed root and never follows
   symlinks.

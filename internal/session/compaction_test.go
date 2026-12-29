@@ -44,7 +44,7 @@ func TestCompactionIgnoresUIOnlyHistoryWithoutEagerArchives(t *testing.T) {
 	if _, err := r.compactContext(context.Background(), "", r.CurrentSelection(), nil, false); err != nil || calls != 1 || r.Current() == before {
 		t.Fatal("UI-only records prevented handoff", err, calls)
 	}
-	files, err := filepath.Glob(filepath.Join(r.Store.Root, "lineages", before, "compactions", "*"))
+	files, err := filepath.Glob(filepath.Join(r.Store.Root, "transcripts", "*"))
 	if err != nil || len(files) != 0 {
 		t.Fatal("compaction eagerly wrote archives", files, err)
 	}
@@ -188,7 +188,7 @@ func TestCompactionRejectsGenuinelyOversizedPrefixWithoutRequest(t *testing.T) {
 	if live := r.timers.list(); len(live) != 1 || live[0].ID != timer.ID || live[0].Status != "scheduled" {
 		t.Fatal("capacity failure canceled unrelated timer", live)
 	}
-	files, err := filepath.Glob(filepath.Join(r.Store.Root, "lineages", before, "compactions", "*"))
+	files, err := filepath.Glob(filepath.Join(r.Store.Root, "transcripts", "*"))
 	if err != nil || len(files) != 0 {
 		t.Fatal("rejected compaction eagerly wrote archives", files, err)
 	}
@@ -451,7 +451,7 @@ func TestChildCompactionIsolatedHistoryAndNotification(t *testing.T) {
 			if after.ID != before.ID || after.ReadOnly || after.FileTip != before.FileTip || after.UndoFloor != before.UndoFloor || string(encodedMain) != string(originalMain) {
 				t.Fatal("child changed parent context or undo state", after)
 			}
-			files, err := filepath.Glob(filepath.Join(r.Store.Root, "lineages", before.LineageID, "compactions", "*"))
+			files, err := filepath.Glob(filepath.Join(r.Store.Root, "transcripts", "*"))
 			if err != nil || len(files) != 0 {
 				t.Fatal("child compaction eagerly wrote archives", files, err)
 			}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"ttc/internal/history/capture"
 	"ttc/internal/llm"
 	"ttc/internal/messagestream"
 )
@@ -72,12 +73,8 @@ func TestBoundaryItemDeltaMiddleAppendAndExact(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), "FULL REQUEST") {
 		t.Fatal(string(raw), err)
 	}
-	refs, err := readBoundaryCAS(r.Items, 16<<20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var items []boundaryItemRef
-	if err = json.Unmarshal(refs, &items); err != nil || len(items) != 7 {
+	items, err := capture.LoadItems(s.cas, r.Items)
+	if err != nil || len(items) != 7 {
 		t.Fatal(len(items), err)
 	}
 	third := saveDelta(t, s, session, turn, "main", "another-key", nativeItems("A", "B", "X", "D", "E", "F", "G"))

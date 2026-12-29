@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"ttc/internal/history/capture"
 )
 
 // BoundaryCapture identifies a captured native event within a request attempt.
@@ -18,7 +20,6 @@ type BoundaryCapture struct {
 	Label                          string
 	readable, expanded, prettyJSON string
 	structured                     bool
-	deltaEmpty                     bool
 }
 
 func (s *Store) boundaryTarget(ctx context.Context, id int64) (boundaryRecord, error) {
@@ -95,14 +96,13 @@ func (s *Store) boundaryCapturesAt(ctx context.Context, record boundaryRecord, t
 			response++
 			label = fmt.Sprintf("Response #%d", response)
 		}
-		details = append(details, BoundaryCapture{ID: entryID, Direction: r.Direction, Label: label, readable: r.Readable, expanded: r.Expanded, prettyJSON: r.JSON, structured: r.ReadableVersion > 0, deltaEmpty: r.DeltaEmpty})
+		details = append(details, BoundaryCapture{ID: entryID, Direction: r.Direction, Label: label, readable: r.Readable, expanded: r.Expanded, prettyJSON: r.JSON, structured: r.ReadableVersion > 0})
 	}
 	return details, rows.Err()
 }
 
 func (d BoundaryCapture) heading() string {
-	// Typed outcome documents already carry an Outcome section. Legacy artifacts
-	// and other captures need an outer heading identifying their place in the group.
+	// Typed outcome documents already carry an Outcome section.
 	if d.Direction == "outcome" && d.structured {
 		return ""
 	}
@@ -111,7 +111,7 @@ func (d BoundaryCapture) heading() string {
 	}
 	return strings.ToUpper(d.Direction[:1]) + d.Direction[1:] + "\n"
 }
-func (d BoundaryCapture) path(expanded bool) string {
+func (d BoundaryCapture) projection(expanded bool) string {
 	if expanded && d.expanded != "" {
 		return d.expanded
 	}
@@ -119,8 +119,8 @@ func (d BoundaryCapture) path(expanded bool) string {
 }
 
 type boundaryReadableSource struct {
-	text, path string
-	json       bool // Optional appended display; never displaces the human-readable view.
+	text, id string
+	json     bool // Optional appended display; never displaces the human-readable view.
 }
 
 // All readable projections precede every native JSON document. Source labels
@@ -132,10 +132,10 @@ func boundaryReadableSources(details []BoundaryCapture, expanded bool) []boundar
 		if i > 0 {
 			heading = "\n\n" + heading
 		}
-		sources = append(sources, boundaryReadableSource{text: heading, path: d.path(expanded)})
+		sources = append(sources, boundaryReadableSource{text: heading, id: d.projection(expanded)})
 	}
 	for _, d := range details {
-		if d.deltaEmpty {
+		if d.prettyJSON == "" {
 			continue
 		}
 		label := strings.ToUpper(d.Direction[:1]) + d.Direction[1:]
@@ -143,10 +143,7 @@ func boundaryReadableSources(details []BoundaryCapture, expanded bool) []boundar
 			label = d.Label
 		}
 		heading := "\n\n" + label + "\n"
-		if d.prettyJSON == "" {
-			heading += "Prettified JSON unavailable for this older capture. Exact original bytes remain available in the raw view."
-		}
-		sources = append(sources, boundaryReadableSource{text: heading, path: d.prettyJSON, json: true})
+		sources = append(sources, boundaryReadableSource{text: heading, id: d.prettyJSON, json: true})
 	}
 	return sources
 }
@@ -158,8 +155,7 @@ type boundaryLayoutKey struct {
 type boundaryLayoutPart struct {
 	start, end int    // Unicode character offsets in the complete virtual document.
 	text       string // Small group headings/separators only, never capture bodies.
-	chunk      boundaryChunk
-	root       string
+	chunk      capture.Chunk
 }
 type boundaryLayout struct {
 	parts []boundaryLayoutPart
@@ -174,7 +170,7 @@ type boundaryLayoutCache struct {
 
 // Layouts contain authenticated immutable indexes, not payload buffers. Bound
 // both entry count and aggregate chunk metadata so many long requests cannot
-// retain unbounded manifests. Filesystem/body verification still occurs on reads.
+// retain unbounded manifests. The CAS still verifies each body on read.
 func (c *boundaryLayoutCache) get(key boundaryLayoutKey) *boundaryLayout {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -217,7 +213,7 @@ func (s *Store) boundaryGroupLayout(ctx context.Context, id int64, expanded bool
 	if err != nil {
 		return nil, err
 	}
-	layout, err := buildBoundaryLayout(ctx, boundaryReadableSources(details, expanded), boundaryArtifactBytes)
+	layout, err := s.buildBoundaryLayout(ctx, boundaryReadableSources(details, expanded), boundaryArtifactBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +227,7 @@ const boundaryJSONOmission = "\n\nRemaining prettified JSON omitted to preserve 
 // whole or omitted, never truncated into invalid JSON or allowed to hide the
 // readable view. A fixed section heading/omission notice may exceed the budget
 // when human content already fills it; no capture body receives that exemption.
-func buildBoundaryLayout(ctx context.Context, sources []boundaryReadableSource, budget int64) (*boundaryLayout, error) {
+func (s *Store) buildBoundaryLayout(ctx context.Context, sources []boundaryReadableSource, budget int64) (*boundaryLayout, error) {
 	layout := &boundaryLayout{}
 	bytes := int64(0)
 	addText := func(text string) {
@@ -245,15 +241,18 @@ func buildBoundaryLayout(ctx context.Context, sources []boundaryReadableSource, 
 	}
 	jsonStarted := false
 	for i, source := range sources {
-		var reader *boundaryChunkReader
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var m capture.Manifest
 		cost := int64(len(source.text))
-		if source.path != "" {
+		if source.id != "" {
 			var err error
-			reader, err = openBoundaryRaw(ctx, source.path)
+			m, err = capture.LoadManifest(s.cas, source.id)
 			if err != nil {
 				return nil, err
 			}
-			cost += int64(reader.manifest.Bytes)
+			cost += int64(m.Bytes)
 		}
 		if source.json {
 			if !jsonStarted {
@@ -272,14 +271,11 @@ func buildBoundaryLayout(ctx context.Context, sources []boundaryReadableSource, 
 			return nil, errors.New("grouped readable boundary exceeds display limit")
 		}
 		addText(source.text)
-		if reader == nil {
-			continue
-		}
-		bytes += int64(reader.manifest.Bytes)
+		bytes += int64(m.Bytes)
 		// Index each chunk separately so paging is O(log(chunks)+requested chunks),
 		// with no repeated scans of preceding captures or manifests.
-		for _, chunk := range reader.manifest.Chunks {
-			layout.parts = append(layout.parts, boundaryLayoutPart{start: layout.chars, end: layout.chars + chunk.Chars, chunk: chunk, root: reader.root})
+		for _, chunk := range m.Chunks {
+			layout.parts = append(layout.parts, boundaryLayoutPart{start: layout.chars, end: layout.chars + chunk.Chars, chunk: chunk})
 			layout.chars += chunk.Chars
 		}
 	}
@@ -296,11 +292,11 @@ func (s *Store) boundaryReadablePage(ctx context.Context, id int64, offset, limi
 	if err != nil {
 		return "", 0, err
 	}
-	text, err := layout.page(ctx, offset, limit)
+	text, err := s.readLayout(ctx, layout, offset, limit)
 	return text, layout.chars, err
 }
 
-func (layout *boundaryLayout) page(ctx context.Context, offset, limit int) (string, error) {
+func (s *Store) readLayout(ctx context.Context, layout *boundaryLayout, offset, limit int) (string, error) {
 	var out strings.Builder
 	first := sort.Search(len(layout.parts), func(i int) bool { return layout.parts[i].end > offset })
 	for i := first; i < len(layout.parts) && layout.parts[i].start < offset+limit; i++ {
@@ -311,19 +307,22 @@ func (layout *boundaryLayout) page(ctx context.Context, offset, limit int) (stri
 			out.WriteString(string([]rune(part.text)[start:end]))
 			continue
 		}
-		data, err := readBoundaryChunk(ctx, part.root, part.chunk)
+		data, err := s.readBoundaryChunk(ctx, part.chunk)
 		if err != nil {
 			return "", err
 		}
-		out.WriteString(string([]rune(string(data))[start:end]))
+		if start == 0 && end == part.chunk.Chars {
+			out.Write(data)
+		} else {
+			out.WriteString(string([]rune(string(data))[start:end]))
+		}
 	}
 	return out.String(), ctx.Err()
 }
 
 // BoundaryExpandedPage pages the complete readable structure of the selected
 // request-attempt snapshot followed by separately labeled, prettified native
-// JSON documents. Old captures lacking expanded/JSON artifacts use their saved
-// readable artifact and an explicit unavailable-JSON notice.
+// JSON documents when available.
 func (s *Store) BoundaryExpandedPage(ctx context.Context, id int64, offset, limit int) (InspectionPage, error) {
 	page := InspectionPage{ID: id, Offset: offset, Limit: limit, Kind: "status", Type: "presentation_stream"}
 	if id <= 0 || offset < 0 || limit < 1 || limit > InspectionPageChars {
@@ -351,21 +350,5 @@ func (s *Store) boundaryGroupAll(ctx context.Context, id int64) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	return layout.all(ctx)
-}
-
-func (layout *boundaryLayout) all(ctx context.Context) (string, error) {
-	var out strings.Builder
-	for _, part := range layout.parts {
-		if part.text != "" {
-			out.WriteString(part.text)
-			continue
-		}
-		data, err := readBoundaryChunk(ctx, part.root, part.chunk)
-		if err != nil {
-			return "", err
-		}
-		out.Write(data)
-	}
-	return out.String(), ctx.Err()
+	return s.readLayout(ctx, layout, 0, layout.chars)
 }

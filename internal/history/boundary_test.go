@@ -27,7 +27,7 @@ func TestStorageBoundary(t *testing.T) {
 				return err
 			}
 			rel = filepath.ToSlash(rel)
-			storage := strings.HasPrefix(rel, "internal/history/")
+			storage := strings.HasPrefix(rel, "internal/history/") || strings.HasPrefix(rel, "internal/cas/") || strings.HasPrefix(rel, "internal/sqlitefile/")
 			testHelper := strings.HasPrefix(rel, "internal/historytest/")
 			file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
 			if err != nil {
@@ -42,7 +42,7 @@ func TestStorageBoundary(t *testing.T) {
 				case name == "ttc/internal/historytest":
 					t.Errorf("%s: production code must not import the history test helper", rel)
 				case !storage && !testHelper && (name == "database/sql" || strings.HasPrefix(name, "modernc.org/sqlite")):
-					t.Errorf("%s: SQL access belongs in internal/history", rel)
+					t.Errorf("%s: SQL access belongs in the storage packages", rel)
 				}
 			}
 			return nil

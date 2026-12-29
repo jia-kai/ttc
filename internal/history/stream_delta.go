@@ -1,117 +1,143 @@
 package history
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
+	"ttc/internal/cas"
+	"ttc/internal/history/capture"
 	"ttc/internal/llm"
 	"ttc/internal/messagestream"
 	"ttc/internal/render"
 )
 
-// boundaryItemRef contains provider-owned labels, hashes and immutable artifacts.
-// History never extracts or interprets native request members.
-type boundaryItemRef struct {
-	Section  string `json:"section"`
-	Name     string `json:"name"`
-	Hash     string `json:"hash"`
-	Readable string `json:"readable"`
-	Expanded string `json:"expanded"`
-	JSON     string `json:"json"`
-}
 type preparedItem struct {
-	ref                        boundaryItemRef
-	readable, expanded, native rawManifest
+	ref                        capture.Item
+	readable, expanded, native capture.Manifest
 }
+
 type boundaryBase struct {
 	Header  int64 `json:"header"`
 	Request int64 `json:"request"`
 	Attempt int   `json:"attempt"`
 }
 
-func (s *Store) prepareBoundaryItems(items []llm.InspectionItem, p *PreparedBoundary) error {
-	refs := make([]boundaryItemRef, 0, len(items))
-	p.items = make([]preparedItem, 0, len(items))
-	for _, item := range items {
-		if len(item.Hash) != 64 || len(item.JSON) == 0 {
-			return errors.New("inspection item requires a SHA-256 hash and native JSON")
-		}
-		key := boundaryItemKey{lineage: p.lineage, hash: item.Hash, section: item.Section, name: item.Name, version: render.InspectionVersion}
-		if cached, ok := s.boundaryItems.get(key); ok {
-			refs = append(refs, cached.ref)
-			p.items = append(p.items, cached)
-			continue
-		}
-		if !json.Valid(item.JSON) {
-			return errors.New("inspection item requires a hash and valid native JSON")
-		}
-		doc := llm.InspectionDocument{Sections: []llm.InspectionSection{{Title: item.Section, Fields: []llm.InspectionField{{Name: item.Name, Value: item.Value}}}}}
-		pi := preparedItem{ref: boundaryItemRef{Section: item.Section, Name: item.Name, Hash: item.Hash}}
-		artifacts := []struct {
-			data     []byte
-			path     *string
-			manifest *rawManifest
-		}{
-			{[]byte(render.Inspection(doc) + "\n\n"), &pi.ref.Readable, &pi.readable},
-			{[]byte(render.InspectionExpanded(doc) + "\n\n"), &pi.ref.Expanded, &pi.expanded},
-			{prettyBoundaryJSON(item.JSON, boundaryArtifactBytes), &pi.ref.JSON, &pi.native},
-		}
-		for _, a := range artifacts {
-			path, err := s.boundaryArtifactInLineage(p.lineage, a.data)
-			if err != nil {
-				return err
-			}
-			*a.path = path
-			r, err := openBoundaryRaw(context.Background(), path)
-			if err != nil {
-				return err
-			}
-			*a.manifest = r.manifest
-		}
-		s.boundaryItems.put(key, pi)
-		refs = append(refs, pi.ref)
-		p.items = append(p.items, pi)
+func prepareItem(w cas.Writer, item llm.InspectionItem) (preparedItem, error) {
+	var pi preparedItem
+	if !json.Valid(item.JSON) {
+		return pi, errors.New("inspection item requires valid native JSON")
 	}
-	b, err := json.Marshal(refs)
+	pi.ref = capture.Item{Section: item.Section, Name: item.Name, Hash: item.Hash}
+	doc := llm.InspectionDocument{Sections: []llm.InspectionSection{{Title: item.Section, Fields: []llm.InspectionField{{Name: item.Name, Value: item.Value}}}}}
+	save := func(data []byte, m *capture.Manifest, id *string) error {
+		var err error
+		*m, err = boundaryChunks(w, data)
+		if err != nil {
+			return err
+		}
+		*id, err = capture.SaveManifest(w, *m)
+		return err
+	}
+	if err := save([]byte(render.Inspection(doc)+"\n\n"), &pi.readable, &pi.ref.Readable); err != nil {
+		return pi, err
+	}
+	if err := save([]byte(render.InspectionExpanded(doc)+"\n\n"), &pi.expanded, &pi.ref.Expanded); err != nil {
+		return pi, err
+	}
+	err := save(prettyBoundaryJSON(item.JSON, boundaryArtifactBytes), &pi.native, &pi.ref.JSON)
+	return pi, err
+}
+
+// A composed view shares the item's immutable chunks. Its own manifest
+// authenticates their order; it has no separate whole-body hash.
+func appendProjection(dst *capture.Manifest, part capture.Manifest) {
+	dst.Bytes += part.Bytes
+	dst.Chars += part.Chars
+	dst.Chunks = append(dst.Chunks, part.Chunks...)
+}
+
+func (s *Store) prepareRequestItems(tip int64, payload []byte, items []llm.InspectionItem, p *PreparedBoundary) error {
+	header, unchanged, err := s.requestDelta(tip, items, p)
 	if err != nil {
 		return err
 	}
-	if len(b) > 16<<20 {
-		return errors.New("ordered inspection item references exceed 16 MiB")
-	}
-	p.itemRefs, err = s.artifactInLineage(p.lineage, "boundaryitems", b)
-	return err
-}
-
-// composeBoundary joins authenticated chunk metadata only. Item formatting and
-// chunk creation have already happened outside routing/publication locks.
-func (s *Store) composeBoundary(lineage string, prefix string, parts []rawManifest) (string, error) {
-	m := rawManifest{}
-	if prefix != "" {
-		path, err := s.boundaryArtifactInLineage(lineage, []byte(prefix))
+	cache := &s.boundaryItems
+	return cache.batch(s.cas, func(w cas.Writer) error {
+		var err error
+		p.raw, err = boundaryArtifact(w, payload)
 		if err != nil {
-			return "", err
+			return err
 		}
-		r, err := openBoundaryRaw(context.Background(), path)
+		prefix, err := boundaryChunks(w, []byte(header))
 		if err != nil {
-			return "", err
+			return err
 		}
-		m = r.manifest
-		m.Hash = ""
-	}
-	for _, part := range parts {
-		m.Bytes += part.Bytes
-		m.Chars += part.Chars
-		m.Chunks = append(m.Chunks, part.Chunks...)
-	}
-	if int64(m.Bytes) > boundaryArtifactBytes {
-		return "", errors.New("composed boundary exceeds display limit")
-	}
-	return s.saveBoundaryManifestInLineage(lineage, m)
+		var compact, expanded, native, separator capture.Manifest
+		appendProjection(&compact, prefix)
+		appendProjection(&expanded, prefix)
+		refs := make([]capture.Item, len(items))
+		for i, item := range items {
+			key := boundaryItemKey{hash: item.Hash, section: item.Section, name: item.Name, version: render.InspectionVersion}
+			pi, ok := cache.entries[key]
+			if !ok {
+				pi, err = prepareItem(w, item)
+				if err != nil {
+					return err
+				}
+				// Do not evict the entire prefix on each oversized list.
+				if i < boundaryItemCacheEntries {
+					cache.put(key, pi)
+				}
+			}
+			refs[i] = pi.ref
+			if unchanged[i] {
+				continue
+			}
+			appendProjection(&compact, pi.readable)
+			appendProjection(&expanded, pi.expanded)
+			if int64(max(compact.Bytes, expanded.Bytes)) > boundaryArtifactBytes {
+				return errors.New("composed boundary exceeds display limit")
+			}
+			// Item documents are separate JSON values, never a synthetic request.
+			if int64(native.Bytes) > boundaryArtifactBytes {
+				continue
+			}
+			if native.Bytes != 0 {
+				if separator.Bytes == 0 {
+					separator, err = boundaryChunks(w, []byte("\n\n"))
+					if err != nil {
+						return err
+					}
+				}
+				appendProjection(&native, separator)
+			}
+			appendProjection(&native, pi.native)
+		}
+		p.itemRefs, err = capture.SaveItems(itemTreeWriter{w, cache}, refs)
+		if err != nil {
+			return err
+		}
+		p.readable, err = capture.SaveManifest(w, compact)
+		if err != nil {
+			return err
+		}
+		p.expanded, err = capture.SaveManifest(w, expanded)
+		if err != nil {
+			return err
+		}
+		switch {
+		case native.Bytes == 0:
+			p.deltaEmpty = true
+		case int64(native.Bytes) > boundaryArtifactBytes:
+			p.prettyJSON, err = boundaryArtifact(w, []byte("Delta-item JSON omitted: formatted items exceed the display limit. Press R for exact raw captures."))
+		default:
+			p.prettyJSON, err = capture.SaveManifest(w, native)
+		}
+		return err
+	})
 }
 
 // boundaryNearestBase stops recursion at the first matching header, without
@@ -122,68 +148,56 @@ const boundaryNearestBase = `WITH RECURSIVE scope(actor,purpose) AS (VALUES(?,?)
 
 const baseHeaderMatch = `CASE WHEN e.kind='status' AND e.actor_id=(SELECT actor FROM scope) THEN coalesce(json_extract(e.content_json,'$.type')='presentation_stream' AND json_extract(e.content_json,'$.direction')='request' AND json_extract(e.content_json,'$.purpose')=(SELECT purpose FROM scope),0) ELSE 0 END`
 
-func (s *Store) prepareRequestDelta(tip int64, p *PreparedBoundary) error {
+// Read only the previous ordered hashes before entering the CAS write batch.
+// Publication rechecks the selected base against the current session tip.
+func (s *Store) requestDelta(tip int64, items []llm.InspectionItem, p *PreparedBoundary) (string, []bool, error) {
 	var baseJSON []byte
-	var base boundaryRecord
-	var baseID int64
-	err := s.db.QueryRow(boundaryNearestBase+`SELECT e.id,e.content_json FROM ancestry a JOIN entries e ON e.id=a.id WHERE a.matched LIMIT 1`, p.actor, p.purpose, tip).Scan(&baseID, &baseJSON)
+	err := s.db.QueryRow(boundaryNearestBase+`SELECT e.id,e.content_json FROM ancestry a JOIN entries e ON e.id=a.id WHERE a.matched LIMIT 1`, p.actor, p.purpose, tip).Scan(&p.baseID, &baseJSON)
 	if err != nil && err != sql.ErrNoRows {
-		return err
+		return "", nil, err
 	}
-	r := &boundaryRecord{Items: p.itemRefs}
-	if err == nil {
-		if err = json.Unmarshal(baseJSON, &base); err != nil {
-			return err
-		}
-		r.Base = &boundaryBase{Header: baseID, Request: base.Request, Attempt: base.Attempt}
-	}
-	p.baseID = baseID
-	defer func() {
-		p.readable, p.expanded, p.prettyJSON = r.Readable, r.Expanded, r.JSON
-		p.base, p.deltaEmpty = r.Base, r.DeltaEmpty
-	}()
-	r.Items = p.itemRefs
 	reason := "First request baseline"
-	var previous []boundaryItemRef
-	if baseID != 0 {
+	var previous []string
+	if err == nil {
+		var base boundaryRecord
+		if err = json.Unmarshal(baseJSON, &base); err != nil {
+			return "", nil, err
+		}
+		p.base = &boundaryBase{Header: p.baseID, Request: base.Request, Attempt: base.Attempt}
 		if base.Items == "" {
 			reason = "Baseline reset: previous capture has no item references"
 		} else {
-			b, err := readBoundaryCAS(base.Items, 16<<20)
+			previous, err = capture.LoadHashes(s.cas, base.Items)
 			if err != nil {
-				return err
-			}
-			if err = json.Unmarshal(b, &previous); err != nil {
-				return err
+				return "", nil, err
 			}
 			reason = ""
 		}
 	}
-	oldHashes := make([]string, len(previous))
-	newHashes := make([]string, len(p.items))
-	for i, item := range previous {
-		oldHashes[i] = item.Hash
-	}
-	for i, item := range p.items {
-		newHashes[i] = item.ref.Hash
+	newHashes := make([]string, len(items))
+	for i, item := range items {
+		if !cas.ValidID(item.Hash) || len(item.JSON) == 0 {
+			return "", nil, errors.New("inspection item requires a SHA-256 hash and native JSON")
+		}
+		newHashes[i] = item.Hash
 	}
 	var matches []messagestream.Match
 	if reason == "" {
 		var complete bool
-		matches, complete = messagestream.DiffHashes(oldHashes, newHashes)
+		matches, complete = messagestream.DiffHashes(previous, newHashes)
 		if !complete {
 			reason = "Baseline reset: item diff work/memory budget exceeded"
 		}
 	}
-	newSame := make([]bool, len(p.items))
+	unchanged := make([]bool, len(items))
 	for _, m := range matches {
-		newSame[m.Current] = true
+		unchanged[m.Current] = true
 	}
 	var header strings.Builder
-	if r.Base != nil {
-		fmt.Fprintf(&header, "Base: request #%d · attempt %d\n", r.Base.Request, r.Base.Attempt)
+	if p.base != nil {
+		fmt.Fprintf(&header, "Base: request #%d · attempt %d\n", p.base.Request, p.base.Attempt)
 	}
-	added := len(p.items) - len(matches)
+	added := len(items) - len(matches)
 	removed := len(previous) - len(matches)
 	if reason != "" {
 		header.WriteString(reason + "\n")
@@ -196,52 +210,5 @@ func (s *Store) prepareRequestDelta(tip int64, p *PreparedBoundary) error {
 	if reason == "" && removed > 0 {
 		fmt.Fprintf(&header, "Removed: %d items; original content remains in the base request.\n", removed)
 	}
-	var compact, expanded, native []rawManifest
-	for i, item := range p.items {
-		if !newSame[i] {
-			compact = append(compact, item.readable)
-			expanded = append(expanded, item.expanded)
-			native = append(native, item.native)
-		}
-	}
-	r.Readable, err = s.composeBoundary(p.lineage, header.String(), compact)
-	if err != nil {
-		return err
-	}
-	r.Expanded, err = s.composeBoundary(p.lineage, header.String(), expanded)
-	if err != nil {
-		return err
-	}
-	// Item documents remain separate native JSON values, never a synthetic full
-	// request. A newline separates adjacent documents while preserving each item.
-	if len(native) == 0 {
-		r.JSON = ""
-		r.DeltaEmpty = true
-		return nil
-	}
-	separatorPath, err := s.boundaryArtifactInLineage(p.lineage, []byte("\n\n"))
-	if err != nil {
-		return err
-	}
-	separator, err := openBoundaryRaw(context.Background(), separatorPath)
-	if err != nil {
-		return err
-	}
-	separated := make([]rawManifest, 0, len(native)*2)
-	for i, m := range native {
-		if i > 0 {
-			separated = append(separated, separator.manifest)
-		}
-		separated = append(separated, m)
-	}
-	nativeBytes := int64(0)
-	for _, m := range separated {
-		nativeBytes += int64(m.Bytes)
-	}
-	if nativeBytes > boundaryArtifactBytes {
-		r.JSON, err = s.boundaryArtifactInLineage(p.lineage, []byte("Delta-item JSON omitted: formatted items exceed the display limit. Press R for exact raw captures."))
-		return err
-	}
-	r.JSON, err = s.composeBoundary(p.lineage, "", separated)
-	return err
+	return header.String(), unchanged, nil
 }

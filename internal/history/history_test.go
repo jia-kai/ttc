@@ -58,10 +58,7 @@ func TestSessionsFiltersWorkspaceBeforeLimit(t *testing.T) {
 
 func TestExportPreservesInstructionSnapshotBytes(t *testing.T) {
 	s, v, turn, request := historyFixture(t)
-	lineage := filepath.Join(s.Root, "lineages", v.LineageID) + string(filepath.Separator)
-	// A path made relative in archive Markdown must remain exact in instructions.
-	const prefix = "Read from "
-	original := prefix + lineage + "workspace.txt.\n"
+	original := "Read from " + filepath.Join(s.Root, "workspace.txt") + ".\n"
 	id, err := s.RecordSystemPrompt(v.ID, turn, "main", request, original)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +67,7 @@ func TestExportPreservesInstructionSnapshotBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var status struct{ Path string }
+	var status promptRecord
 	if err := json.Unmarshal(entry.Content, &status); err != nil {
 		t.Fatal(err)
 	}
@@ -78,11 +75,7 @@ func TestExportPreservesInstructionSnapshotBytes(t *testing.T) {
 	if err = s.Export(v.ID, export); err != nil {
 		t.Fatal(err)
 	}
-	rel, err := filepath.Rel(lineage, status.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(filepath.Join(export+".assets", rel))
+	got, err := os.ReadFile(filepath.Join(export+".assets", "prompts", status.ObjectID))
 	if err != nil || string(got) != original {
 		t.Fatalf("exported instructions: got %q, want %q: %v", got, original, err)
 	}
@@ -301,7 +294,9 @@ func TestContinuationRebasesRetainedUndoWithoutArchiveDependency(t *testing.T) {
 	if e != nil || !old.ReadOnly {
 		t.Fatal(old, e)
 	}
-	os.Remove(archive)
+	if err := os.Remove(archive.Path); err != nil {
+		t.Fatal(err)
+	}
 	if _, e = s.Load(continuation.ID); e != nil {
 		t.Fatal("missing optional archive prevented load", e)
 	}

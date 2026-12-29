@@ -1,86 +1,78 @@
 package history
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
+	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"syscall"
+	"strings"
 
-	"ttc/internal/llm"
+	"ttc/internal/cas"
+	"ttc/internal/history/archive"
 	"ttc/internal/privatefile"
-	"ttc/internal/prompts"
 )
 
-func archiveMessageJSONL(actor string, messages []llm.Message, uncommitted bool) ([]byte, error) {
-	var exact bytes.Buffer
-	encoder := json.NewEncoder(&exact)
-	for _, message := range messages {
-		if err := encoder.Encode(struct {
-			Actor       string      `json:"actor"`
-			Message     llm.Message `json:"message"`
-			Uncommitted bool        `json:"uncommitted,omitempty"`
-		}{actor, message, uncommitted}); err != nil {
-			return nil, err
+// TranscriptArchive identifies an immutable child failure archive. Path is the
+// readable Markdown copy; its exact companion is Path + ".jsonl".
+type TranscriptArchive struct {
+	Path, MarkdownID, JSONLID string
+}
+
+func (s *Store) writeArchive(text, exact []byte) (TranscriptArchive, error) {
+	var a TranscriptArchive
+	err := s.cas.Batch(func(w cas.Writer) error {
+		var err error
+		if a.MarkdownID, err = w.Put(text); err != nil {
+			return err
 		}
-	}
-	return exact.Bytes(), nil
-}
-
-func filepathHash(path string) (string, error) {
-	f, e := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
-	if e != nil {
-		return "", e
-	}
-	defer f.Close()
-	info, e := f.Stat()
-	if e != nil {
-		return "", e
-	}
-	if !info.Mode().IsRegular() {
-		return "", errors.New(prompts.HistoryCompactionArchiveRegularFile)
-	}
-	h := sha256.New()
-	if _, e = io.Copy(h, f); e != nil {
-		return "", e
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func (s *Store) writeArchive(session string, text, exact []byte) (string, error) {
-	v, err := s.Session(session)
+		a.JSONLID, err = w.Put(exact)
+		return err
+	})
 	if err != nil {
-		return "", err
+		return TranscriptArchive{}, err
 	}
-	hash := sha256.New()
-	hash.Write(text)
-	hash.Write(exact)
-	dir := filepath.Join(s.Root, "lineages", v.LineageID, "compactions")
+	a.Path, err = archive.Materialize(s.Root, a.MarkdownID, a.JSONLID, text, exact)
+	if err != nil {
+		return TranscriptArchive{}, err
+	}
+	return a, nil
+}
+
+// sweepTranscripts removes expired copies and incomplete publications under the
+// exclusive maintenance lock. Never derive a deletion target from saved paths.
+func (s *Store) sweepTranscripts(ctx context.Context, live map[string]bool) error {
+	dir := filepath.Join(s.Root, "transcripts")
+	if _, err := os.Lstat(dir); os.IsNotExist(err) {
+		return nil
+	}
 	if err := privatefile.PrivateDir(dir); err != nil {
-		return "", err
+		return err
 	}
-	path := filepath.Join(dir, fmt.Sprintf("%x.md", hash.Sum(nil)))
-	for _, file := range []struct {
-		path string
-		data []byte
-	}{{path, text}, {path + ".jsonl", exact}} {
-		if actual, err := filepathHash(file.path); err == nil {
-			expected := sha256.Sum256(file.data)
-			if actual != fmt.Sprintf("%x", expected) {
-				return "", errors.New(prompts.HistoryArchiveConflict)
-			}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	files, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := strings.TrimSuffix(file.Name(), ".jsonl")
+		if live[name] || !file.Type().IsRegular() {
 			continue
-		} else if !os.IsNotExist(err) {
-			return "", err
 		}
-		if err := privatefile.AtomicFile(file.path, file.data, 0600); err != nil {
-			return "", err
+		stem, ok := strings.CutSuffix(name, ".md")
+		md, exact, _ := strings.Cut(stem, "-")
+		if !ok || !cas.ValidID(md) || !cas.ValidID(exact) {
+			continue
+		}
+		if err := root.Remove(file.Name()); err != nil {
+			return err
 		}
 	}
-	return path, nil
+	return nil
 }

@@ -4,23 +4,22 @@ package history
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	_ "embed"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"ttc/internal/cas"
 	ctxmgr "ttc/internal/context"
 	"ttc/internal/filelock"
 	"ttc/internal/history/migrate"
@@ -29,9 +28,9 @@ import (
 	"ttc/internal/prompts"
 	"ttc/internal/render"
 	"ttc/internal/resultdelivery"
+	"ttc/internal/sqlitefile"
 
 	"golang.org/x/sys/unix"
-	_ "modernc.org/sqlite"
 )
 
 //go:embed schema.sql
@@ -42,6 +41,8 @@ const schemaVersion = migrate.CurrentVersion
 // Store serializes commits; callers must close it after stopping runtime workers.
 type Store struct {
 	db              *sql.DB
+	cas             *cas.Store
+	gcGeneration    atomic.Uint64 // Invalidates prepared, unpublished inspection objects after a sweep.
 	Root            string
 	mu              sync.Mutex
 	useLock         *os.File            // Shared until Close; startup migration holds it exclusively.
@@ -81,11 +82,8 @@ func Open(root string) (*Store, error) {
 	return OpenWithProgress(root, nil)
 }
 
-// OpenWithProgress opens history like Open, reporting supported schema upgrades
-// synchronously when report is non-nil. Reports describe work within an uncommitted
-// transaction; only a successful return confirms the upgraded store is ready.
-// Empty and current-version stores emit no progress. The callback must not use
-// the store being opened, and library code does not print progress itself.
+// OpenWithProgress reports migration phases synchronously. Only a successful
+// return confirms both databases and their managed objects are ready for use.
 func OpenWithProgress(root string, report func(migrate.Progress)) (*Store, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -112,45 +110,64 @@ func OpenWithProgress(root string, report func(migrate.Progress)) (*Store, error
 		return nil, err
 	}
 	s := &Store{db: db, Root: root}
-	var version int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if version != 0 && (version < migrate.MinimumVersion || version > schemaVersion) {
-		db.Close()
-		return nil, fmt.Errorf("incompatible history schema %d (support %d–%d)", version, migrate.MinimumVersion, schemaVersion)
-	}
-	usePath := filepath.Join(root, "history-use.lock")
-	if version == schemaVersion {
-		s.useLock, err = filelock.AcquireShared(ctx, usePath)
-	} else {
-		s.useLock, err = filelock.Acquire(ctx, usePath)
-	}
-	if err != nil {
-		db.Close()
-		if version == schemaVersion {
-			return nil, fmt.Errorf("history maintenance in progress; retry when finished: %w", err)
-		}
-		return nil, fmt.Errorf("upgrade history: stop all TTC instances sharing this data directory: %w", err)
-	}
-	if _, err = db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+	if err := s.initialize(ctx, report); err != nil {
 		s.Close()
 		return nil, err
 	}
-	if version == schemaVersion {
-		return s, nil
+	return s, nil
+}
+
+// initialize runs under the startup lock. The deadline applies to lock
+// acquisition, not to the potentially much longer migration itself.
+func (s *Store) initialize(ctx context.Context, report func(migrate.Progress)) error {
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
 	}
-	err = s.transact(func(tx *sql.Tx) error {
-		var version int
-		if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+	if version != 0 && (version < migrate.MinimumVersion || version > schemaVersion) {
+		return fmt.Errorf("incompatible history schema %d (support %d–%d)", version, migrate.MinimumVersion, schemaVersion)
+	}
+	initializeCAS, err := cas.NeedsUpgrade(s.Root)
+	if err != nil {
+		return err
+	}
+	exclusive := version != schemaVersion
+	if !exclusive {
+		if initializeCAS {
+			return errors.New("missing or empty cas.sqlite for existing history; restore the artifact database and objects from the same backup")
+		}
+		exclusive, err = migrate.PendingCleanup(s.db)
+		if err != nil {
 			return err
 		}
+	}
+	usePath := filepath.Join(s.Root, "history-use.lock")
+	if exclusive {
+		s.useLock, err = filelock.Acquire(ctx, usePath)
+		if err != nil {
+			return fmt.Errorf("upgrade history: stop all TTC instances sharing this data directory: %w", err)
+		}
+	} else {
+		s.useLock, err = filelock.AcquireShared(ctx, usePath)
+		if err != nil {
+			return fmt.Errorf("history maintenance in progress; retry when finished: %w", err)
+		}
+	}
+	if _, err = s.db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		return err
+	}
+	if s.cas, err = cas.Open(s.Root); err != nil {
+		return fmt.Errorf("open artifact store: %w", err)
+	}
+	if !exclusive {
+		return nil
+	}
+	err = s.transact(func(tx *sql.Tx) error {
 		if version == schemaVersion {
 			return nil
 		}
 		if version != 0 {
-			return migrate.Apply(tx, report)
+			return migrate.Apply(tx, report, s.Root, s.cas)
 		}
 		var nonempty bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')").Scan(&nonempty); err != nil {
@@ -163,55 +180,21 @@ func OpenWithProgress(root string, report func(migrate.Progress)) (*Store, error
 		return err
 	})
 	if err != nil {
-		db.Close()
-		s.useLock.Close()
-		return nil, err
+		return err
+	}
+	if err := migrate.Cleanup(s.db, s.Root); err != nil {
+		return err
 	}
 	// Keep the initialization lock held while downgrading, so no cooperating
 	// opener can race the schema decision or slip in a different upgrade.
 	if err := unix.Flock(int(s.useLock.Fd()), unix.LOCK_SH); err != nil {
-		s.Close()
-		return nil, fmt.Errorf("hold history lifetime lock: %w", err)
+		return fmt.Errorf("hold history lifetime lock: %w", err)
 	}
-	return s, nil
+	return nil
 }
 
-// openDatabase uses immediate transactions to serialize short commits across processes.
 func openDatabase(root string) (*sql.DB, error) {
-	path := filepath.Join(root, "history.sqlite")
-	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-		info, err := os.Lstat(path + suffix)
-		if err == nil && !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("history.sqlite%s must be a regular file, not a symlink", suffix)
-		}
-		if err != nil && !os.IsNotExist(err) {
-			return nil, fmt.Errorf("stat history.sqlite%s: %w", suffix, err)
-		}
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
-	if err != nil {
-		return nil, err
-	}
-	err = f.Chmod(0600)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return nil, err
-	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_txlock=immediate"}
-	db, err := sql.Open("sqlite", uri.String())
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	for _, q := range []string{"PRAGMA busy_timeout=5000", "PRAGMA foreign_keys=ON", "PRAGMA synchronous=FULL"} {
-		if _, err = db.Exec(q); err != nil {
-			db.Close()
-			return nil, err
-		}
-	}
-	return db, nil
+	return sqlitefile.Open(filepath.Join(root, "history.sqlite"))
 }
 
 // Close closes history after runtime workers and maintenance have stopped.
@@ -219,6 +202,9 @@ func openDatabase(root string) (*sql.DB, error) {
 // that temporarily converts the lifetime lock to exclusive use.
 func (s *Store) Close() error {
 	err := s.db.Close()
+	if s.cas != nil {
+		err = errors.Join(err, s.cas.Close())
+	}
 	if s.useLock != nil {
 		err = errors.Join(err, s.useLock.Close())
 		s.useLock = nil
@@ -830,43 +816,18 @@ func (s *Store) CallResult(session, turn, actor, call string, result json.RawMes
 	return entry, err
 }
 
-// Artifact durably saves immutable private bytes under the session's lineage.
-func (s *Store) Artifact(session, category string, data []byte) (string, error) {
-	v, e := s.Session(session)
-	if e != nil {
-		return "", e
-	}
-	return s.artifactInLineage(v.LineageID, category, data)
-}
-
-// artifactInLineage avoids a database lookup while publishing prepared metadata
-// inside a transaction. Callers must have validated the session lineage.
-func (s *Store) artifactInLineage(lineage, category string, data []byte) (string, error) {
-	if strings.ContainsAny(category, "/\\.") {
-		return "", errors.New(prompts.HistoryArtifactCategory)
-	}
-	dir := filepath.Join(s.Root, "lineages", lineage, category)
-	if e := privatefile.PrivateDir(dir); e != nil {
-		return "", e
-	}
-	h := sha256.Sum256(data)
-	p := filepath.Join(dir, hex.EncodeToString(h[:]))
-	if old, e := readArtifact(p, int64(len(data))); e == nil {
-		if sha256.Sum256(old) != h {
-			return "", errors.New(prompts.HistoryArtifactConflict)
-		}
-		return p, nil
-	} else if !os.IsNotExist(e) {
-		return "", fmt.Errorf(prompts.HistoryArtifactRead, e)
-	}
-	if e := privatefile.AtomicFile(p, data, 0600); e != nil {
-		return "", e
-	}
-	return p, nil
-}
+// CAS stores immutable objects for this history. Its lifetime is owned by Store.
+func (s *Store) CAS() cas.Objects { return s.cas }
 
 // Ping validates storage availability with cancellation.
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
+
+type promptRecord struct {
+	Type      string `json:"type"`
+	RequestID int64  `json:"request_id"`
+	ObjectID  string `json:"object_id"`
+	Label     string `json:"label"`
+}
 
 // RecordSystemPrompt stores the exact instruction snapshot as an inspectable UI
 // entry without clearing redo: an instruction refresh is not a user action.
@@ -875,11 +836,11 @@ func (s *Store) RecordSystemPrompt(session, turn, actor string, request int64, p
 	if len(prompt) > instructionSnapshotBytes {
 		return 0, errors.New(prompts.HistorySystemPromptTooLarge)
 	}
-	path, e := s.Artifact(session, "prompts", []byte(prompt))
+	objectID, e := s.cas.Put([]byte(prompt))
 	if e != nil {
 		return 0, e
 	}
-	content, e := json.Marshal(map[string]any{"type": "system_prompt", "request_id": request, "path": path, "label": "System prompt · inspect"})
+	content, e := json.Marshal(promptRecord{Type: "system_prompt", RequestID: request, ObjectID: objectID, Label: "System prompt · inspect"})
 	if e != nil {
 		return 0, e
 	}

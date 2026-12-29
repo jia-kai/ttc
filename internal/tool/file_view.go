@@ -5,10 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+	"ttc/internal/cas"
 	"ttc/internal/prompts"
 	"ttc/internal/render"
 	"ttc/internal/workspace"
@@ -23,7 +27,7 @@ type fileResult struct {
 
 // mutationResult preserves actual filesystem effects even when recording history
 // failed. A committed ID is not evidence that a particular path was applied.
-func mutationResult(ctx context.Context, value any, res workspace.Result, err error, patch bool) (fileResult, error) {
+func mutationResult(ctx context.Context, blobs cas.Reader, value any, res workspace.Result, err error, patch bool) (fileResult, error) {
 	if err != nil {
 		applied, remaining := []string{}, []string{}
 		for _, change := range res.Changes {
@@ -59,7 +63,7 @@ func mutationResult(ctx context.Context, value any, res workspace.Result, err er
 			err = &Error{Code: code, Message: message, Details: details}
 		}
 	}
-	return presentFiles(ctx, value, res.Changes), err
+	return presentFiles(ctx, blobs, value, res.Changes), err
 }
 
 type diffCapture struct {
@@ -76,7 +80,43 @@ func (w *diffCapture) Write(p []byte) (int, error) {
 	return len(p), nil // Drain discarded output until the process exits or times out.
 }
 
-func presentFiles(ctx context.Context, value any, changes []workspace.PathChange) fileResult {
+// runDiff passes verified bytes to GNU diff without publishing a temporary
+// file. The first input comes from stdin and the second from an inherited fd.
+func runDiff(ctx context.Context, before, after []byte, output io.Writer, options ...string) error {
+	fd, err := unix.MemfdCreate("ttc-diff", unix.MFD_CLOEXEC)
+	if err != nil {
+		return err
+	}
+	file := os.NewFile(uintptr(fd), "ttc-diff")
+	defer file.Close()
+	if _, err := file.WriteAt(after, 0); err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, "diff", append(options, "--", "-", "/proc/self/fd/3")...)
+	cmd.ExtraFiles = []*os.File{file}
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	cmd.Stdin, cmd.Stdout = bytes.NewReader(before), output
+	cmd.WaitDelay = 100 * time.Millisecond
+	var exit *exec.ExitError
+	if err := cmd.Run(); err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1) {
+		return err
+	}
+	return nil
+}
+
+func mutationDiff(ctx context.Context, blobs cas.Reader, change workspace.PathChange, path string, output io.Writer) error {
+	before, err := change.Before.ReadSnapshot(blobs, workspace.MaxFileBytes)
+	if err != nil {
+		return err
+	}
+	after, err := change.After.ReadSnapshot(blobs, workspace.MaxFileBytes)
+	if err != nil {
+		return err
+	}
+	return runDiff(ctx, before, after, output, "-u", "--label", path, "--label", path)
+}
+
+func presentFiles(ctx context.Context, blobs cas.Reader, value any, changes []workspace.PathChange) fileResult {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	remaining := 256 << 10
@@ -88,25 +128,13 @@ func presentFiles(ctx context.Context, value any, changes []workspace.PathChange
 		}
 		path := render.Clean(change.Path)
 		detail.WriteString("### " + render.EscapeInline(path) + "\n\n")
-		before, after := "/dev/null", "/dev/null"
-		if change.Before.Exists {
-			before = change.Before.Blob
-		}
-		if change.After.Exists {
-			after = change.After.Blob
-		}
 		diff := ""
 		note := ""
 		if remaining == 0 || ctx.Err() != nil {
 			note = prompts.ToolDiffBudgetExhausted
 		} else {
 			capture := &diffCapture{remaining: &remaining}
-			cmd := exec.CommandContext(ctx, "diff", "-u", "--label", path, "--label", path, "--", before, after)
-			cmd.Stdout, cmd.Stderr = capture, capture
-			cmd.WaitDelay = 100 * time.Millisecond
-			err := cmd.Run()
-			var exit *exec.ExitError
-			if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1) {
+			if err := mutationDiff(ctx, blobs, change, path, capture); err != nil {
 				note = prompts.ToolDiffUnavailable + err.Error()
 			} else {
 				diff = render.Clean(capture.buffer.String())

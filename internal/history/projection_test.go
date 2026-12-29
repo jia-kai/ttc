@@ -145,7 +145,7 @@ func TestPureInspectionDoesNotMutateCanonicalMessage(t *testing.T) {
 }
 
 func TestPureInstructionAndJobInspectionMetadata(t *testing.T) {
-	data, err := decodePresentation(Entry{ID: 9, Actor: "main/child_fixture", Kind: "status", Content: json.RawMessage(`{"type":"system_prompt","path":"/not-opened-by-projection"}`)})
+	data, err := decodePresentation(Entry{ID: 9, Actor: "main/child_fixture", Kind: "status", Content: json.RawMessage(`{"type":"system_prompt","object_id":"not-loaded-by-projection"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}

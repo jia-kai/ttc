@@ -31,13 +31,9 @@ func assertChildFailureHandoff(t *testing.T, r *Runtime, result map[string]any, 
 	if path == "" || exactPath != path+".jsonl" || !strings.Contains(warning, path) || !strings.Contains(warning, exactPath) {
 		t.Fatal("missing durable transcript references", result)
 	}
-	session, err := r.Store.Session(r.Current())
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := filepath.Join(r.Store.Root, "lineages", session.LineageID)
+	root := filepath.Join(r.Store.Root, "transcripts")
 	if rel, err := filepath.Rel(root, path); err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
-		t.Fatal("transcript is not a lineage artifact", path, err)
+		t.Fatal("transcript is not a private export", path, err)
 	}
 	for _, name := range []string{path, exactPath} {
 		info, err := os.Stat(name)
@@ -229,11 +225,7 @@ func TestChildFailureHandoffExportFailureIsExplicit(t *testing.T) {
 	r.Emit = nil
 	r.Provider = &childProvider{stream: func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
 		// System instructions are already durable; block only transcript archive storage.
-		saved, err := r.Store.Session(r.Current())
-		if err != nil {
-			return err
-		}
-		path := filepath.Join(r.Store.Root, "lineages", saved.LineageID, "compactions")
+		path := filepath.Join(r.Store.Root, "transcripts")
 		if err := os.WriteFile(path, []byte("not a directory"), 0600); err != nil {
 			return err
 		}

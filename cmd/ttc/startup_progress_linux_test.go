@@ -102,6 +102,16 @@ func TestStartupProgressUpdates(t *testing.T) {
 	}
 }
 
+func TestArtifactMigrationProgressBar(t *testing.T) {
+	for _, width := range []int{0, 24, 40, 80} {
+		p, out, _ := testStartupProgress(width != 0, width)
+		p.migration(migrate.Progress{FromVersion: 17, ToVersion: 18, Phase: "import_artifacts", Completed: 5000000, Total: 10000000})
+		if !strings.Contains(out.String(), "[=") || !strings.Contains(out.String(), "]  50%") {
+			t.Fatalf("missing migration bar at width %d: %q", width, out.String())
+		}
+	}
+}
+
 func TestStartupProgressLifecycle(t *testing.T) {
 	for _, migration := range []bool{false, true} {
 		for _, failure := range []bool{false, true} {
@@ -122,7 +132,7 @@ func TestStartupProgressLifecycle(t *testing.T) {
 					t.Fatalf("migration steps share a line: %q", out.String())
 				}
 			} else {
-				for _, phase := range []string{"discovery", "indexes", "commit", "assets", "reclamation", "checkpoint", "vacuum", "statistics", "unknown"} {
+				for _, phase := range []string{"discovery", "indexes", "commit", "reclamation", "checkpoint", "vacuum", "cas-gc", "cas-mark", "cas-sweep", "statistics", "unknown"} {
 					p.maintenance(history.MaintenanceProgress{Phase: phase})
 				}
 				if strings.ContainsAny(out.String(), "%[]") || !strings.Contains(out.String(), "unknown ...") {

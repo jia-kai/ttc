@@ -71,10 +71,23 @@ func TestHostInspectionChanges(t *testing.T) {
 			case "mtime":
 				err = os.Chtimes(path, info.ModTime(), info.ModTime().Add(time.Hour))
 			case "ctime":
-				// Preserve content size, mode and mtime; ctime is the remaining signal.
+				// Preserve content size, mode and mtime. On a coarse clock the
+				// update may share the original tick, so require a real ctime change.
 				err = os.WriteFile(path, []byte("modified"), 0600)
-				if err == nil {
+				deadline := time.Now().Add(2 * time.Second)
+				for err == nil {
 					err = os.Chtimes(path, info.ModTime(), info.ModTime())
+					current, statErr := os.Stat(path)
+					if statErr != nil {
+						t.Fatal(statErr)
+					}
+					if current.Sys().(*syscall.Stat_t).Ctim != info.Sys().(*syscall.Stat_t).Ctim {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("fixture ctime did not advance")
+					}
+					time.Sleep(time.Millisecond)
 				}
 			case "nlink":
 				err = os.Link(path, path+".hardlink")

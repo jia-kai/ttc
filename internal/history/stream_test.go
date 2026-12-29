@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"ttc/internal/history/capture"
 	"ttc/internal/llm"
 	"ttc/internal/messagestream"
 )
@@ -218,18 +218,22 @@ func TestBoundaryArtifactsChunkDedupAndExactBytes(t *testing.T) {
 	one := `{"instructions":"a","input":[{"file_data":"` + string(data) + `"}]}`
 	two := strings.Replace(one, `"a"`, `"changed-length"`, 1)
 	first := recordStream(t, s, session, turn, "main", "context", one)
-	directory := filepath.Join(s.Root, "lineages", session.LineageID, "boundarychunks")
-	initial, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatal(err)
+	chunks := make(map[string]bool)
+	count := func(id int64) int {
+		t.Helper()
+		m, err := capture.LoadManifest(s.cas, deltaRecord(t, s, id).Raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range m.Chunks {
+			chunks[c.Hash] = true
+		}
+		return len(chunks)
 	}
+	initial := count(first[0].ID)
 	second := recordStream(t, s, session, turn, "main", "context", two)
-	final, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(final) > len(initial)+10 {
-		t.Fatal("chunks not shared", len(initial), len(final))
+	if final := count(second[0].ID); initial < 10 || final > initial+2 {
+		t.Fatal("chunks not shared", initial, final)
 	}
 	for i, want := range []string{one, two} {
 		id := first[0].ID
@@ -313,11 +317,11 @@ func TestLegacyBoundaryArtifactsGroupWithoutNativeReparse(t *testing.T) {
 	s, session, turn, request := historyFixture(t)
 	var header int64
 	for _, direction := range []string{"request", "change", "response", "outcome"} {
-		raw, err := s.boundaryArtifact(session.ID, []byte(`{"original":"`+direction+`"}`))
+		raw, err := boundaryArtifact(s.cas, []byte(`{"original":"`+direction+`"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
-		readable, err := s.boundaryArtifact(session.ID, []byte("saved legacy "+direction))
+		readable, err := boundaryArtifact(s.cas, []byte("saved legacy "+direction))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -341,7 +345,7 @@ func TestLegacyBoundaryArtifactsGroupWithoutNativeReparse(t *testing.T) {
 		t.Fatal(items, err)
 	}
 	page, err := s.InspectPage(context.Background(), items[0].Actions[0].Target, 0, InspectionPageChars)
-	if err != nil || page.Structured || !strings.Contains(page.Text, "saved legacy response") || strings.Contains(page.Text, "saved legacy change") || strings.Contains(page.Text, `"original"`) {
+	if err != nil || page.Structured || !strings.Contains(page.Text, "saved legacy response") || strings.Contains(page.Text, "saved legacy change") || strings.Contains(page.Text, `"original"`) || strings.Contains(page.Text, "Prettified") {
 		t.Fatal(page, err)
 	}
 	expanded, err := s.BoundaryExpandedPage(context.Background(), items[0].Revision, 0, InspectionPageChars)
@@ -488,7 +492,7 @@ func TestBoundaryReadableThenPrettifiedJSON(t *testing.T) {
 		}
 	}
 	for i, capture := range captures {
-		pretty, err := readBoundaryAll(ctx, capture.prettyJSON)
+		pretty, err := s.readBoundaryAll(ctx, capture.prettyJSON)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -561,22 +565,22 @@ func TestBoundaryAggregateJSONOverflowPreservesHumanView(t *testing.T) {
 	}
 	for _, expanded := range []bool{false, true} {
 		sources := boundaryReadableSources(details, expanded)
-		humanLayout, err := buildBoundaryLayout(ctx, sources[:len(details)], 4096)
+		humanLayout, err := s.buildBoundaryLayout(ctx, sources[:len(details)], 4096)
 		if err != nil {
 			t.Fatal(err)
 		}
-		human, err := humanLayout.all(ctx)
+		human, err := s.readLayout(ctx, humanLayout, 0, humanLayout.chars)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// The source documents fit individually, but their combined JSON exceeds
 		// the remaining budget. Neither compact nor expanded human content may
 		// disappear because an optional second representation is too large.
-		layout, err := buildBoundaryLayout(ctx, sources, 2048)
+		layout, err := s.buildBoundaryLayout(ctx, sources, 2048)
 		if err != nil {
 			t.Fatal(expanded, err)
 		}
-		all, err := layout.all(ctx)
+		all, err := s.readLayout(ctx, layout, 0, layout.chars)
 		if err != nil || !strings.HasPrefix(all, human) || strings.Count(all, "Remaining prettified JSON omitted") != 1 {
 			t.Fatal(expanded, all, err)
 		}
@@ -589,7 +593,7 @@ func TestBoundaryAggregateJSONOverflowPreservesHumanView(t *testing.T) {
 		}
 		var paged strings.Builder
 		for offset := 0; offset < layout.chars; offset += 37 {
-			text, err := layout.page(ctx, offset, 37)
+			text, err := s.readLayout(ctx, layout, offset, 37)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -620,17 +624,18 @@ func TestBoundaryAggregateJSONOverflowPreservesHumanView(t *testing.T) {
 }
 
 func TestBoundaryFullHumanBudgetStillGetsJSONOmissionNotice(t *testing.T) {
+	var s Store
 	ctx := context.Background()
 	human := "the entire human-readable body"
-	layout, err := buildBoundaryLayout(ctx, []boundaryReadableSource{{text: human}, {text: "\n\nRequest\n{}", json: true}}, int64(len(human)))
+	layout, err := s.buildBoundaryLayout(ctx, []boundaryReadableSource{{text: human}, {text: "\n\nRequest\n{}", json: true}}, int64(len(human)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, err := layout.all(ctx)
+	all, err := s.readLayout(ctx, layout, 0, layout.chars)
 	if err != nil || all != human+"\n\nPrettified raw JSON"+boundaryJSONOmission {
 		t.Fatal(all, err)
 	}
-	if _, err := buildBoundaryLayout(ctx, []boundaryReadableSource{{text: human}}, int64(len(human)-1)); err == nil {
+	if _, err := s.buildBoundaryLayout(ctx, []boundaryReadableSource{{text: human}}, int64(len(human)-1)); err == nil {
 		t.Fatal("human content exceeded its existing body limit")
 	}
 }

@@ -15,6 +15,7 @@ func TestSchema13ForkMetadataIsAdditiveWithoutHistoryWrites(t *testing.T) {
 	defer db.Close()
 	exec(t, db, `CREATE TABLE sessions(id TEXT PRIMARY KEY,legacy TEXT);
  CREATE TABLE entries(id INTEGER PRIMARY KEY,kind TEXT,content_json TEXT);
+ CREATE TABLE file_changes(id INTEGER PRIMARY KEY,paths_json TEXT);
  CREATE TABLE tool_calls(id TEXT PRIMARY KEY,result_json TEXT);
  CREATE TRIGGER immutable_result BEFORE UPDATE OF result_json ON tool_calls
  WHEN OLD.result_json IS NOT NULL AND NEW.result_json IS NOT OLD.result_json
@@ -26,7 +27,7 @@ func TestSchema13ForkMetadataIsAdditiveWithoutHistoryWrites(t *testing.T) {
 	before := scalar(t, db, "SELECT total_changes()")
 	tx := transaction(t, db)
 	var progress []Progress
-	if err := Apply(tx, func(event Progress) { progress = append(progress, event) }); err != nil {
+	if err := applyFixture(t, tx, func(event Progress) { progress = append(progress, event) }); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {

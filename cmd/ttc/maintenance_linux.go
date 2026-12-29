@@ -14,7 +14,7 @@ import (
 
 // maintainHistory finishes the startup sweep before runtime construction. Errors
 // are warnings unless startup was canceled; committed deletions cannot be undone
-// when asset removal or reclamation fails. Returned messages are UI-only status.
+// when artifact collection or reclamation fails. Returned messages are UI-only status.
 func maintainHistory(ctx context.Context, store *history.Store, protected string, progress *startupProgress, out io.Writer) ([]string, error) {
 	now := time.Now()
 	swept := false
@@ -61,9 +61,8 @@ func maintainHistory(ctx context.Context, store *history.Store, protected string
 	return notices, nil
 }
 
-func historyStorageStatus(result history.MaintenanceResult, now time.Time) string {
-	stats := result.Stats
-	size, unit := float64(stats.Bytes), "B"
+func storageSize(bytes int64) string {
+	size, unit := float64(bytes), "B"
 	for _, next := range []string{"KiB", "MiB", "GiB", "TiB"} {
 		if size < 1024 {
 			break
@@ -71,6 +70,11 @@ func historyStorageStatus(result history.MaintenanceResult, now time.Time) strin
 		size /= 1024
 		unit = next
 	}
+	return fmt.Sprintf("%.1f %s", size, unit)
+}
+
+func historyStorageStatus(result history.MaintenanceResult, now time.Time) string {
+	stats := result.Stats
 	entries := strconv.FormatInt(stats.Entries, 10)
 	for i := len(entries) - 3; i > 0; i -= 3 {
 		entries = entries[:i] + "," + entries[i:]
@@ -84,7 +88,7 @@ func historyStorageStatus(result history.MaintenanceResult, now time.Time) strin
 		days := max(0, now.Sub(time.UnixMilli(stats.OldestMS)).Hours()/24)
 		age = fmt.Sprintf("%.1f days", days)
 	}
-	text := fmt.Sprintf("History database: %.1f %s · ~%s %s · oldest %s", size, unit, entries, entryLabel, age)
+	text := fmt.Sprintf("History database: %s · CAS: %s · ~%s %s · oldest %s", storageSize(stats.Bytes), storageSize(stats.CASBytes), entries, entryLabel, age)
 	if result.RemovedLineages > 0 {
 		families := "families"
 		if result.RemovedLineages == 1 {

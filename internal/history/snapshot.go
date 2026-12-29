@@ -11,8 +11,7 @@ import (
 
 // readSnapshot owns a separate read-only WAL connection, so decoding or a slow
 // output writer cannot occupy the Store's serialized commit connection. Its
-// shared lifetime lock fences schema upgrades and VACUUM while the reader lives.
-// Runtime activity protection, not this lock, retains the loaded lineage's files.
+// shared lifetime lock fences upgrades, history retention and artifact collection.
 func (s *Store) readSnapshot(ctx context.Context) (contextHistoryReader, func(), error) {
 	lock, err := filelock.AcquireShared(ctx, filepath.Join(s.Root, "history-use.lock"))
 	if err != nil {

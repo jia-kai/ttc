@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"ttc/internal/history/capture"
 	"ttc/internal/llm"
 	"ttc/internal/providers/openai"
 )
@@ -37,64 +37,37 @@ func TestBoundaryPagesSkipUnrequestedChunksAndVerifyManifest(t *testing.T) {
 	if err := json.Unmarshal(entry.Content, &record); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{record.Raw, record.Expanded} {
-		reader, err := openBoundaryRaw(context.Background(), path)
+	for _, id := range []string{record.Raw, record.Expanded} {
+		m, err := capture.LoadManifest(s.cas, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(reader.manifest.Chunks) < 4 {
+		if len(m.Chunks) < 4 {
 			t.Fatal("insufficient test chunks")
 		}
-		first := filepath.Join(reader.root, reader.manifest.Chunks[0].Hash)
-		last := filepath.Join(reader.root, reader.manifest.Chunks[len(reader.manifest.Chunks)-1].Hash)
-		originalFirst, err := os.ReadFile(first)
+		// Publish a well-formed index whose first and last bodies are missing.
+		first, last := m.Chunks[0], m.Chunks[len(m.Chunks)-1]
+		m.Chunks[0].Hash, m.Chunks[len(m.Chunks)-1].Hash = strings.Repeat("0", 64), strings.Repeat("f", 64)
+		missing, err := capture.SaveManifest(s.cas, m)
 		if err != nil {
 			t.Fatal(err)
 		}
-		originalLast, err := os.ReadFile(last)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Remove(first); err != nil {
-			t.Fatal(err)
-		}
-		if first != last {
-			if err := os.Remove(last); err != nil {
-				t.Fatal(err)
-			}
-		}
-		offset := reader.manifest.Chunks[0].Chars + 100
-		page, total, err := boundaryTextPage(context.Background(), path, offset, 200)
-		if err != nil || utf8.RuneCountInString(page) != 200 || total != reader.manifest.Chars {
+		offset := first.Chars + 100
+		page, total, err := s.boundaryTextPage(t.Context(), missing, offset, 200)
+		if err != nil || utf8.RuneCountInString(page) != 200 || total != m.Chars {
 			t.Fatal("page read outside requested chunks", len(page), total, err)
 		}
-		if err := os.WriteFile(first, originalFirst, 0600); err != nil {
-			t.Fatal(err)
+		if _, _, err := s.boundaryTextPage(t.Context(), missing, 0, 20); err == nil {
+			t.Fatal("page accepted missing chunk")
 		}
-		if err := os.WriteFile(last, originalLast, 0600); err != nil {
-			t.Fatal(err)
-		}
-		// Valid JSON with reordered chunks must fail authentication before paging.
-		reader.manifest.Chunks[0], reader.manifest.Chunks[1] = reader.manifest.Chunks[1], reader.manifest.Chunks[0]
-		corrupted, err := json.Marshal(reader.manifest)
+		// Reordering chunks changes the root and invalidates the whole-body hash.
+		m.Chunks[0], m.Chunks[len(m.Chunks)-1] = last, first
+		corrupted, err := capture.SaveManifest(s.cas, m)
 		if err != nil {
 			t.Fatal(err)
 		}
-		original, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, corrupted, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := boundaryTextPage(context.Background(), path, 0, 20); err == nil {
-			t.Fatal("page accepted corrupted manifest")
-		}
-		if _, err := readBoundaryAll(context.Background(), path); err == nil {
+		if _, err := s.readBoundaryAll(t.Context(), corrupted); corrupted == id || err == nil {
 			t.Fatal("full reader accepted corrupted manifest")
-		}
-		if err := os.WriteFile(path, original, 0600); err != nil {
-			t.Fatal(err)
 		}
 	}
 }
@@ -114,20 +87,8 @@ func TestReadableBoundaryCompositionSharesStableText(t *testing.T) {
 	prepare("first")
 	size := func() int64 {
 		t.Helper()
-		var total int64
-		if err := filepath.WalkDir(filepath.Join(s.Root, "lineages", session.LineageID), func(path string, entry os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if !entry.IsDir() {
-				info, err := entry.Info()
-				if err != nil {
-					return err
-				}
-				total += info.Size()
-			}
-			return nil
-		}); err != nil {
+		total, err := s.cas.Bytes(t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
 		return total
@@ -135,7 +96,7 @@ func TestReadableBoundaryCompositionSharesStableText(t *testing.T) {
 	initial := size()
 	for i := 0; i < 5; i++ {
 		p := prepare(fmt.Sprintf("changed-%d", i))
-		page, total, err := boundaryTextPage(context.Background(), p.expanded, 0, 100)
+		page, total, err := s.boundaryTextPage(t.Context(), p.expanded, 0, 100)
 		if err != nil || len(page) != 100 || total < 2<<20 {
 			t.Fatal(page, total, err)
 		}
@@ -145,7 +106,7 @@ func TestReadableBoundaryCompositionSharesStableText(t *testing.T) {
 	}
 }
 
-func TestBoundaryIndexedUnicodePageAndPreparedLineage(t *testing.T) {
+func TestBoundaryIndexedUnicodePageAndRequestOwnership(t *testing.T) {
 	s, session, turn, request := historyFixture(t)
 	if _, err := s.RecordBoundary(session.ID, turn, "main", request, "context", llm.BoundaryEvent{Attempt: 1, Direction: "request", Payload: json.RawMessage(`{}`)}); err != nil {
 		t.Fatal(err)
@@ -170,7 +131,7 @@ func TestBoundaryIndexedUnicodePageAndPreparedLineage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.RecordPreparedBoundary(other.ID, otherTurn, "main", otherRequest, "context", prepared); err == nil {
-		t.Fatal("accepted prepared artifacts from another lineage")
+		t.Fatal("accepted prepared artifacts from another request")
 	}
 }
 
@@ -186,41 +147,29 @@ func TestBoundaryCachedExpandedPagesAuthenticateRequestedChunks(t *testing.T) {
 	if err != nil || again != layout {
 		t.Fatal("immutable layout not reused", err)
 	}
-	var chunks []boundaryLayoutPart
-	for _, part := range layout.parts {
+	var chunks []*boundaryLayoutPart
+	for i, part := range layout.parts {
 		if part.text == "" {
-			chunks = append(chunks, part)
+			chunks = append(chunks, &layout.parts[i])
 		}
 	}
 	if len(chunks) < 4 {
 		t.Fatal("insufficient test chunks")
 	}
 	first, last := chunks[0], chunks[len(chunks)-1]
-	if err := os.Remove(filepath.Join(last.root, last.chunk.Hash)); err != nil {
-		t.Fatal(err)
-	}
+	last.chunk.Hash = strings.Repeat("0", 64)
 	page, err := s.BoundaryExpandedPage(ctx, items[0].Revision, first.start, 100)
 	if err != nil || len([]rune(page.Text)) != 100 {
 		t.Fatal(page, err)
 	}
-	path := filepath.Join(first.root, first.chunk.Hash)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data[0] ^= 1
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	first.chunk.Hash = strings.Repeat("0", 64)
 	if _, err := s.BoundaryExpandedPage(ctx, items[0].Revision, first.start, 100); err == nil {
 		t.Fatal("cached layout bypassed requested chunk authentication")
 	}
 }
 
-// BenchmarkPrepareBoundaryParsedItemsUnchanged16MiB measures history preparation
-// for an actual provider-parsed request. Provider parsing is deliberately outside
-// the timer: its cost is separate from persistence/projection reuse.
-func BenchmarkPrepareBoundaryParsedItemsUnchanged16MiB(b *testing.B) {
+func benchmarkRepeatedBoundary(b *testing.B, event llm.BoundaryEvent) {
+	b.Helper()
 	s, err := Open(filepath.Join(b.TempDir(), "data"))
 	if err != nil {
 		b.Fatal(err)
@@ -236,48 +185,7 @@ func BenchmarkPrepareBoundaryParsedItemsUnchanged16MiB(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	raw := json.RawMessage(`{"instructions":"same","input":[{"role":"user","content":"` + strings.Repeat("x", 16<<20) + `"}]}`)
-	doc, err := (&openai.Adapter{}).InspectBoundary("request", raw)
-	if err != nil {
-		b.Fatal(err)
-	}
-	if len(doc.Items) == 0 {
-		b.Fatal("provider did not return items")
-	}
-	event := llm.BoundaryEvent{Attempt: 1, Direction: "request", Payload: raw, Inspection: &doc}
-	if _, err = s.RecordBoundary(id, turn, "main", request, "key", event); err != nil {
-		b.Fatal(err)
-	}
-	b.ReportAllocs()
-	b.SetBytes(int64(len(raw)))
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		if _, err := s.PrepareBoundary(id, request, event); err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-// BenchmarkPrepareBoundaryUnchanged16MiB measures generic captures without a
-// provider item projection; ParsedItems below covers the actual request path.
-func BenchmarkPrepareBoundaryUnchanged16MiB(b *testing.B) {
-	s, err := Open(filepath.Join(b.TempDir(), "data"))
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer s.Close()
-	model := llm.Selection{Provider: "script", Model: llm.ScriptModel(), Variant: "none"}
-	id := NewID("session")
-	turn, _, err := s.StartSession(id, b.TempDir(), model, llm.Message{Type: llm.TypeUserInput, Content: "hello"})
-	if err != nil {
-		b.Fatal(err)
-	}
-	request, err := s.StartRequest(id, turn, "main", "coding", model)
-	if err != nil {
-		b.Fatal(err)
-	}
-	event := llm.BoundaryEvent{Attempt: 1, Direction: "request", Payload: json.RawMessage(`{"instructions":"same","input":[{"role":"user","content":"` + strings.Repeat("x", 16<<20) + `"}]}`)}
-	if _, err := s.PrepareBoundary(id, request, event); err != nil {
+	if _, err := s.RecordBoundary(id, turn, "main", request, "key", event); err != nil {
 		b.Fatal(err)
 	}
 	b.ReportAllocs()
@@ -288,4 +196,40 @@ func BenchmarkPrepareBoundaryUnchanged16MiB(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// BenchmarkPrepareBoundaryRepeated10kItems measures a warm, unchanged list.
+// Parsing, the initial save, and generating the provider's hashes are excluded.
+func BenchmarkPrepareBoundaryRepeated10kItems(b *testing.B) {
+	values := make([]string, 10_000)
+	for i := range values {
+		values[i] = fmt.Sprintf("value %d", i)
+	}
+	raw, err := json.Marshal(values)
+	if err != nil {
+		b.Fatal(err)
+	}
+	benchmarkRepeatedBoundary(b, llm.BoundaryEvent{Attempt: 1, Direction: "request", Payload: raw, Inspection: nativeItems(values...)})
+}
+
+// BenchmarkPrepareBoundaryParsedItemsUnchanged16MiB measures history preparation
+// for an actual provider-parsed request. Provider parsing is deliberately outside
+// the timer: its cost is separate from persistence/projection reuse.
+func BenchmarkPrepareBoundaryParsedItemsUnchanged16MiB(b *testing.B) {
+	raw := json.RawMessage(`{"instructions":"same","input":[{"role":"user","content":"` + strings.Repeat("x", 16<<20) + `"}]}`)
+	doc, err := (&openai.Adapter{}).InspectBoundary("request", raw)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if len(doc.Items) == 0 {
+		b.Fatal("provider did not return items")
+	}
+	benchmarkRepeatedBoundary(b, llm.BoundaryEvent{Attempt: 1, Direction: "request", Payload: raw, Inspection: &doc})
+}
+
+// BenchmarkPrepareBoundaryUnchanged16MiB measures generic captures without a
+// provider item projection.
+func BenchmarkPrepareBoundaryUnchanged16MiB(b *testing.B) {
+	event := llm.BoundaryEvent{Attempt: 1, Direction: "request", Payload: json.RawMessage(`{"instructions":"same","input":[{"role":"user","content":"` + strings.Repeat("x", 16<<20) + `"}]}`)}
+	benchmarkRepeatedBoundary(b, event)
 }

@@ -296,10 +296,13 @@ immutable. [Tool contracts](tools.md#common-contracts) and
 limits and replay.
 
 Human `/export` freezes a committed cut and writes Markdown, JSONL and sibling
-assets with relative links, refusing existing targets. User exports are outside
-history retention. [`conversation_export`](tools.md#conversation_export) instead
-selects actor-specific ancestry and writes a scratch transcript; it does not pin
-attachments. Compaction does not eagerly write transcript files.
+assets, refusing existing targets. The bundle includes selected prompt and file
+snapshots and child failure transcripts. Markdown links to the bundled child
+transcripts; original image references and exact delivery paths are not
+rewritten. JSONL includes exact provider captures as base64. User exports are
+outside history retention. [`conversation_export`](tools.md#conversation_export)
+instead selects actor-specific ancestry and writes a scratch transcript; it does
+not pin attachments. Compaction does not eagerly write transcript files.
 
 ## Serialized edits and shared undo
 
@@ -336,10 +339,12 @@ attachments. Compaction does not eagerly write transcript files.
 The [schema](../internal/history/schema.sql) owns physical tables. Local SQLite
 uses WAL, foreign keys and full sync. A shared data-directory lock excludes
 initialization/upgrades during cooperating store lifetimes, not same-version
-work. Stop other TTC instances before upgrading. Upgrade adjacent versions in
-one validated transaction; unsupported formats fail. Legacy conversion stays at
-the migration boundary and does not repair execution, backfill unavailable
-historical evidence, or rewrite original captures.
+work. Stop other TTC instances before upgrading. Upgrade adjacent history
+versions in one transaction; unsupported formats fail. Artifact batches commit
+first. A cleanup marker commits with history so interrupted post-commit file
+removal resumes at startup. Legacy conversion stays at the migration boundary
+and does not repair execution, backfill unavailable historical evidence, or
+rewrite original captures.
 
 - Blank sessions remain in memory until first user admission creates the
   session, turn, input and undo baseline atomically. Pickers use durable
@@ -350,17 +355,26 @@ historical evidence, or rewrite original captures.
   and artifact references without duplicating actions. Manual base links grant
   read access only, not source-runtime completion or delivery rights. Active
   completion routing follows its own compaction successor chain.
-- Artifacts are private and deduplicated per lineage. No durable job, timer or
-  inbox tables. Session and inspection queries use indexed ancestry/keyset reads
-  rather than full transcript scans. Exports select the tool revision at the
-  frozen cut.
+- No durable job, timer or inbox tables. Session and inspection queries use
+  indexed ancestry/keyset reads rather than full transcript scans. Exports
+  select the tool revision at the frozen cut.
+- `cas.sqlite` uses its own schema version and indexes immutable objects by the
+  SHA-256 of their original bytes. Store the smaller of raw and Zstandard bytes
+  inline up to 64 KiB. Larger payloads use a null BLOB and a hash-derived path
+  under `objects/`. Publish files durably before committing CAS rows, and CAS
+  rows before history references. Verify size and digest on read.
+- Ordered inspection items and chunk indexes use versioned binary trees with
+  content-defined blocks. Unchanged subtrees share storage. Chunk indexes carry
+  byte and character counts; item indexes carry comparison hashes. Exact raw
+  captures and readable projections remain independently inspectable.
 - [Retention](requirement.md#data-retention) rechecks lineage activity
-  atomically before deletion; loaded forks protect their whole lineage. A
-  successful startup check, even below the size threshold, advances the shared
-  weekly maintenance clock. Failed, canceled or deferred checks do not. Sweep
-  and reclamation require exclusive use; an open peer store defers both. Reclaim
-  can fail after deletions commit. Progress and physical-size/count/age
-  statistics are presentation only; estimated entry counts can include ID gaps.
+  atomically before deletion; loaded forks protect their whole lineage. Cleanup
+  runs under an exclusive maintenance lock with exclusive lifetime access. When
+  both checks are due, expire history first, then trace all retained roots and
+  their typed children before sweeping the CAS. Failed discovery prevents
+  deletion. Reclamation can fail after deletions commit. Each successful check,
+  even below the history threshold, advances its own weekly clock; failures,
+  cancellation and deferrals do not. Estimated entry counts can include ID gaps.
 
 ## Validation
 

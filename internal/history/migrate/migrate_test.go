@@ -11,7 +11,19 @@ import (
 	"testing"
 
 	_ "modernc.org/sqlite"
+	"ttc/internal/cas"
 )
+
+func applyFixture(t *testing.T, tx *sql.Tx, report func(Progress)) error {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "data")
+	objects, err := cas.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer objects.Close()
+	return Apply(tx, report, root, objects)
+}
 
 //go:embed testdata/schema5.sql
 var schema5 string
@@ -207,7 +219,7 @@ func TestCorruptionRollsBack(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = Apply(tx, nil)
+			err = applyFixture(t, tx, nil)
 			if err == nil {
 				tx.Rollback()
 				t.Fatal("accepted corruption")
@@ -229,7 +241,7 @@ func TestCorruptionRollsBack(t *testing.T) {
 		exec(t, db, `CREATE TRIGGER reject_migration BEFORE UPDATE ON entries WHEN OLD.id=22 BEGIN SELECT RAISE(ABORT,'write failure'); END`)
 		before := scalar(t, db, "SELECT json_group_array(content_json) FROM entries")
 		tx, _ := db.Begin()
-		if err := Apply(tx, nil); err == nil {
+		if err := applyFixture(t, tx, nil); err == nil {
 			t.Fatal("write failure ignored")
 		}
 		tx.Rollback()
@@ -405,7 +417,7 @@ func TestLaterRetentionOfFreshReplacementRejectsCorruption(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := Apply(tx, nil); err == nil {
+			if err := applyFixture(t, tx, nil); err == nil {
 				tx.Rollback()
 				t.Fatal("accepted corrupt later retention")
 			}
@@ -440,7 +452,7 @@ func TestFreshReplacementDoesNotHideCorruptRetainedEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := Apply(tx, nil); err == nil {
+			if err := applyFixture(t, tx, nil); err == nil {
 				tx.Rollback()
 				t.Fatal("fresh replacement hid corrupt retained evidence")
 			}
@@ -489,7 +501,7 @@ func TestUnsupportedVersions(t *testing.T) {
 			exec(t, db, "PRAGMA user_version="+version)
 			tx, _ := db.Begin()
 			defer tx.Rollback()
-			if err := Apply(tx, func(event Progress) { t.Fatalf("unsupported version reported progress: %+v", event) }); err == nil || !strings.Contains(err.Error(), "unsupported history schema version "+version) {
+			if err := applyFixture(t, tx, func(event Progress) { t.Fatalf("unsupported version reported progress: %+v", event) }); err == nil || !strings.Contains(err.Error(), "unsupported history schema version "+version) {
 				t.Fatal(err)
 			}
 			var after string

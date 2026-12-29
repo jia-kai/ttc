@@ -228,6 +228,16 @@ func TestMutationFailureCleanupAndAppliedSnapshots(t *testing.T) {
 	if !reflect.DeepEqual(recorded, result.Changes) {
 		t.Fatalf("recorded subset differs: %+v / %+v", recorded, result.Changes)
 	}
+	for i, want := range []string{"saved", "failed", "never"} {
+		after := recorded[i].After
+		if after.Hash != hash([]byte(want)) {
+			t.Fatalf("wrong saved snapshot ID: %+v", after)
+		}
+		data, err := w.Store.CAS().Get(after.Hash, MaxFileBytes)
+		if err != nil || string(data) != want {
+			t.Fatalf("snapshot %d = %q, want %q: %v", i, data, want, err)
+		}
+	}
 }
 
 func TestMutationPostRenameFailureAndHistoryFailure(t *testing.T) {
@@ -264,7 +274,7 @@ func TestMutationPostRenameFailureAndHistoryFailure(t *testing.T) {
 }
 
 func TestRestorePreflightsAllSnapshotIntegrity(t *testing.T) {
-	for _, damage := range []string{"missing", "corrupt", "directory", "oversized", "symlink"} {
+	for _, damage := range []string{"missing", "invalid-hash", "oversized"} {
 		t.Run(damage, func(t *testing.T) {
 			w, saved, turn, request := fixture(t)
 			for _, name := range []string{"a", "b"} {
@@ -278,24 +288,23 @@ func TestRestorePreflightsAllSnapshotIntegrity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			blob := result.Changes[1].Before.Blob
-			if err := os.Remove(blob); err != nil {
+			before := &result.Changes[1].Before
+			switch damage {
+			case "missing":
+				before.Hash = strings.Repeat("0", 64)
+			case "invalid-hash":
+				before.Hash = "invalid"
+			case "oversized":
+				before.Hash, err = w.Store.CAS().Put(make([]byte, MaxFileBytes+1))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			raw, err := json.Marshal(result.Changes)
+			if err != nil {
 				t.Fatal(err)
 			}
-			switch damage {
-			case "corrupt":
-				err = os.WriteFile(blob, []byte("corrupt"), 0600)
-			case "directory":
-				err = os.Mkdir(blob, 0700)
-			case "oversized":
-				err = os.WriteFile(blob, nil, 0600)
-				if err == nil {
-					err = os.Truncate(blob, MaxFileBytes+1)
-				}
-			case "symlink":
-				err = os.Symlink(result.Changes[0].Before.Blob, blob)
-			}
-			if err != nil {
+			if _, err = historytest.DB(t, w.Store).Exec(`UPDATE file_changes SET paths_json=? WHERE id=?`, string(raw), result.ChangeID); err != nil {
 				t.Fatal(err)
 			}
 			if err := w.Restore(context.Background(), restorePlanForFileTip(t, w, saved.ID, 0)); err == nil || !strings.Contains(err.Error(), filepath.Join(w.Root, "b")) {

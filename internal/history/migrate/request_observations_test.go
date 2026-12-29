@@ -13,7 +13,7 @@ func observationFixture(t *testing.T) *sql.DB {
 	t.Helper()
 	db := fixture(t)
 	tx := transaction(t, db)
-	for _, step := range upgrades {
+	for _, step := range upgrades("", nil) {
 		if step.from == 11 {
 			break
 		}
@@ -68,11 +68,9 @@ func TestSchema11ObservationsPreserveImmutableEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx := transaction(t, db)
-	var progress []Progress
-	if err := Apply(tx, func(p Progress) { progress = append(progress, p) }); err != nil {
+	if err := upgrade11(tx, nil); err != nil {
 		t.Fatal(err)
 	}
-	checkProgress(t, progress, 11)
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +113,7 @@ func TestSchema11OrphanAttemptDiagnosticsRollback(t *testing.T) {
 			}
 			before := databaseEvidence(t, db)
 			tx := transaction(t, db)
-			err := Apply(tx, nil)
+			err := applyFixture(t, tx, nil)
 			if err == nil || !strings.Contains(err.Error(), "request 1: mutable attempt diagnostics have no original request_finished event") {
 				t.Fatal("orphan diagnostics were silently deleted", err)
 			}
@@ -144,7 +142,7 @@ func TestSchema11CheckpointVersions(t *testing.T) {
 			observationEvent(t, db, 100, "old", "main", `{"type":"request_admitted","request_id":1}`, 0)
 			observationEvent(t, db, 101, "old", "main", `{"type":"request_finished","request_id":1,"status":"completed","attempts":[{"status":"completed","usage":{"input_tokens":123}}]}`, 0)
 			tx := transaction(t, db)
-			err := Apply(tx, nil)
+			err := applyFixture(t, tx, nil)
 			if version == 3 {
 				if err == nil || !strings.Contains(err.Error(), "request 1 checkpoint") {
 					t.Fatal("unsupported checkpoint did not fail clearly", err)
@@ -211,7 +209,7 @@ func TestSchema11MalformedEvidenceRollsBack(t *testing.T) {
 			before := databaseEvidence(t, db)
 			tx := transaction(t, db)
 			var progress []Progress
-			err := Apply(tx, func(p Progress) { progress = append(progress, p) })
+			err := applyFixture(t, tx, func(p Progress) { progress = append(progress, p) })
 			if err == nil || !strings.Contains(err.Error(), "schema 11 to 12") {
 				t.Fatal("missing migration error", err)
 			}
@@ -318,7 +316,7 @@ func TestSchema11ProgressBatchesAndSuccessfulRollback(t *testing.T) {
 	before := databaseEvidence(t, db)
 	tx := transaction(t, db)
 	var events []Progress
-	if err := Apply(tx, func(p Progress) { events = append(events, p) }); err != nil {
+	if err := applyFixture(t, tx, func(p Progress) { events = append(events, p) }); err != nil {
 		t.Fatal(err)
 	}
 	checkProgress(t, events, 11)
@@ -350,7 +348,13 @@ func TestSchema11CompletionSnapshotsPromptAtEachCut(t *testing.T) {
 	observationEvent(t, db, 104, "continued", "main", `{"type":"request_finished","request_id":1,"status":"completed","attempts":[{"status":"completed","usage":{"input_tokens":1,"output_tokens":0}}]}`, 0)
 	observationEvent(t, db, 105, "continued", "main", `{"type":"system_prompt","request_id":1}`, 0)
 	observationEvent(t, db, 106, "continued", "main", `{"type":"request_finished","request_id":1,"status":"failed","attempts":[{"status":"completed","usage":{"input_tokens":2}}]}`, 0)
-	applyCurrent(t, db)
+	tx := transaction(t, db)
+	if err := upgrade11(tx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	if got := scalar(t, db, `SELECT json_group_array(json_array(completion_entry_id,admission_entry_id,system_prompt_entry_id,status,usage_json IS NULL)) FROM (SELECT * FROM request_observations ORDER BY completion_entry_id)`); got != `[[101,null,null,"interrupted",1],[104,102,103,"completed",0],[106,102,105,"failed",1]]` {
 		t.Fatal("completion ownership leaked across cuts", got)
 	}

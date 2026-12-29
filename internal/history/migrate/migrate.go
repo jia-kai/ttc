@@ -1,6 +1,6 @@
-// Package migrate upgrades canonical history while preserving original request
-// inputs, immutable audit evidence and archive files. The caller owns the
-// transaction and must roll it back on error.
+// Package migrate upgrades history while preserving request inputs, immutable
+// audit evidence and artifact bytes. Callers own the transaction and hold the
+// exclusive history lock through post-commit cleanup.
 package migrate
 
 import (
@@ -11,10 +11,12 @@ import (
 	"io"
 	"reflect"
 	"strings"
+
+	"ttc/internal/cas"
 )
 
 // CurrentVersion is the schema version produced by Apply.
-const CurrentVersion = 17
+const CurrentVersion = 18
 
 // legacyMarker is the fixed schema-5 storage signature, not live model guidance.
 const legacyMarker = `The following user message is an original human input retained across compaction,
@@ -40,32 +42,36 @@ type entry struct {
 	message                     map[string]json.RawMessage
 }
 
-// upgrades is the complete supported chain. Each entry upgrades from its version
-// to the next; unsupported older formats deliberately have no registry entry.
-var upgrades = [...]struct {
+type upgrade struct {
 	from int
 	run  func(*sql.Tx, *progressReporter) error
-}{
-	{5, upgrade5},
-	{6, upgrade6},
-	{7, upgrade7},
-	{8, upgrade8},
-	{9, upgrade9},
-	{10, upgrade10},
-	{11, upgrade11},
-	{12, upgrade12},
-	{13, upgrade13},
-	{14, upgrade14},
-	{15, upgrade15},
-	{16, upgrade16},
+}
+
+func upgrades(root string, objects *cas.Store) []upgrade {
+	return []upgrade{
+		{5, upgrade5},
+		{6, upgrade6},
+		{7, upgrade7},
+		{8, upgrade8},
+		{9, upgrade9},
+		{10, upgrade10},
+		{11, upgrade11},
+		{12, upgrade12},
+		{13, upgrade13},
+		{14, upgrade14},
+		{15, upgrade15},
+		{16, upgrade16},
+		{17, func(tx *sql.Tx, p *progressReporter) error { return upgrade17(tx, p, root, objects) }},
+	}
 }
 
 // Apply runs ordered upgrades from MinimumVersion to CurrentVersion inside tx.
 // Older and newer versions are rejected. It never commits tx; the caller must
 // roll back on error, including errors after earlier steps succeeded. A non-nil
 // report receives synchronous progress callbacks; nil avoids progress count SQL.
-// Callbacks must not commit or roll back tx.
-func Apply(tx *sql.Tx, report func(Progress)) error {
+// Immutable objects are published before references and can survive rollback.
+// Call Cleanup after commit. Callbacks must not commit or roll back tx.
+func Apply(tx *sql.Tx, report func(Progress), root string, objects *cas.Store) error {
 	var version int
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
@@ -73,7 +79,7 @@ func Apply(tx *sql.Tx, report func(Progress)) error {
 	if version < MinimumVersion || version > CurrentVersion {
 		return fmt.Errorf("unsupported history schema version %d (supported: %d–%d)", version, MinimumVersion, CurrentVersion)
 	}
-	for _, step := range upgrades {
+	for _, step := range upgrades(root, objects) {
 		if step.from < version {
 			continue
 		}

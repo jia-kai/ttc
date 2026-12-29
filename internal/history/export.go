@@ -11,11 +11,14 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
-	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"ttc/internal/history/archive"
+	"ttc/internal/history/references"
 	"ttc/internal/llm"
 	"ttc/internal/privatefile"
 	"ttc/internal/prompts"
@@ -39,18 +42,14 @@ func (s *Store) Transcript(session string, tip int64) ([]byte, error) {
 }
 
 func (s *Store) transcriptEntries(name string, entries []Entry) ([]byte, error) {
-	return s.transcriptEntriesContext(context.Background(), name, entries)
-}
-
-func (s *Store) transcriptEntriesContext(ctx context.Context, name string, entries []Entry) ([]byte, error) {
 	var out bytes.Buffer
-	if err := s.writeTranscriptEntries(ctx, s.db, &out, name, entries); err != nil {
+	if err := s.writeTranscriptEntries(context.Background(), s.db, &out, name, entries, nil); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
 }
 
-func (s *Store) writeTranscriptEntries(ctx context.Context, q historyReader, out io.Writer, name string, entries []Entry) error {
+func (s *Store) writeTranscriptEntries(ctx context.Context, q historyReader, out io.Writer, name string, entries []Entry, links map[string]string) error {
 	// Only suppress a delivery when its source status is in this selection. A
 	// pending status, or a child-only selection, must remain independently visible.
 	guidanceSources := make(map[int64]string)
@@ -76,6 +75,12 @@ func (s *Store) writeTranscriptEntries(ctx context.Context, q historyReader, out
 			return err
 		}
 		actor, kind := entry.Actor, entry.Role
+		var child struct {
+			Type           string
+			ChildID        string `json:"child_id"`
+			TurnID         string `json:"child_turn_id"`
+			TranscriptPath string `json:"transcript_path"`
+		}
 		if kind == "" {
 			kind = entry.Kind
 		}
@@ -88,15 +93,8 @@ func (s *Store) writeTranscriptEntries(ctx context.Context, q historyReader, out
 				continue
 			}
 			if message.Type == llm.TypeRuntimeNotification {
-				var notice struct {
-					Type    string `json:"type"`
-					ChildID string `json:"child_id"`
-				}
-				if json.Unmarshal([]byte(message.Content), &notice) == nil && notice.Type == "child_turn_finished" {
-					actor, kind = notice.ChildID, "subagent response"
-					if actor == "" {
-						actor = "subagent"
-					}
+				if json.Unmarshal([]byte(message.Content), &child) == nil && child.Type == "child_turn_finished" {
+					kind = "subagent response"
 				}
 			}
 		}
@@ -112,13 +110,20 @@ func (s *Store) writeTranscriptEntries(ctx context.Context, q historyReader, out
 			if err := q.QueryRow(`SELECT c.result_json FROM tool_records r JOIN tool_calls c ON c.id=r.call_id WHERE r.entry_id=? AND c.name='subagent'`, entry.ID).Scan(&result); err != nil {
 				return err
 			}
-			var completion exportChildCompletion
-			if err := json.Unmarshal([]byte(result), &completion); err != nil {
+			if err := json.Unmarshal([]byte(result), &child); err != nil {
 				return err
 			}
-			actor, kind = completion.ChildID, "subagent response"
+			kind = "subagent response"
+		}
+		if kind == "subagent response" {
+			actor = child.ChildID
 			if actor == "" {
 				actor = "subagent"
+			}
+			// A delivery records the path at publication time. Resolve the
+			// portable pair by assignment, without touching exact records.
+			if target := links[child.TurnID]; target != "" && child.TranscriptPath != "" {
+				text = strings.ReplaceAll(text, child.TranscriptPath, target)
 			}
 		}
 		if _, err := fmt.Fprintf(out, "### %s · %s · #%d\n\n%s\n\n", render.Inline(actor), render.Inline(kind), entry.ID, text); err != nil {
@@ -291,13 +296,22 @@ func snapshotDimensions(path string) imageDimensions {
 // separately delivered results and exact model text, including instruction text
 // and opaque provider state, through the selected cut. Overflow references are
 // kept as metadata without embedding disposable scratch contents.
-// Linked request captures are included without expanding summarized messages.
+// Each capture_base64 contains the original provider bytes. Linked captures
+// are included without expanding summarized messages.
 // Pending calls never acquire a result committed after that cut.
 func (s *Store) TranscriptJSONL(session string, tip int64) ([]byte, error) {
 	entries, err := s.Branch(session, tip)
 	if err != nil {
 		return nil, err
 	}
+	entries, err = s.withLinkedCaptures(entries)
+	if err != nil {
+		return nil, err
+	}
+	return s.transcriptJSONLEntries(entries)
+}
+
+func (s *Store) withLinkedCaptures(entries []Entry) ([]Entry, error) {
 	// Linked captures predate the continuation's root. The physical branch
 	// already includes every newer capture, including any after the handoff.
 	if len(entries) != 0 && entries[0].Kind == "summary" {
@@ -307,16 +321,12 @@ func (s *Store) TranscriptJSONL(session string, tip int64) ([]byte, error) {
 		}
 		entries = append(audit, entries...)
 	}
-	return s.transcriptJSONLEntries(entries)
+	return entries, nil
 }
 
 func (s *Store) transcriptJSONLEntries(entries []Entry) ([]byte, error) {
-	return s.transcriptJSONLEntriesContext(context.Background(), entries)
-}
-
-func (s *Store) transcriptJSONLEntriesContext(ctx context.Context, entries []Entry) ([]byte, error) {
 	var out bytes.Buffer
-	if err := s.writeTranscriptJSONLEntries(ctx, s.db, &out, entries); err != nil {
+	if err := s.writeTranscriptJSONLEntries(context.Background(), s.db, &out, entries); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
@@ -330,13 +340,34 @@ func (s *Store) writeTranscriptJSONLEntries(ctx context.Context, q historyReader
 			return err
 		}
 		record := map[string]any{"entry": entry, "event_seq": entry.EventSeq()}
-		var status struct{ Type, Path string }
-		if entry.Kind == "status" && json.Unmarshal(entry.Content, &status) == nil && status.Type == "system_prompt" {
-			prompt, err := readArtifact(status.Path, instructionSnapshotBytes)
-			if err != nil {
+		if entry.Kind == "status" {
+			var status struct{ Type string }
+			if err := json.Unmarshal(entry.Content, &status); err != nil {
 				return err
 			}
-			record["instructions"] = string(prompt)
+			switch status.Type {
+			case "system_prompt":
+				var prompt promptRecord
+				if err := json.Unmarshal(entry.Content, &prompt); err != nil {
+					return err
+				}
+				data, err := s.cas.Get(prompt.ObjectID, instructionSnapshotBytes)
+				if err != nil {
+					return err
+				}
+				record["instructions"] = string(data)
+			case "presentation_stream":
+				var capture boundaryRecord
+				if err := json.Unmarshal(entry.Content, &capture); err != nil {
+					return err
+				}
+				// Preserve whitespace, invalid UTF-8 and non-JSON captures verbatim.
+				data, err := s.readBoundaryAll(ctx, capture.Raw)
+				if err != nil {
+					return err
+				}
+				record["capture_base64"] = data
+			}
 		}
 		if entry.Kind == "tool_call" || entry.Kind == "tool_result" {
 			var ref struct {
@@ -379,54 +410,57 @@ func (s *Store) writeTranscriptJSONLEntries(ctx context.Context, q historyReader
 }
 
 // ArchiveActorTranscript freezes an actor's complete selected conversation in a
-// private, immutable Markdown/JSONL pair under the session lineage. It includes
+// private, immutable Markdown/JSONL pair and publishes readable copies. It includes
 // original pre-compaction entries and previous assignments, not just summaries
 // or the current model input. Copies are deduplicated by source event identity;
-// sibling branches and unrelated actors are excluded. The returned path names
-// Markdown; its exact JSONL companion is path + ".jsonl". A nonnil pending
+// sibling branches and unrelated actors are excluded. A nonnil pending
 // assistant message captures output that could not be committed to SQLite. It
 // is appended as an explicitly uncommitted actor/message record, without a
 // fabricated history entry ID or completion.
-func (s *Store) ArchiveActorTranscript(session, actor string, pending *llm.Message) (string, error) {
+func (s *Store) ArchiveActorTranscript(session, actor string, pending *llm.Message) (TranscriptArchive, error) {
 	if strings.TrimSpace(actor) == "" {
-		return "", fmt.Errorf(prompts.HistoryTranscriptActor)
+		return TranscriptArchive{}, fmt.Errorf(prompts.HistoryTranscriptActor)
 	}
 	if pending != nil && pending.Type != llm.TypeAssistant {
-		return "", fmt.Errorf(prompts.HistoryTranscriptPendingRole)
+		return TranscriptArchive{}, fmt.Errorf(prompts.HistoryTranscriptPendingRole)
 	}
 	v, err := s.Session(session)
 	if err != nil {
-		return "", err
+		return TranscriptArchive{}, err
 	}
-	entries, err := selectedActorEntries(context.Background(), s.db, session, actor, v.EntryTip, true)
+	ctx := context.Background()
+	entries, err := selectedActorEntries(ctx, s.db, session, actor, v.EntryTip, true)
 	if err != nil {
-		return "", err
+		return TranscriptArchive{}, err
 	}
-	text, err := s.transcriptEntries(fmt.Sprintf("Child conversation · %s", actor), entries)
-	if err != nil {
-		return "", err
+	var text, exact bytes.Buffer
+	if err := s.writeTranscriptEntries(ctx, s.db, &text, fmt.Sprintf("Child conversation · %s", actor), entries, nil); err != nil {
+		return TranscriptArchive{}, err
 	}
-	exact, err := s.transcriptJSONLEntries(entries)
-	if err != nil {
-		return "", err
+	if err := s.writeTranscriptJSONLEntries(ctx, s.db, &exact, entries); err != nil {
+		return TranscriptArchive{}, err
 	}
 	if pending != nil {
-		captured, err := archiveMessageJSONL(actor, []llm.Message{*pending}, true)
-		if err != nil {
-			return "", err
+		if err := json.NewEncoder(&exact).Encode(struct {
+			Actor       string       `json:"actor"`
+			Message     *llm.Message `json:"message"`
+			Uncommitted bool         `json:"uncommitted"`
+		}{actor, pending, true}); err != nil {
+			return TranscriptArchive{}, err
 		}
-		exact = append(exact, captured...)
 		body, err := json.Marshal(pending)
 		if err != nil {
-			return "", err
+			return TranscriptArchive{}, err
 		}
 		presentation, err := s.ExportText(Entry{Kind: "message", Content: body})
 		if err != nil {
-			return "", err
+			return TranscriptArchive{}, err
 		}
-		text = append(text, []byte(fmt.Sprintf("### Uncommitted assistant output\n\n%s\n\n", presentation))...)
+		if _, err := fmt.Fprintf(&text, "### Uncommitted assistant output\n\n%s\n\n", presentation); err != nil {
+			return TranscriptArchive{}, err
+		}
 	}
-	return s.writeArchive(session, text, exact)
+	return s.writeArchive(text.Bytes(), exact.Bytes())
 }
 
 const transcriptOrigins = `SELECT e.id,coalesce(e.parent_id,0),coalesce(e.source_id,0),coalesce(e.file_tip_id,0),e.session_id,coalesce(e.turn_id,''),e.actor_id,e.kind,coalesce(e.role,''),e.model_visible,e.content_json,e.created_ms,coalesce(e.main_turn_id,''),coalesce(e.undo_owner_turn_id,'')
@@ -474,6 +508,87 @@ func transcriptRows(q historyReader, query string, args ...any) ([]Entry, error)
 	return out, rows.Err()
 }
 
+// exportAssets copies only immutable inputs named by the cut, never storage
+// internals, unrelated branches or caller-modifiable transcript copies.
+func (s *Store) exportAssets(assets string, entries []Entry) (map[string]string, error) {
+	written := make(map[string]bool)
+	copyBlob := func(category, name, id string, limit int64) error {
+		dir := filepath.Join(assets, category)
+		path := filepath.Join(dir, name)
+		if written[path] {
+			return nil
+		}
+		// CAS validates the ID before it can become a filesystem name.
+		data, err := s.cas.Get(id, limit)
+		if err != nil {
+			return err
+		}
+		if err := privatefile.PrivateDir(dir); err != nil {
+			return err
+		}
+		if err := privatefile.AtomicFile(path, data, 0600); err != nil {
+			return err
+		}
+		written[path] = true
+		return nil
+	}
+	links := make(map[string]string)
+	for _, entry := range entries {
+		if entry.Kind != "status" {
+			continue
+		}
+		var status struct {
+			Type  string
+			Paths json.RawMessage
+		}
+		if err := json.Unmarshal(entry.Content, &status); err != nil {
+			return nil, err
+		}
+		switch status.Type {
+		case "system_prompt":
+			var prompt promptRecord
+			if err := json.Unmarshal(entry.Content, &prompt); err != nil {
+				return nil, err
+			}
+			if err := copyBlob("prompts", prompt.ObjectID, prompt.ObjectID, instructionSnapshotBytes); err != nil {
+				return nil, err
+			}
+		case "file_changed":
+			if err := references.Snapshots(status.Paths, func(id string) error {
+				return copyBlob("snapshots", id, id, 8<<20) // workspace.MaxFileBytes
+			}); err != nil {
+				return nil, err
+			}
+		case "child_turn_finished", "runtime_event":
+			body, err := childNoticeSourceBody(entry)
+			if err != nil {
+				return nil, err
+			}
+			var finish ChildFinish
+			if err := json.Unmarshal(body, &finish); err != nil {
+				return nil, err
+			}
+			if finish.Type != "child_turn_finished" || finish.TranscriptID == "" && finish.TranscriptJSONLID == "" {
+				continue
+			}
+			name, err := archive.Name(finish.TranscriptID, finish.TranscriptJSONLID)
+			if err != nil {
+				return nil, err
+			}
+			if err := copyBlob("transcripts", name, finish.TranscriptID, math.MaxInt); err != nil {
+				return nil, err
+			}
+			if err := copyBlob("transcripts", name+".jsonl", finish.TranscriptJSONLID, math.MaxInt); err != nil {
+				return nil, err
+			}
+			if finish.TurnID != "" {
+				links[finish.TurnID] = filepath.Join(filepath.Base(assets), "transcripts", name)
+			}
+		}
+	}
+	return links, nil
+}
+
 // Export rejects existing targets and copies referenced snapshots into a sibling assets directory.
 func (s *Store) Export(session, path string) error {
 	path, e := filepath.Abs(path)
@@ -501,11 +616,11 @@ func (s *Store) Export(session, path string) error {
 	if e != nil {
 		return e
 	}
-	data, e := s.Transcript(session, v.EntryTip)
+	entries, e := s.Branch(session, v.EntryTip)
 	if e != nil {
 		return e
 	}
-	exact, e := s.TranscriptJSONL(session, v.EntryTip)
+	exact, e := s.withLinkedCaptures(entries)
 	if e != nil {
 		return e
 	}
@@ -522,71 +637,30 @@ func (s *Store) Export(session, path string) error {
 			}
 		}
 	}()
-	lineage := filepath.Join(s.Root, "lineages", v.LineageID)
-	e = filepath.WalkDir(lineage, func(source string, d fs.DirEntry, err error) error {
-		if os.IsNotExist(err) && source == lineage {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(lineage, source)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(assets, rel)
-		if d.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("symlink in managed export assets: %s", source)
-		}
-		if d.IsDir() {
-			return privatefile.PrivateDir(target)
-		}
-		if !d.Type().IsRegular() {
-			return fmt.Errorf("unsupported managed export asset: %s", source)
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		raw, err := readArtifact(source, info.Size())
-		if err != nil {
-			return err
-		}
-		// Rewrite portable archive Markdown only. Exact JSONL, instructions and
-		// source snapshots retain their original bytes.
-		if strings.HasPrefix(filepath.ToSlash(rel), "compactions/") && !strings.HasSuffix(rel, ".jsonl") {
-			relativeRoot, err := filepath.Rel(filepath.Dir(target), assets)
-			if err != nil {
-				return err
-			}
-			raw = []byte(strings.ReplaceAll(string(raw), lineage+string(filepath.Separator), relativeRoot+"/"))
-		}
-		return privatefile.AtomicFile(target, raw, 0600)
+	links, e := s.exportAssets(assets, entries)
+	if e != nil {
+		return e
+	}
+	e = writeExportFile(sidecar, func(w io.Writer) error {
+		return s.writeTranscriptJSONLEntries(context.Background(), s.db, w, exact)
 	})
 	if e != nil {
 		return e
 	}
-	data = []byte(strings.ReplaceAll(string(data), lineage+string(filepath.Separator), filepath.Base(assets)+"/"))
-	sf, e := os.OpenFile(sidecar, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if e != nil {
-		return e
-	}
 	sidecarCreated = true
-	_, e = sf.Write(exact)
-	if e == nil {
-		e = sf.Sync()
-	}
-	if closeErr := sf.Close(); e == nil {
-		e = closeErr
-	}
-	if e != nil {
-		return e
-	}
+	e = writeExportFile(path, func(w io.Writer) error {
+		return s.writeTranscriptEntries(context.Background(), s.db, w, v.Name, entries, links)
+	})
+	ok = e == nil
+	return e
+}
+
+func writeExportFile(path string, write func(io.Writer) error) error {
 	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if e != nil {
 		return e
 	}
-	_, e = f.Write(data)
+	e = write(f)
 	if e == nil {
 		e = f.Sync()
 	}
@@ -598,6 +672,5 @@ func (s *Store) Export(session, path string) error {
 		os.Remove(path)
 		return e
 	}
-	ok = true
 	return nil
 }

@@ -60,22 +60,24 @@ func TestMutationViewsUseAppliedSnapshotDiffs(t *testing.T) {
 }
 
 func TestDiffCaptureIsBoundedAndIgnoresUnappliedPaths(t *testing.T) {
-	dir := t.TempDir()
-	blob := filepath.Join(dir, "snapshot")
-	if err := os.WriteFile(blob, []byte(strings.Repeat("a long changed line for presentation\n", 20000)), 0600); err != nil {
+	_, w, _, _ := toolFixture(t)
+	blobs := w.Store.CAS()
+	blob, err := blobs.Put([]byte(strings.Repeat("a long changed line for presentation\n", 20000)))
+	if err != nil {
 		t.Fatal(err)
 	}
+	after := workspace.State{Exists: true, Hash: blob}
 	changes := []workspace.PathChange{
-		{Path: "applied.txt", Applied: true, After: workspace.State{Exists: true, Blob: blob}},
-		{Path: "not-applied.txt", Applied: false, After: workspace.State{Exists: true, Blob: blob}},
+		{Path: "applied.txt", Applied: true, After: after},
+		{Path: "not-applied.txt", Applied: false, After: after},
 	}
-	result := presentFiles(context.Background(), nil, changes)
+	result := presentFiles(context.Background(), blobs, nil, changes)
 	if !strings.Contains(result.detail, "Diff truncated") || len(result.detail) > 270000 || strings.Contains(result.detail, "not-applied") || strings.Count(result.summary, "\n") > 11 {
 		t.Fatal("diff budget or applied-path filter", len(result.detail), result.summary)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	result = presentFiles(ctx, nil, changes)
+	result = presentFiles(ctx, blobs, nil, changes)
 	if !strings.Contains(result.detail, prompts.ToolDiffBudgetExhausted) {
 		t.Fatal(result.detail)
 	}

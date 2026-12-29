@@ -59,8 +59,8 @@ func internalStatus(typ string) bool {
 // PromptMetadata identifies an instruction snapshot and its placeholder group.
 // Purpose defaults to coding when no request is associated with the snapshot.
 type PromptMetadata struct {
-	Actor, Purpose, Path string
-	RequestID            int64 // Zero when the snapshot has no associated request.
+	Actor, Purpose, ObjectID string
+	RequestID                int64 // Zero when the snapshot has no associated request.
 }
 
 // GroupKey returns actor + NUL + purpose for one replay placeholder per group.
@@ -70,7 +70,7 @@ func (p PromptMetadata) GroupKey() string { return p.Actor + "\x00" + p.Purpose 
 // Message is the exact canonical message. ChildCompletion is separate bounded
 // human presentation for omitted child notifications; it is never model input.
 // Status bodies stay unloaded.
-// Prompt is nonnil only for system_prompt statuses. No instruction file or tool
+// Prompt is nonnil only for system_prompt statuses. No instruction content or tool
 // detail is loaded to produce a view.
 type EntryView struct {
 	Entry           Entry

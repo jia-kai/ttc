@@ -24,7 +24,6 @@ func (s *Store) CommitChange(session, call string, paths any) (int64, error) {
 		if ro {
 			return errors.New(prompts.HistorySessionReadOnly)
 		}
-		// Schema 17 requires reversible; all recorded edits now support restore.
 		r, e := tx.Exec(`INSERT INTO file_changes(session_id,previous_id,call_id,paths_json,reversible,created_ms) SELECT id,file_tip_id,?,?,1,? FROM sessions WHERE id=?`, call, string(b), time.Now().UnixMilli(), session)
 		if e != nil {
 			return e
@@ -40,7 +39,10 @@ func (s *Store) CommitChange(session, call string, paths any) (int64, error) {
 		if e := tx.QueryRow("SELECT c.actor_id,coalesce(q.turn_id,'') FROM tool_calls c JOIN model_requests q ON q.id=c.request_id WHERE c.id=?", call).Scan(&actor, &turn); e != nil {
 			return e
 		}
-		event, _ := json.Marshal(map[string]any{"type": "file_changed", "change_id": id, "call_id": call, "paths": paths})
+		event, e := json.Marshal(map[string]any{"type": "file_changed", "change_id": id, "call_id": call, "paths": json.RawMessage(b)})
+		if e != nil {
+			return e
+		}
 		if _, e := appendTx(tx, session, turn, actor, "status", "", false, event, 0); e != nil {
 			return e
 		}

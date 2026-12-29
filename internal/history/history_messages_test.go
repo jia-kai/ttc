@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 
 	"ttc/internal/llm"
@@ -70,8 +69,6 @@ func TestHistoryPersistenceMessages(t *testing.T) {
 	requireHistoryMessage(t, err, "invalid history JSON")
 	_, err = s.RecordSystemPrompt(v.ID, turn, "main/child", request, strings.Repeat("x", instructionSnapshotBytes+1))
 	requireHistoryMessage(t, err, "instruction snapshot exceeds 1 MiB")
-	_, err = s.Artifact(v.ID, "../details", nil)
-	requireHistoryMessage(t, err, "invalid artifact category")
 	if _, err := s.db.Exec("UPDATE sessions SET read_only=1 WHERE id=?", v.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -79,49 +76,6 @@ func TestHistoryPersistenceMessages(t *testing.T) {
 	requireHistoryMessage(t, err, "session is read-only")
 	_, err = s.CommitChange(v.ID, "call", []string{})
 	requireHistoryMessage(t, err, "session is read-only")
-}
-
-func TestHistoryArtifactMessagesAndWrapping(t *testing.T) {
-	s, v, _, _ := historyFixture(t)
-	for _, maxBytes := range []int64{-1, math.MaxInt64} {
-		_, err := openArtifact("unused", maxBytes)
-		requireHistoryMessage(t, err, "invalid saved artifact byte limit")
-	}
-	path := filepath.Join(t.TempDir(), "fifo")
-	if err := syscall.Mkfifo(path, 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, err := readArtifact(path, 10)
-	requireHistoryMessage(t, err, "saved artifact must be a regular file")
-	data := []byte("original")
-	path, err = s.Artifact(v.ID, "details", data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("changed!"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.Artifact(v.ID, "details", data)
-	requireHistoryMessage(t, err, "artifact hash conflict")
-	if err := os.WriteFile(path, []byte("too large!"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.Artifact(v.ID, "details", data)
-	requireHistoryMessage(t, err, "read saved artifact: saved artifact exceeds 8-byte limit")
-	if errors.Unwrap(err) == nil || errors.Unwrap(err).Error() != "saved artifact exceeds 8-byte limit" {
-		t.Fatal("saved-artifact wrapping lost", err)
-	}
-	_, err = filepathHash(filepath.Dir(path))
-	requireHistoryMessage(t, err, "compaction archive must be a regular file")
-	archive, err := s.writeArchive(v.ID, []byte("Markdown"), []byte("JSONL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(archive, []byte("changed"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.writeArchive(v.ID, []byte("Markdown"), []byte("JSONL"))
-	requireHistoryMessage(t, err, "archive content conflict")
 }
 
 func TestHistoryAdmissionMessages(t *testing.T) {
@@ -181,11 +135,11 @@ func TestHistoryArchiveCaptions(t *testing.T) {
 		t.Fatalf("pending call caption = %q, %v", text, err)
 	}
 	pending := &llm.Message{Type: llm.TypeAssistant, Content: "Last partial reply"}
-	path, err := s.ArchiveActorTranscript(v.ID, "main/other-child", pending)
+	archive, err := s.ArchiveActorTranscript(v.ID, "main/other-child", pending)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(archive.Path)
 	want := "# Child conversation · main/other-child\n\n### Uncommitted assistant output\n\nLast partial reply\n\n"
 	if err != nil || string(data) != want {
 		t.Fatalf("child archive = %q, %v; want %q", data, err, want)
@@ -225,15 +179,14 @@ func TestHistoryInputMessagesPreserveWrapping(t *testing.T) {
 // inspection pagination or prompt-recall UI text.
 func TestHistoryModelFacingDiagnosticsUsePromptAssets(t *testing.T) {
 	functions := map[string][]string{
-		"archive.go":    {"writeArchive", "filepathHash"},
-		"artifact.go":   {"readArtifact", "openArtifact"},
+		"archive.go":    {"writeArchive"},
 		"children.go":   {"FinishChildTurn", "validateChildFinish", "validateChildFinishFields", "validateChildFinishState", "readChildFinish"},
 		"compact.go":    {"continueAt"},
 		"events.go":     {"AdmitRequest", "BeginChildTurn", "InvalidateContext"},
 		"export.go":     {"writeTranscriptEntries", "exportTextWith", "ArchiveActorTranscript", "writeTranscriptJSONLEntries"},
 		"transcript.go": {"recordActorBoundary", "selectedActorEntries", "WriteActorTranscript", "ActorCompactionTip"},
 		"fork.go":       {"validateHistoryTip"},
-		"history.go":    {"appendTx", "Append", "Messages", "messagesWith", "StartRequest", "FinishRequest", "CallIntent", "CallResult", "Artifact", "RecordSystemPrompt", "Assistant"},
+		"history.go":    {"appendTx", "Append", "Messages", "messagesWith", "StartRequest", "FinishRequest", "CallIntent", "CallResult", "RecordSystemPrompt", "Assistant"},
 		"inputs.go":     {"inputMetadataWith", "enrichInput"},
 		"inspect.go":    {"RequestMessages"},
 		"projection.go": {"projectInspectionText", "projectExportText"},

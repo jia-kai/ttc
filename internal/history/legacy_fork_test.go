@@ -119,10 +119,6 @@ func TestSchema13LegacyManualCopyMigratesAndForksWithoutHistoricalCopies(t *test
 	s, source, turn := usageFixture(t)
 	ctx := context.Background()
 	admitted := admitUsage(t, s, source, turn, false)
-	const system = "Original schema-13 measurement instructions.\n"
-	if _, err := s.RecordSystemPrompt(source.ID, turn, "main", admitted.RequestID, system); err != nil {
-		t.Fatal(err)
-	}
 	_, calls, err := s.Assistant(source.ID, turn, "main", admitted.RequestID, llm.Message{Type: llm.TypeAssistant, Calls: []llm.ToolCall{
 		{ID: "legacy_read", Name: "read", Arguments: json.RawMessage(`{"path":"legacy.txt"}`)},
 	}})

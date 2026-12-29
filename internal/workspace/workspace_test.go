@@ -12,12 +12,12 @@ import (
 )
 
 func TestMutationReadsRejectShellGrownFile(t *testing.T) {
-	w, saved, _, _ := fixture(t)
+	w, _, _, _ := fixture(t)
 	path := filepath.Join(w.Root, "grown")
 	if err := os.WriteFile(path, []byte("small"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	state, _, err := w.capture(saved.ID, path)
+	state, _, err := w.capture(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +27,7 @@ func TestMutationReadsRejectShellGrownFile(t *testing.T) {
 	if err := current(path, state); err == nil || !strings.Contains(err.Error(), "8 MiB") {
 		t.Fatal("conflict check accepted oversized file", err)
 	}
-	if _, _, err := w.capture(saved.ID, path); err == nil || !strings.Contains(err.Error(), "8 MiB") {
+	if _, _, err := w.capture(path); err == nil || !strings.Contains(err.Error(), "8 MiB") {
 		t.Fatal("snapshot accepted oversized file", err)
 	}
 }

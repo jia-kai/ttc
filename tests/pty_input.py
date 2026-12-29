@@ -2,6 +2,7 @@
 """Offline real-terminal regression for the editor, completion, help and export."""
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -256,7 +257,7 @@ path.write_text('Edited in external editor.\\nsecond line  \\n\\n \\t')
         assert prompts, 'Exact export omitted saved instruction snapshots'
         for record in prompts:
             instructions = record['instructions']
-            assert instructions and instructions == Path(record['entry']['Content']['path']).read_text()
+            assert instructions and hashlib.sha256(instructions.encode()).hexdigest() == record['entry']['Content']['object_id']
             assert instructions not in markdown, 'Readable export exposed system instructions'
         with sqlite3.connect(data / 'history.sqlite') as db:
             messages = [json.loads(row[0])['content'] for row in db.execute(

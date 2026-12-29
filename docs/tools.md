@@ -546,17 +546,19 @@ Input: `{path, format?, scope?}`.
   No-text failures use an explicit fallback; an empty final stream is a failure.
   A separate `warning` identifies partial work and possible side effects.
 - Failure artifacts: `transcript_path` (Markdown) and `transcript_jsonl_path`
-  (exact records) point to private, durable lineage artifacts containing the
-  child's whole selected conversation, including original pre-compaction entries
-  and earlier persistent assignments. Export failure instead reports
-  `transcript_export_error` and an explicit warning, without inventing a path.
-  Warning and paths are not clipped with the 6 KiB answer. Foreground results
-  and background finish notifications carry the same failure metadata.
-  Transcript artifacts share lineage retention. If completion
+  (exact records) point to private, readable copies under `transcripts/`
+  containing the child's whole selected conversation, including original
+  pre-compaction entries and earlier persistent assignments. Export failure
+  instead reports `transcript_export_error` and an explicit warning, without
+  inventing a path. Warning and paths are not clipped with the 6 KiB answer.
+  Foreground results and background finish notifications carry the same failure
+  metadata. History references the authoritative CAS objects. Collection removes
+  copies once no retained completion references the pair. If completion
   storage/publication itself fails, the runtime aborts explicitly; its fatal
   error includes the warning and transcript paths (or export error), without
   claiming delivery of a background notification. A failed completion commit
-  creates no finish-event reference.
+  creates no finish-event reference, so save those files before the next
+  cleanup.
 - Background: foreground waits; background returns its current snapshot.
   Background launch results omit stdout and final-answer references; their
   completion notification delivers the answer once, including when the launch

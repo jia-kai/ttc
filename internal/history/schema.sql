@@ -1,4 +1,4 @@
-PRAGMA user_version = 17;
+PRAGMA user_version = 18;
 
 CREATE TABLE workspaces (
     id TEXT PRIMARY KEY NOT NULL,

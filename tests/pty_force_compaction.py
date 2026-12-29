@@ -7,6 +7,7 @@ request/context snapshots and complete exceptions survive every invocation.
 import argparse
 import json
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 import time
@@ -136,7 +137,8 @@ def verify_forced_request(db, source, loaded, prefix, baseline_count):
         "SELECT content_json FROM entries WHERE session_id=? "
         "AND json_extract(content_json,'$.type')='system_prompt' ORDER BY id LIMIT 1",
         (source,)).fetchone()[0])
-    assert Path(systems[0]['path']).read_bytes() == Path(seed_system['path']).read_bytes(), 'Summary changed the coding system prompt'
+    assert re.fullmatch(r'[0-9a-f]{64}', seed_system['object_id']), seed_system
+    assert systems[0]['object_id'] == seed_system['object_id'], 'Summary changed the coding system prompt'
     return {'request_ids': [row[0] for row in requests], 'summary_request': request,
             'prefix_messages': len(prefix), 'oversized_assistant_bytes': len(SEED.encode()),
             'cache_lineage': lineage[loaded], 'system_snapshot': systems[0],
@@ -216,7 +218,7 @@ def run(root, binary):
                 "SELECT count(*) FROM entries WHERE source_id IS NULL "
                 "AND json_extract(content_json,'$.recovered_from_event_seq') IS NOT NULL").fetchone()[0]
         (root / 'verification.json').write_text(json.dumps(evidence, indent=2))
-        assert not list(data.glob('lineages/*/compactions')), 'Recovery eagerly created archives'
+        assert not list(data.glob('transcripts/*')), 'Recovery eagerly created archives'
         idle = root / 'idle.json'
         idle.write_text('[]')  # Any extra provider call must fail loudly.
         terminal = Terminal(base + ['--offline-script', str(idle), '--session', current],

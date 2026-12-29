@@ -12,12 +12,6 @@ HistoryRequestCompletionStatus: "invalid terminal request or attempt status"
 HistoryRequestAttemptMetadata:
   "request attempt duration and number must be nonnegative"
 HistoryNotificationMessageType: "invalid notification message type %q"
-HistoryArtifactCategory: "invalid artifact category"
-HistoryArtifactConflict: "artifact hash conflict"
-HistoryArtifactLimit: "invalid saved artifact byte limit"
-HistoryArtifactRead: "read saved artifact: %w"
-HistoryArtifactRegularFile: "saved artifact must be a regular file"
-HistoryArtifactTooLarge: "saved artifact exceeds %d-byte limit"
 HistoryAssistantArguments: "invalid provider call arguments"
 HistoryChildAnswer: "child answer must be valid UTF-8 and at most 6 KiB"
 HistorySavedChildAnswer:

@@ -259,7 +259,7 @@ func TestSchema7InvalidCompletionRollback(t *testing.T) {
 				before := scalar(t, db, "SELECT json_group_array(content_json) FROM entries")
 				tx := transaction(t, db)
 				var events []Progress
-				err := Apply(tx, func(p Progress) { events = append(events, p) })
+				err := applyFixture(t, tx, func(p Progress) { events = append(events, p) })
 				if err == nil || !strings.Contains(err.Error(), "migrate history schema 7 to 8: entry 1000") {
 					t.Fatal("invalid completion accepted or lacks entry context", err)
 				}
@@ -295,7 +295,7 @@ func TestSchema7ProgressAndBoundedBatches(t *testing.T) {
 		t.Fatal("row batch bound", len(batch), err)
 	}
 	var events []Progress
-	if err := Apply(tx, func(p Progress) { events = append(events, p) }); err != nil {
+	if err := applyFixture(t, tx, func(p Progress) { events = append(events, p) }); err != nil {
 		t.Fatal(err)
 	}
 	checkProgress(t, events, 7)
@@ -431,7 +431,7 @@ func TestSchema7ChildSnapshotSelectionAndRollback(t *testing.T) {
 			db := schema7Fixture(t)
 			completionInsert(t, db, 100, `{"type":"child_state","child":`+child+`}`)
 			tx := transaction(t, db)
-			if err := Apply(tx, nil); err == nil {
+			if err := applyFixture(t, tx, nil); err == nil {
 				t.Fatal("invalid child snapshot accepted", child)
 			}
 			if err := tx.Rollback(); err != nil {
@@ -449,7 +449,7 @@ func TestSchema7FailureRollsBackEarlierUpgrades(t *testing.T) {
 	completionInsert(t, db, 100, `{"type":"child_turn_finished","status":"invalid"}`)
 	before := scalar(t, db, "SELECT json_group_array(json_array(id,content_json,kind,role,parent_id)) FROM entries")
 	tx := transaction(t, db)
-	if err := Apply(tx, nil); err == nil || !strings.Contains(err.Error(), "schema 7 to 8") {
+	if err := applyFixture(t, tx, nil); err == nil || !strings.Contains(err.Error(), "schema 7 to 8") {
 		t.Fatal("expected final-step failure", err)
 	}
 	if got := scalarTx(t, tx, "PRAGMA user_version"); got != "7" {

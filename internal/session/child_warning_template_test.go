@@ -13,7 +13,7 @@ func TestChildFailureTemplatesPreserveExactMessageBytes(t *testing.T) {
 	const base = "Child assignment failed; this is partial work, not a completed result. Partial work may have side effects; inspect the workspace and complete child transcript before continuing."
 	for _, inherited := range []bool{false, true} {
 		finish := history.ChildFinish{Outcome: "failed", ContextState: "closed"}
-		childFailureMetadata(&finish, inherited, "/archive.md", nil)
+		childFailureMetadata(&finish, inherited, history.TranscriptArchive{Path: "/archive.md"}, nil)
 		want := base
 		if inherited {
 			want += " This assignment produced no new assistant text; the returned text is from the previous assignment."
@@ -24,7 +24,7 @@ func TestChildFailureTemplatesPreserveExactMessageBytes(t *testing.T) {
 		}
 	}
 	finish := history.ChildFinish{Outcome: "failed", ContextState: "closed", Answer: "partial"}
-	childFailureMetadata(&finish, false, "", errors.New("disk failure"))
+	childFailureMetadata(&finish, false, history.TranscriptArchive{}, errors.New("disk failure"))
 	if want := base + " Complete child transcript export failed: disk failure"; finish.Warning != want || finish.Answer != "partial" {
 		t.Fatalf("export failure bytes changed: %#v; want warning=%q", finish, want)
 	}

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"ttc/internal/llm"
-	"ttc/internal/privatefile"
 	"ttc/internal/render"
 )
 
@@ -53,7 +52,12 @@ func TestCleanupDeletesWholeLineageAndPreservesUserState(t *testing.T) {
 	if _, err := s.CallResult(v.ID, turn, "main", calls[0], result, nil, map[string]string{"name": "write"}, render.Tool("write", call.Arguments, result), true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RecordSystemPrompt(v.ID, turn, "main", req, "Exact instructions."); err != nil {
+	promptID, err := s.RecordSystemPrompt(v.ID, turn, "main", req, "Exact instructions.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.ReadEntryView(t.Context(), promptID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.FinishRequest(req, RequestCompletion{Status: "completed", Attempts: []RequestAttempt{{Status: "completed", Usage: &llm.Usage{InputTokens: 100}}}}); err != nil {
@@ -64,9 +68,6 @@ func TestCleanupDeletesWholeLineageAndPreservesUserState(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.RequestMessages(v.ID, turn, "compaction", childRequest, []llm.Message{{Type: llm.TypeAssistant, Content: "Child output"}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.boundaryArtifact(v.ID, []byte(`{"type":"request"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.FinishTurn(turn, "completed"); err != nil {
@@ -110,8 +111,8 @@ func TestCleanupDeletesWholeLineageAndPreservesUserState(t *testing.T) {
 			t.Fatal(table, count, err)
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(s.Root, "lineages", v.LineageID)); !os.IsNotExist(err) {
-		t.Fatal("expired assets survived", err)
+	if _, err := s.cas.Get(view.Prompt.ObjectID, 1024); err == nil {
+		t.Fatal("expired prompt survived collection")
 	}
 	if b, err := os.ReadFile(credential); err != nil || string(b) != "credentials stay" {
 		t.Fatal("credentials removed", string(b), err)
@@ -194,48 +195,6 @@ func TestCleanupSQLRollbackAndRecentActivityProtection(t *testing.T) {
 	}
 }
 
-func TestCleanupNeverFollowsManagedSymlinks(t *testing.T) {
-	for _, location := range []string{"lineages", "lineage", "nested"} {
-		t.Run(location, func(t *testing.T) {
-			s, v, _, _ := historyFixture(t)
-			outside := t.TempDir()
-			sentinel := filepath.Join(outside, "sentinel")
-			if err := os.WriteFile(sentinel, []byte("keep outside bytes"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			link := filepath.Join(s.Root, location)
-			if location == "lineage" || location == "nested" {
-				if err := privatefile.PrivateDir(filepath.Join(s.Root, "lineages")); err != nil {
-					t.Fatal(err)
-				}
-				link = filepath.Join(s.Root, "lineages", v.LineageID)
-				if location == "nested" {
-					if err := privatefile.PrivateDir(link); err != nil {
-						t.Fatal(err)
-					}
-					link = filepath.Join(link, "snapshot-link")
-				}
-			}
-			if err := os.Symlink(outside, link); err != nil {
-				t.Fatal(err)
-			}
-			now := time.Now()
-			ageLineage(t, s, v.LineageID, now.Add(-31*24*time.Hour))
-			removed, err := s.maintain(context.Background(), now, "", 1, nil)
-			if location == "lineages" {
-				if err == nil || removed.RemovedLineages != 0 {
-					t.Fatal("followed managed parent symlink", removed, err)
-				}
-			} else if err != nil || removed.RemovedLineages != 1 {
-				t.Fatal("failed to unlink symlink itself", removed, err)
-			}
-			if b, err := os.ReadFile(sentinel); err != nil || string(b) != "keep outside bytes" {
-				t.Fatal("outside tree changed", string(b), err)
-			}
-		})
-	}
-}
-
 func TestCleanupHonorsCancellation(t *testing.T) {
 	s, v, _, _ := historyFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -245,20 +204,5 @@ func TestCleanupHonorsCancellation(t *testing.T) {
 	}
 	if _, err := s.Session(v.ID); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestCleanupRejectsLineagePathTraversal(t *testing.T) {
-	s, v, _, _ := historyFixture(t)
-	now := time.Now()
-	if _, err := s.db.Exec("UPDATE sessions SET lineage_id='../outside',last_activity_ms=? WHERE id=?", now.Add(-31*24*time.Hour).UnixMilli(), v.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.maintain(context.Background(), now, "", 1, nil); err == nil || !strings.Contains(err.Error(), "invalid retention lineage") {
-		t.Fatal("unsafe lineage path accepted", err)
-	}
-	var count int
-	if err := s.db.QueryRow("SELECT count(*) FROM sessions WHERE id=?", v.ID).Scan(&count); err != nil || count != 1 {
-		t.Fatal("unsafe lineage altered SQL history", count, err)
 	}
 }

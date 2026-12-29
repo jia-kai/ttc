@@ -17,7 +17,7 @@ func applyCurrent(t *testing.T, db *sql.DB) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if err := Apply(tx, nil); err != nil {
+	if err := applyFixture(t, tx, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -127,7 +127,7 @@ func TestSchema6CorruptClassificationRollsBack(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := Apply(tx, nil); err == nil {
+			if err := applyFixture(t, tx, nil); err == nil {
 				tx.Rollback()
 				t.Fatal("accepted invalid legacy classification")
 			}

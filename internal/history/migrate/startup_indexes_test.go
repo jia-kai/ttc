@@ -32,7 +32,7 @@ func TestStartupIndexesMigrationProgressAndEvidence(t *testing.T) {
 	before := scalar(t, db, "SELECT json_group_array(json_array(id,source_id,content_json)) FROM entries")
 	tx := transaction(t, db)
 	var events []Progress
-	if err := Apply(tx, func(event Progress) { events = append(events, event) }); err != nil {
+	if err := applyFixture(t, tx, func(event Progress) { events = append(events, event) }); err != nil {
 		t.Fatal(err)
 	}
 	checkProgress(t, events, 9)
@@ -74,7 +74,7 @@ func TestStartupIndexesMigrationFailureRollsBack(t *testing.T) {
 	exec(t, db, "CREATE INDEX entry_prompt_recall ON entries(id)")
 	tx := transaction(t, db)
 	var events []Progress
-	err := Apply(tx, func(event Progress) { events = append(events, event) })
+	err := applyFixture(t, tx, func(event Progress) { events = append(events, event) })
 	if err == nil || !strings.Contains(err.Error(), "schema 9 to 10") {
 		t.Fatal("expected second-index failure", err)
 	}

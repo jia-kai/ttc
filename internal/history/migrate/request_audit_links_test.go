@@ -9,7 +9,7 @@ func TestSchema16AuditLinks(t *testing.T) {
 	before := scalar(t, db, "SELECT total_changes()")
 	tx := transaction(t, db)
 	var events []Progress
-	if err := Apply(tx, func(p Progress) { events = append(events, p) }); err != nil {
+	if err := applyFixture(t, tx, func(p Progress) { events = append(events, p) }); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -36,7 +36,7 @@ func TestSchema16RejectsExistingAuditLinks(t *testing.T) {
 	applyCurrent(t, db)
 	exec(t, db, "PRAGMA user_version=16")
 	tx := transaction(t, db)
-	if err := Apply(tx, nil); err == nil {
+	if err := applyFixture(t, tx, nil); err == nil {
 		t.Fatal("accepted existing request_audit_links")
 	}
 }

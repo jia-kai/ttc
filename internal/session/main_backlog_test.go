@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -346,8 +345,12 @@ func TestOmittedChildCompletionRemainsRecoverableThroughMainExport(t *testing.T)
 					t.Fatal(err)
 				}
 			}
-			path := filepath.Join(t.TempDir(), "child-failure.md")
-			finish := history.ChildFinish{ChildID: child, TurnID: turn, JobID: "job_export", Outcome: "failed", ContextState: "closed", ResultEntry: result, Answer: answer, Warning: "UNIQUE_FAILURE_WARNING", Error: "UNIQUE_FAILURE_ERROR", TranscriptPath: path, TranscriptJSONLPath: path + ".jsonl"}
+			a, err := r.Store.ArchiveActorTranscript(r.Current(), child, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finish := history.ChildFinish{ChildID: child, TurnID: turn, JobID: "job_export", Outcome: "failed", ContextState: "closed", ResultEntry: result, Answer: answer, Warning: "UNIQUE_FAILURE_WARNING", Error: "UNIQUE_FAILURE_ERROR",
+				TranscriptPath: a.Path, TranscriptJSONLPath: a.Path + ".jsonl", TranscriptID: a.MarkdownID, TranscriptJSONLID: a.JSONLID}
 			seq, err := r.Store.FinishChildTurn(r.Current(), &finish)
 			if err != nil {
 				t.Fatal(err)

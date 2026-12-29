@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -372,9 +371,7 @@ func TestMainUsageLegacyUsageNeedsNoPrompt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Remove(view.Prompt.Path); err != nil {
-					t.Fatal(err)
-				}
+				removeObject(t, s, view.Prompt.ObjectID)
 			}
 			finishUsage(t, s, admitted.RequestID, "completed", &llm.Usage{InputTokens: 100})
 			loaded, err := s.Load(v.ID)
@@ -400,9 +397,7 @@ func TestMainUsageLegacyDoesNotReadPromptArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(view.Prompt.Path, []byte(strings.Repeat("x", instructionSnapshotBytes+1)), 0600); err != nil {
-		t.Fatal(err)
-	}
+	removeObject(t, s, view.Prompt.ObjectID)
 	finishUsage(t, s, admitted.RequestID, "completed", &llm.Usage{InputTokens: 100})
 	got := readUsage(t, s, v.ID)
 	if got.Reported == nil || got.Anchor == nil || got.Reported.Tokens.InputTokens != 100 || got.Anchor.Checkpoint != nil {

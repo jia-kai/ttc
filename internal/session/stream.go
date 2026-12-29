@@ -15,9 +15,8 @@ import (
 // locks across potentially blocking frontend delivery.
 func (r *Runtime) stream(ctx context.Context, turn, actor string, request int64, input llm.Request, emit func(llm.StreamEvent) error) error {
 	input.Observe = func(event llm.BoundaryEvent) error {
-		// Artifact preparation is independent of the writable session cursor:
-		// continuation keeps the same lineage-owned artifact directory. Do not
-		// serialize large payload parsing or disk IO across active model streams.
+		// Prepare immutable objects outside routing locks. Publication rechecks
+		// the selected base under the current continuation's cursor.
 		for attempt := 0; attempt < 3; attempt++ {
 			prepared, err := r.Store.PrepareBoundary(r.Current(), request, event)
 			if err != nil {

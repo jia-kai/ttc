@@ -189,7 +189,7 @@ func TestHistoricalDirectoryMetadataDoesNotGrantOwnership(t *testing.T) {
 			if err := os.WriteFile(path, []byte("saved"), 0644); err != nil {
 				t.Fatal(err)
 			}
-			after, _, err := w.capture(saved.ID, path)
+			after, _, err := w.capture(path)
 			if err != nil {
 				t.Fatal(err)
 			}

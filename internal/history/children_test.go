@@ -179,7 +179,7 @@ func TestChildRecoveryPreservesCanonicalBodyAndOriginalEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			archiveBefore, err := os.ReadFile(archive + ".jsonl")
+			archiveBefore, err := os.ReadFile(archive.Path + ".jsonl")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -210,7 +210,7 @@ func TestChildRecoveryPreservesCanonicalBodyAndOriginalEvidence(t *testing.T) {
 			if err := s.db.QueryRow("SELECT result_json FROM tool_calls WHERE id=?", calls[0]).Scan(&result); err != nil || result != evidence {
 				t.Fatal("rewrote original tool result", result, err)
 			}
-			archiveAfter, err := os.ReadFile(archive + ".jsonl")
+			archiveAfter, err := os.ReadFile(archive.Path + ".jsonl")
 			if err != nil || string(archiveBefore) != string(archiveAfter) {
 				t.Fatal("rewrote original archive", err)
 			}

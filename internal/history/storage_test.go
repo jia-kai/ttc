@@ -49,6 +49,9 @@ func TestStorageStatsIncludesWALAndAllEntryKinds(t *testing.T) {
 	if stats.Bytes != physicalHistoryBytes(t, s) || stats.Entries != count || stats.OldestMS != -123 {
 		t.Fatalf("incorrect stats: %+v count=%d", stats, count)
 	}
+	if size, err := s.cas.Bytes(context.Background()); err != nil || size == 0 || size != stats.CASBytes {
+		t.Fatal("artifact bytes not measured separately", size, stats, err)
+	}
 }
 
 func TestStorageStatsEmptyVersusEpoch(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,6 +48,9 @@ func TestMaintenanceProgressCountsCandidatesNotDeletedFamilies(t *testing.T) {
 	var phases []string
 	lastCandidate := int64(-1)
 	for _, p := range reports {
+		if strings.HasPrefix(p.Phase, "cas-") && p.Phase != "cas-gc" {
+			continue // GC reports its own phase-local counts.
+		}
 		phases = append(phases, p.Phase)
 		if p.Phase == "candidates" {
 			if p.Total != 2 || p.Completed < lastCandidate || p.Completed > p.Total {
@@ -60,14 +64,14 @@ func TestMaintenanceProgressCountsCandidatesNotDeletedFamilies(t *testing.T) {
 	if lastCandidate != 2 {
 		t.Fatal("must process both candidates despite deleting only one", reports)
 	}
-	want := []string{"discovery", "candidates", "indexes", "candidates", "commit", "assets", "reclamation", "checkpoint", "vacuum", "checkpoint", "statistics"}
+	want := []string{"discovery", "candidates", "indexes", "candidates", "commit", "reclamation", "checkpoint", "vacuum", "checkpoint", "cas-gc", "statistics"}
 	if phases = slices.Compact(phases); !slices.Equal(phases, want) {
 		t.Fatalf("phases %v, want %v", phases, want)
 	}
 }
 
 func TestMaintenanceProgressCancellationAtCommitBoundary(t *testing.T) {
-	for _, phase := range []string{"indexes", "assets"} {
+	for _, phase := range []string{"indexes", "cas-gc"} {
 		t.Run(phase, func(t *testing.T) {
 			s, v, _, _ := historyFixture(t)
 			now := time.Now()
@@ -84,8 +88,8 @@ func TestMaintenanceProgressCancellationAtCommitBoundary(t *testing.T) {
 				}
 			})
 			want := 0
-			if phase == "assets" {
-				want = 1 // SQL is already committed even when asset cleanup fails.
+			if phase == "cas-gc" {
+				want = 1 // SQL is committed before artifact collection starts.
 			}
 			if !errors.Is(err, context.Canceled) || result.RemovedLineages != want || result.RemovedEntries != int64(want)*entries {
 				t.Fatal("wrong committed deletion count", result, err)

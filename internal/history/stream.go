@@ -13,8 +13,8 @@ import (
 
 const boundaryArtifactBytes int64 = 256 << 20
 
-// ErrBoundaryBaseChanged means preparation became stale after routing or the
-// nearest selected request base changed. Prepare again outside publication locks.
+// ErrBoundaryBaseChanged means routing, a new base or artifact collection made
+// the preparation stale. Prepare again outside publication locks.
 var ErrBoundaryBaseChanged = errors.New("prepared boundary base changed")
 
 // boundaryRecord retains capture artifacts separately from model context.
@@ -74,39 +74,36 @@ const boundaryAttemptAncestry = `WITH RECURSIVE target(request,attempt,floor) AS
  UNION ALL SELECT e.id,` + auditParent + `,coalesce(` + boundaryHeaderMatch + `,0)
  FROM entries e JOIN ancestry a ON e.id=a.parent_id WHERE NOT a.header AND e.id>(SELECT floor FROM target)) `
 
+// The selected session must own the request or continue its owner. Check at
+// preparation and again at publication because a handoff can change routing.
+const boundaryOwner = `WITH RECURSIVE chain(id,predecessor_id) AS (
+ SELECT id,predecessor_id FROM sessions WHERE id=?
+ UNION ALL SELECT s.id,s.predecessor_id FROM sessions s JOIN chain c ON s.id=c.predecessor_id)
+ SELECT r.actor_id,r.purpose,coalesce(r.turn_id,''),r.event_cutoff,coalesce(s.active_entry_id,0)
+ FROM model_requests r CROSS JOIN sessions s WHERE r.id=? AND s.id=?
+ AND EXISTS(SELECT 1 FROM chain WHERE id=r.session_id)`
+
 // RecordPreparedBoundary publishes on the selected writable continuation. Only
 // headers on its ancestry may own a response, never a sibling branch's header.
 func (s *Store) RecordPreparedBoundary(session, turn, actor string, request int64, conversation string, p PreparedBoundary) ([]messagestream.Item, error) {
-	if p.raw == "" {
-		return nil, errors.New("boundary was not prepared")
+	if p.store != s {
+		return nil, errors.New("boundary was not prepared by this store")
 	}
 	if request != p.request || actor != p.actor {
 		return nil, ErrBoundaryBaseChanged
 	}
 	var item messagestream.Item
 	err := s.transact(func(tx *sql.Tx) error {
-		var lineage string
-		var tip int64
-		if err := tx.QueryRow("SELECT lineage_id,coalesce(active_entry_id,0) FROM sessions WHERE id=?", session).Scan(&lineage, &tip); err != nil {
-			return err
-		}
-		if lineage != p.lineage {
+		if p.generation != s.gcGeneration.Load() {
 			return ErrBoundaryBaseChanged
 		}
-		var ownerSession, ownerTurn, ownerActor, purpose string
-		var cutoff int64
-		if err := tx.QueryRow("SELECT session_id,coalesce(turn_id,''),actor_id,purpose,event_cutoff FROM model_requests WHERE id=?", request).Scan(&ownerSession, &ownerTurn, &ownerActor, &purpose, &cutoff); err != nil {
-			return err
+		var ownerTurn, ownerActor, purpose string
+		var cutoff, tip int64
+		if err := tx.QueryRow(boundaryOwner, session, request, session).Scan(&ownerActor, &purpose, &ownerTurn, &cutoff, &tip); err != nil {
+			return fmt.Errorf("check boundary request ownership: %w", err)
 		}
 		if actor != ownerActor || turn != ownerTurn {
 			return errors.New("boundary request actor/turn mismatch")
-		}
-		var successor bool
-		if err := tx.QueryRow(`WITH RECURSIVE successors(id) AS (SELECT id FROM sessions WHERE id=? UNION ALL SELECT s.id FROM sessions s JOIN successors p ON s.predecessor_id=p.id) SELECT EXISTS(SELECT 1 FROM successors WHERE id=?)`, ownerSession, session).Scan(&successor); err != nil {
-			return err
-		}
-		if !successor {
-			return errors.New("boundary request session mismatch")
 		}
 		var header int64
 		err := tx.QueryRow(boundaryAttemptAncestry+`SELECT id FROM ancestry WHERE header LIMIT 1`, request, p.attempt, cutoff, tip).Scan(&header)
@@ -172,7 +169,7 @@ const streamItemsSQL = boundaryAncestry + `SELECT e.id,e.actor_id,e.content_json
 // compaction. It selects the latest revision per request attempt on the immutable
 // ancestry ending at tip, preserving header order. Revisions after tip are never
 // included, even for earlier headers. Zero selects an empty history; negative
-// tips are invalid. Old per-part change entries are ignored.
+// tips are invalid.
 func (s *Store) StreamItems(ctx context.Context, tip int64) ([]messagestream.Item, error) {
 	if tip < 0 {
 		return nil, errors.New("stream replay tip must not be negative")
@@ -211,6 +208,10 @@ type attemptKey struct {
 	attempt int
 }
 
+func boundaryDirection(direction string) bool {
+	return direction == "request" || direction == "response" || direction == "outcome"
+}
+
 // streamGroups folds revisions in selected entry order. The first visible
 // event owns the row position; later revisions update its inspection targets.
 type streamGroups map[attemptKey]*messagestream.Item
@@ -222,7 +223,7 @@ func (g streamGroups) add(id int64, actor string, raw []byte) (*messagestream.It
 	}
 	key := attemptKey{r.Request, r.Attempt}
 	item, exists := g[key]
-	if r.Direction == "change" || exists && r.Direction == "request" {
+	if !boundaryDirection(r.Direction) || exists && r.Direction == "request" {
 		return nil, false, nil
 	}
 	if !exists {
@@ -244,11 +245,11 @@ func (g streamGroups) add(id int64, actor string, raw []byte) (*messagestream.It
 
 // BoundaryRaw returns exact saved provider bytes for one boundary event.
 func (s *Store) BoundaryRaw(ctx context.Context, id int64) ([]byte, error) {
-	var path string
-	if err := s.db.QueryRowContext(ctx, `SELECT json_extract(content_json,'$.raw') FROM entries WHERE id=? AND kind='status' AND json_extract(content_json,'$.type')='presentation_stream'`, id).Scan(&path); err != nil {
+	var raw string
+	if err := s.db.QueryRowContext(ctx, `SELECT json_extract(content_json,'$.raw') FROM entries WHERE id=? AND kind='status' AND json_extract(content_json,'$.type')='presentation_stream'`, id).Scan(&raw); err != nil {
 		return nil, err
 	}
-	return readBoundaryAll(ctx, path)
+	return s.readBoundaryAll(ctx, raw)
 }
 
 // BoundaryRawPage pages exact provider bytes without decoding the capture.
@@ -257,11 +258,11 @@ func (s *Store) BoundaryRawPage(ctx context.Context, id int64, offset, limit int
 	if id <= 0 || offset < 0 || limit < 1 || limit > InspectionPageChars {
 		return page, errors.New("invalid boundary raw page")
 	}
-	var path string
-	if err := s.db.QueryRowContext(ctx, `SELECT actor_id,json_extract(content_json,'$.item.title'),json_extract(content_json,'$.raw') FROM entries WHERE id=? AND kind='status' AND json_extract(content_json,'$.type')='presentation_stream'`, id).Scan(&page.Actor, &page.Title, &path); err != nil {
+	var raw string
+	if err := s.db.QueryRowContext(ctx, `SELECT actor_id,json_extract(content_json,'$.item.title'),json_extract(content_json,'$.raw') FROM entries WHERE id=? AND kind='status' AND json_extract(content_json,'$.type')='presentation_stream'`, id).Scan(&page.Actor, &page.Title, &raw); err != nil {
 		return page, err
 	}
-	text, total, err := boundaryTextPage(ctx, path, offset, limit)
+	text, total, err := s.boundaryTextPage(ctx, raw, offset, limit)
 	page.Text, page.Total = text, total
 	return page, err
 }

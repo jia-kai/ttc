@@ -152,7 +152,7 @@ func TestMutationFailureProjectionUsesAppliedFlags(t *testing.T) {
 			// cancellation and combined SQL failures; here test their shared projection.
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel() // Avoid running diff; cancellation must not hide applied effects.
-			_, err := mutationResult(ctx, nil, res, context.Canceled, patch)
+			_, err := mutationResult(ctx, nil, nil, res, context.Canceled, patch)
 			var failure *Error
 			if !errors.As(err, &failure) {
 				t.Fatal("missing structured failure", err)

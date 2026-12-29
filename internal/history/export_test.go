@@ -86,18 +86,56 @@ func TestExactTranscriptSelectsLinkedCapturesAcrossSummaryCut(t *testing.T) {
 		var got []int64
 		dec := json.NewDecoder(bytes.NewReader(data))
 		for dec.More() {
-			var row struct{ Entry Entry }
+			var row struct {
+				Entry   Entry
+				Capture []byte `json:"capture_base64"`
+			}
 			if err := dec.Decode(&row); err != nil {
 				t.Fatal(err)
 			}
 			var record struct{ Type string }
 			if row.Entry.Kind == "status" && json.Unmarshal(row.Entry.Content, &record) == nil && record.Type == "presentation_stream" {
+				want, err := s.BoundaryRaw(t.Context(), row.Entry.ID)
+				if err != nil || !bytes.Equal(row.Capture, want) {
+					t.Fatalf("raw capture #%d not self-contained: %q, %v", row.Entry.ID, row.Capture, err)
+				}
 				got = append(got, row.Entry.ID)
 			}
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("actor %q tip %d: got captures %v, want %v", tc.actor, tc.tip, got, tc.want)
 		}
+	}
+}
+
+func TestExportCopiesOnlySelectedSnapshots(t *testing.T) {
+	s, v, turn, _ := historyFixture(t)
+	selected := []byte("exact bytes\x00\n")
+	id, err := s.cas.Put(selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.cas.Put([]byte("not selected")); err != nil {
+		t.Fatal(err)
+	}
+	state := map[string]any{"exists": true, "hash": id}
+	if _, err := s.Append(v.ID, turn, "main", "status", "", false, map[string]any{
+		"type": "file_changed", "paths": []any{map[string]any{"path": "document", "before": state, "after": state}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "history.md")
+	if err := s.Export(v.ID, path); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(path+".assets", "snapshots")
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 {
+		t.Fatal("unexpected snapshot selection", files, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, id))
+	if err != nil || !bytes.Equal(got, selected) {
+		t.Fatal("snapshot changed", got, err)
 	}
 }
 
@@ -249,7 +287,7 @@ func TestChildMessageStatusExportsAndArchives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{path, archive} {
+	for _, path := range []string{path, archive.Path} {
 		markdown, err := os.ReadFile(path)
 		if err != nil || !bytes.Contains(markdown, []byte(message)) {
 			t.Fatalf("child message missing from %s: %v\n%s", path, err, markdown)
@@ -338,7 +376,7 @@ func TestGuidanceTranscriptDeduplicatesOnlySelectedSource(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text, err := os.ReadFile(archive)
+		text, err := os.ReadFile(archive.Path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -416,11 +454,11 @@ func TestImageOnlyMessagesRemainInMarkdownAndArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	markdown, err := os.ReadFile(archive)
+	markdown, err := os.ReadFile(archive.Path)
 	if err != nil || !strings.Contains(string(markdown), path) {
 		t.Fatal("image absent from compaction Markdown", err)
 	}
-	exact, err := os.ReadFile(archive + ".jsonl")
+	exact, err := os.ReadFile(archive.Path + ".jsonl")
 	if err != nil || !bytes.Contains(exact, []byte(file.SHA256)) || bytes.Contains(exact, []byte("data_url")) || bytes.Contains(exact, []byte(base64.StdEncoding.EncodeToString(encoded.Bytes()))) {
 		t.Fatal("sidecar lost reference or persisted inline image bytes", err)
 	}
@@ -562,20 +600,20 @@ func TestTranscriptJSONLFreezesSelectedCutAndExactPayloads(t *testing.T) {
 	if err != nil || !bytes.Equal(actorCompleted, exactCompleted) {
 		t.Fatal("actor exact export lost execution or delivery", err, string(actorCompleted))
 	}
-	archive, err := s.writeArchive(v.ID, pending, before)
+	archive, err := s.writeArchive(pending, before)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range []struct {
 		path string
 		want []byte
-	}{{archive, pending}, {archive + ".jsonl", before}} {
+	}{{archive.Path, pending}, {archive.Path + ".jsonl", before}} {
 		got, err := os.ReadFile(file.path)
 		if err != nil || !bytes.Equal(got, file.want) {
 			t.Fatalf("archive cut differs from export projection: %s: %v", file.path, err)
 		}
 	}
-	duplicate, err := s.writeArchive(v.ID, pending, before)
+	duplicate, err := s.writeArchive(pending, before)
 	if err != nil || duplicate != archive {
 		t.Fatalf("immutable archive not deduplicated: %q %v", duplicate, err)
 	}

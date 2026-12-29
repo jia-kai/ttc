@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 
+	"ttc/internal/cas"
 	"ttc/internal/llm"
 	"ttc/internal/render"
 )
@@ -12,14 +14,14 @@ import (
 // PreparedBoundary owns immutable artifact references and bounded presentation
 // metadata. Prepare it before acquiring session routing/publication locks.
 type PreparedBoundary struct {
+	store                               *Store // Set only after the batch commits.
+	generation                          uint64
 	direction                           string
 	attempt                             int
-	lineage                             string
 	raw, readable, expanded, prettyJSON string
 	readableVersion                     int
 	state                               string
 	itemRefs                            string
-	items                               []preparedItem
 	request                             int64
 	actor, purpose                      string
 	baseID                              int64
@@ -30,8 +32,8 @@ type PreparedBoundary struct {
 // PrepareBoundary stores exact provider bytes, typed readable projections and
 // generically indented JSON. History never interprets provider-native fields.
 func (s *Store) PrepareBoundary(session string, request int64, event llm.BoundaryEvent) (PreparedBoundary, error) {
-	var p PreparedBoundary
-	if event.Direction != "request" && event.Direction != "response" && event.Direction != "outcome" {
+	p := PreparedBoundary{generation: s.gcGeneration.Load()}
+	if !boundaryDirection(event.Direction) {
 		return p, errors.New("invalid boundary direction")
 	}
 	if event.Attempt < 1 {
@@ -40,14 +42,11 @@ func (s *Store) PrepareBoundary(session string, request int64, event llm.Boundar
 	if len(event.Payload) == 0 || int64(len(event.Payload)) > boundaryArtifactBytes {
 		return p, errors.New("boundary requires a nonempty capture no larger than 256 MiB")
 	}
-	saved, err := s.Session(session)
-	if err != nil {
-		return p, err
-	}
-	p.direction, p.attempt, p.lineage = event.Direction, event.Attempt, saved.LineageID
+	p.direction, p.attempt = event.Direction, event.Attempt
 	p.request = request
-	if err := s.db.QueryRow("SELECT actor_id,purpose FROM model_requests WHERE id=?", request).Scan(&p.actor, &p.purpose); err != nil {
-		return p, err
+	var tip int64
+	if err := s.db.QueryRow(boundaryOwner, session, request, session).Scan(&p.actor, &p.purpose, new(string), new(int64), &tip); err != nil {
+		return p, fmt.Errorf("check boundary request ownership: %w", err)
 	}
 	text := "Readable inspection unavailable; see exact raw capture."
 	var document llm.InspectionDocument
@@ -68,39 +67,42 @@ func (s *Store) PrepareBoundary(session string, request int64, event llm.Boundar
 			text = render.Inspection(document)
 		}
 	}
-	p.raw, err = s.boundaryArtifact(session, event.Payload)
+	var err error
+	if event.Direction == "request" && document.Items != nil {
+		err = s.prepareRequestItems(tip, event.Payload, document.Items, &p)
+	} else {
+		err = s.prepareDocument(event, document, text, &p)
+	}
 	if err != nil {
-		return p, err
+		return PreparedBoundary{}, err
 	}
-	if event.Direction == "request" && event.Inspection != nil && event.Inspection.Items != nil {
-		if err = s.prepareBoundaryItems(event.Inspection.Items, &p); err != nil {
-			return p, err
-		}
-		// Refresh the selected tip after expensive item preparation. Commit checks
-		// the candidate base again; no filesystem reads or diff work occur there.
-		var tip int64
-		if err = s.db.QueryRow("SELECT coalesce(active_entry_id,0) FROM sessions WHERE id=?", session).Scan(&tip); err != nil {
-			return p, err
-		}
-		err = s.prepareRequestDelta(tip, &p)
-		p.items = nil
-		return p, err
-	}
+	p.store = s
+	return p, nil
+}
+
+func (s *Store) prepareDocument(event llm.BoundaryEvent, document llm.InspectionDocument, text string, p *PreparedBoundary) error {
 	if event.Direction == "request" {
 		text = "Baseline reset: item references unavailable for this capture.\n" + text
 	}
-	p.readable, err = s.boundaryArtifact(session, []byte(text))
-	if err != nil {
-		return p, err
-	}
-	if event.Inspection != nil {
-		p.expanded, err = s.boundaryArtifact(session, []byte(render.InspectionExpanded(document)))
+	return s.cas.Batch(func(w cas.Writer) error {
+		var err error
+		p.raw, err = boundaryArtifact(w, event.Payload)
 		if err != nil {
-			return p, err
+			return err
 		}
-	}
-	p.prettyJSON, err = s.boundaryArtifact(session, prettyBoundaryJSON(event.Payload, boundaryArtifactBytes))
-	return p, err
+		p.readable, err = boundaryArtifact(w, []byte(text))
+		if err != nil {
+			return err
+		}
+		if event.Inspection != nil {
+			p.expanded, err = boundaryArtifact(w, []byte(render.InspectionExpanded(document)))
+			if err != nil {
+				return err
+			}
+		}
+		p.prettyJSON, err = boundaryArtifact(w, prettyBoundaryJSON(event.Payload, boundaryArtifactBytes))
+		return err
+	})
 }
 
 // prettyBoundaryJSON formats generic JSON without interpreting native fields.

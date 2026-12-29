@@ -124,7 +124,7 @@ func TestImageReadReferencesSurviveHistoryLoadAndContinuation(t *testing.T) {
 	if err := historytest.DB(t, r.Store).QueryRow(`SELECT count(*) FROM tool_records WHERE record_json LIKE '%"data_url"%' OR record_json LIKE '%base64%'`).Scan(&payloadRecords); err != nil || payloadRecords != 0 {
 		t.Fatal("image payload stored in DB", payloadRecords, err)
 	}
-	if _, err := os.Stat(filepath.Join(r.Store.Root, "lineages", original, "images")); !os.IsNotExist(err) {
+	if _, err := r.Store.CAS().Get(checksum, info.Size()); err == nil {
 		t.Fatal("image read copied source into history assets", err)
 	}
 }

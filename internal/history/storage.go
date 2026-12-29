@@ -4,20 +4,22 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"os"
 	"path/filepath"
+
+	"ttc/internal/sqlitefile"
 )
 
-// StorageStats describes canonical history storage, excluding assets, exports,
+// StorageStats describes history and artifact storage, excluding exports,
 // credentials, and SQLite shared-memory files. Other processes may change the
 // database between collecting file lengths and entry statistics.
 type StorageStats struct {
 	Bytes    int64 // Physical file lengths of history.sqlite and history.sqlite-wal.
+	CASBytes int64 // Artifact database, WAL and external objects.
 	Entries  int64 // Estimated canonical entries: surviving max ID - min ID + 1; zero when empty.
 	OldestMS int64 // Minimum entry created_ms (Unix milliseconds); zero when empty.
 }
 
-// StorageStats returns physical database/WAL lengths and estimated canonical entries.
+// StorageStats returns database and artifact sizes and estimated canonical entries.
 // The estimate includes invisible/status entries and gaps between surviving IDs,
 // so deletion can make it substantially exceed the actual number of rows.
 // An epoch timestamp and empty history both have OldestMS zero; Entries
@@ -49,26 +51,16 @@ func (s *Store) storageStatsLocked(ctx context.Context) (StorageStats, error) {
 	}
 	var err error
 	stats.Bytes, err = s.storageBytes(ctx)
-	return stats, err
+	if err != nil {
+		return stats, err
+	}
+	stats.CASBytes, err = s.cas.Bytes(ctx)
+	if err != nil {
+		return stats, fmt.Errorf("measure history artifacts: %w", err)
+	}
+	return stats, nil
 }
 
 func (s *Store) storageBytes(ctx context.Context) (int64, error) {
-	var size int64
-	for _, suffix := range []string{"", "-wal"} {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		info, err := os.Lstat(filepath.Join(s.Root, "history.sqlite") + suffix)
-		if os.IsNotExist(err) && suffix == "-wal" {
-			continue // A checkpoint or another connection can remove the WAL.
-		}
-		if err != nil {
-			return 0, fmt.Errorf("stat history.sqlite%s: %w", suffix, err)
-		}
-		if !info.Mode().IsRegular() {
-			return 0, fmt.Errorf("history.sqlite%s must be a regular file", suffix)
-		}
-		size += info.Size()
-	}
-	return size, nil
+	return sqlitefile.Bytes(ctx, filepath.Join(s.Root, "history.sqlite"))
 }

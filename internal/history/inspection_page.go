@@ -1,11 +1,9 @@
 package history
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	"ttc/internal/llm"
@@ -67,7 +65,7 @@ func (s *Store) InspectPage(ctx context.Context, id int64, offset, limit int) (I
 	const query = inspectionModelSource + `, source AS (
  SELECT e.actor_id actor,e.kind kind,coalesce(e.role,'') role,
   e.canonical_type type,
-  coalesce(json_extract(e.content_json,'$.path'),'') path,
+  coalesce(json_extract(e.content_json,'$.object_id'),'') object_id,
   coalesce((SELECT value FROM json_each((SELECT content_json FROM inspection_message)) AS field
    WHERE lower(field.key)='type' AND field.type='text' ORDER BY field.id DESC LIMIT 1),'') message_type,
   coalesce((SELECT value FROM json_each((SELECT content_json FROM inspection_message)) AS field
@@ -88,11 +86,11 @@ func (s *Store) InspectPage(ctx context.Context, id int64, offset, limit int) (I
    END body
  FROM inspection_entry e LEFT JOIN tool_records r ON r.entry_id=e.id
  LEFT JOIN tool_calls c ON e.kind='tool_call' AND c.id=json_extract(e.content_json,'$.call_id'))
- SELECT actor,kind,role,type,path,message_type,input_source,title,body IS NOT NULL,coalesce(length(body),0),coalesce(substr(body,?+1,?),''),coalesce(json_valid(body),0),large_envelope FROM source`
-	var kind, role, typ, path, inputSource string
+ SELECT actor,kind,role,type,object_id,message_type,input_source,title,body IS NOT NULL,coalesce(length(body),0),coalesce(substr(body,?+1,?),''),coalesce(json_valid(body),0),large_envelope FROM source`
+	var kind, role, typ, objectID, inputSource string
 	var messageType llm.MessageType
 	var supported, encoded bool
-	if err := s.db.QueryRowContext(ctx, query, id, offset, limit).Scan(&page.Actor, &kind, &role, &typ, &path, &messageType, &inputSource, &page.Title, &supported, &page.Total, &page.Text, &encoded, &page.LargeEnvelope); err != nil {
+	if err := s.db.QueryRowContext(ctx, query, id, offset, limit).Scan(&page.Actor, &kind, &role, &typ, &objectID, &messageType, &inputSource, &page.Title, &supported, &page.Total, &page.Text, &encoded, &page.LargeEnvelope); err != nil {
 		return page, err
 	}
 	projected := inspectModelText(messageType, inputSource)
@@ -124,7 +122,7 @@ func (s *Store) InspectPage(ctx context.Context, id int64, offset, limit int) (I
 		page.System = contextPresentation(messageType)
 	}
 	if typ == "system_prompt" {
-		text, total, err := instructionPage(ctx, path, offset, limit)
+		text, total, err := s.instructionPage(ctx, objectID, offset, limit)
 		if err != nil {
 			return page, err
 		}
@@ -153,38 +151,16 @@ func inspectionTextPage(text string, offset, limit int) (string, int) {
 	return strings.Clone(text[start:end]), total
 }
 
-func instructionPage(ctx context.Context, path string, offset, limit int) (string, int, error) {
-	f, err := openArtifact(path, instructionSnapshotBytes)
+const instructionSnapshotBytes = 1 << 20
+
+func (s *Store) instructionPage(ctx context.Context, id string, offset, limit int) (string, int, error) {
+	if err := ctx.Err(); err != nil {
+		return "", 0, err
+	}
+	data, err := s.cas.Get(id, instructionSnapshotBytes)
 	if err != nil {
 		return "", 0, fmt.Errorf("read instruction snapshot: %w", err)
 	}
-	defer f.Close()
-	stop := context.AfterFunc(ctx, func() { f.Close() })
-	defer stop()
-	reader := bufio.NewReader(io.LimitReader(f, instructionSnapshotBytes+1))
-	var out strings.Builder
-	count, bytes := 0, 0
-	for {
-		if count%1024 == 0 {
-			if err := ctx.Err(); err != nil {
-				return "", 0, err
-			}
-		}
-		r, n, err := reader.ReadRune()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return "", 0, err
-		}
-		bytes += n
-		if bytes > instructionSnapshotBytes {
-			return "", 0, errors.New("instruction snapshot exceeds 1 MiB")
-		}
-		if count >= offset && count-offset < limit {
-			out.WriteRune(r)
-		}
-		count++
-	}
-	return out.String(), count, nil
+	text, total := inspectionTextPage(string(data), offset, limit)
+	return text, total, ctx.Err()
 }

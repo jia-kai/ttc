@@ -47,7 +47,7 @@ func TestSchema14ChildSteerReceiptsPreserveEvidence(t *testing.T) {
 	before := scalar(t, db, evidence)
 	var events []Progress
 	tx := transaction(t, db)
-	if err := Apply(tx, func(event Progress) { events = append(events, event) }); err != nil {
+	if err := applyFixture(t, tx, func(event Progress) { events = append(events, event) }); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -94,7 +94,7 @@ func TestSchema14ChildSteerReceiptFailureRollsBack(t *testing.T) {
 	before := scalar(t, db, "SELECT json_group_array(json_array(id,content_json)) FROM entries")
 	tx := transaction(t, db)
 	var events []Progress
-	err := Apply(tx, func(event Progress) { events = append(events, event) })
+	err := applyFixture(t, tx, func(event Progress) { events = append(events, event) })
 	if err == nil || !strings.Contains(err.Error(), "migrate history schema 14 to 15") || !strings.Contains(err.Error(), "injected receipt migration failure") {
 		t.Fatal("missing migration failure", err)
 	}

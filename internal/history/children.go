@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 	"unicode/utf8"
 
+	"ttc/internal/history/archive"
 	"ttc/internal/prompts"
 )
 
@@ -58,8 +60,10 @@ type ChildFinish struct {
 	Answer                string `json:"answer,omitempty"`             // Bounded final/last nonempty assistant text, never tool chatter.
 	Truncated             bool   `json:"answer_truncated,omitempty"`   // Answer is a prefix; inspect ResultEntry or the failure transcript for full text.
 	Error                 string `json:"error,omitempty"`
-	Warning               string `json:"warning,omitempty"`                 // Failure/side-effect guidance, separate from the bounded answer.
-	TranscriptPath        string `json:"transcript_path,omitempty"`         // Durable complete conversation Markdown.
+	Warning               string `json:"warning,omitempty"`       // Failure/side-effect guidance, separate from the bounded answer.
+	TranscriptID          string `json:"transcript_id,omitempty"` // Authoritative CAS objects, not part of the tool result.
+	TranscriptJSONLID     string `json:"transcript_jsonl_id,omitempty"`
+	TranscriptPath        string `json:"transcript_path,omitempty"`         // Published Markdown copy for tool callers.
 	TranscriptJSONLPath   string `json:"transcript_jsonl_path,omitempty"`   // Exact companion records.
 	TranscriptExportError string `json:"transcript_export_error,omitempty"` // Explicit export failure; paths are absent.
 }
@@ -71,6 +75,9 @@ func (s *Store) FinishChildTurn(session string, completion *ChildFinish) (int64,
 	finish := *completion
 	if err := validateChildFinish(finish); err != nil {
 		return 0, err
+	}
+	if finish.TranscriptPath != "" && filepath.Dir(finish.TranscriptPath) != filepath.Join(s.Root, "transcripts") {
+		return 0, errors.New(prompts.HistoryChildTranscript)
 	}
 	finish.Type = "child_turn_finished"
 	var entry int64
@@ -144,8 +151,11 @@ func validateChildFinishFields(finish ChildFinish, answerLimit int) error {
 	if len(finish.Label) > 1024 || !utf8.ValidString(finish.Label) {
 		return errors.New(prompts.HistoryChildLabel)
 	}
-	if (finish.TranscriptPath == "") != (finish.TranscriptJSONLPath == "") || (finish.TranscriptPath != "" && finish.TranscriptExportError != "") {
-		return errors.New(prompts.HistoryChildTranscript)
+	if finish.TranscriptPath != "" || finish.TranscriptJSONLPath != "" || finish.TranscriptID != "" || finish.TranscriptJSONLID != "" {
+		name, err := archive.Name(finish.TranscriptID, finish.TranscriptJSONLID)
+		if err != nil || finish.TranscriptExportError != "" || filepath.Base(finish.TranscriptPath) != name || finish.TranscriptJSONLPath != finish.TranscriptPath+".jsonl" {
+			return errors.New(prompts.HistoryChildTranscript)
+		}
 	}
 	if finish.Outcome != "completed" && (finish.Answer != "" || finish.Truncated) && (finish.Warning == "" || finish.TranscriptPath == "" && finish.TranscriptExportError == "") {
 		return errors.New(prompts.HistoryChildPartialAnswer)

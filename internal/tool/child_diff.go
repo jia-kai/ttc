@@ -6,14 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
-	"os/exec"
 	"slices"
 	"sort"
 	"strconv"
 	"time"
 	"unicode/utf8"
 
+	"ttc/internal/cas"
 	"ttc/internal/history"
 	"ttc/internal/prompts"
 	"ttc/internal/workspace"
@@ -241,7 +240,7 @@ func describeChildChanges(ctx context.Context, store *history.Store, session, ch
 			if previewCtx.Err() != nil || segmentsLeft == 0 {
 				break
 			}
-			counts, ok := paths.owned[path.Path].countLines(previewCtx, &segmentsLeft)
+			counts, ok := paths.owned[path.Path].countLines(previewCtx, store.CAS(), &segmentsLeft)
 			if !ok {
 				continue
 			}
@@ -261,7 +260,7 @@ func describeChildChanges(ctx context.Context, store *history.Store, session, ch
 		entry := paths.owned[path.Path]
 		for _, segment := range entry.segments[:min(len(entry.segments), segmentsLeft)] {
 			preview := childDiffSegment{ChangeTypes: segment.types.labels()}
-			preview.Diff, preview.Status = renderChildDiff(previewCtx, path.Path, segment, &bytesLeft)
+			preview.Diff, preview.Status = renderChildDiff(previewCtx, store.CAS(), path.Path, segment, &bytesLeft)
 			separator := 1
 			if len(path.Segments) == 0 {
 				separator = len(`,"segments":[]`)
@@ -289,7 +288,7 @@ func (c *lineCounts) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (path *attributedPath) countLines(ctx context.Context, segmentsLeft *int) (lineCounts, bool) {
+func (path *attributedPath) countLines(ctx context.Context, blobs cas.Reader, segmentsLeft *int) (lineCounts, bool) {
 	var counts lineCounts
 	if path.truncated || len(path.segments) > *segmentsLeft {
 		return counts, false
@@ -298,7 +297,7 @@ func (path *attributedPath) countLines(ctx context.Context, segmentsLeft *int) (
 		*segmentsLeft -= 1
 		// Diff emits one marker per changed line and no original text. This
 		// also counts incomplete final lines without parsing patch headers.
-		switch runChildDiff(ctx, segment, &counts, "--old-line-format=-", "--new-line-format=+", "--unchanged-line-format=") {
+		switch runChildDiff(ctx, blobs, segment, &counts, "--old-line-format=-", "--new-line-format=+", "--unchanged-line-format=") {
 		case "available", "no_text_changes":
 		default:
 			return lineCounts{}, false // Never report partial counts for a path.
@@ -342,7 +341,7 @@ func (s *childDiffSegment) fitJSON(budget int) int {
 	return childDiffJSONSize(s)
 }
 
-func renderChildDiff(ctx context.Context, path string, segment attributedSegment, bytesLeft *int) (string, string) {
+func renderChildDiff(ctx context.Context, blobs cas.Reader, path string, segment attributedSegment, bytesLeft *int) (string, string) {
 	if *bytesLeft == 0 && !sameSnapshot(segment.before, segment.after) {
 		return "", "budget_exhausted"
 	}
@@ -356,7 +355,7 @@ func renderChildDiff(ctx context.Context, path string, segment attributedSegment
 	remaining := min(*bytesLeft, childDiffSegmentBytes)
 	budget := remaining
 	output := &diffCapture{remaining: &remaining}
-	status := runChildDiff(ctx, segment, output, "-U0", "--label", left, "--label", right)
+	status := runChildDiff(ctx, blobs, segment, output, "-U0", "--label", left, "--label", right)
 	if status != "available" {
 		return "", status
 	}
@@ -372,18 +371,18 @@ func renderChildDiff(ctx context.Context, path string, segment attributedSegment
 	return string(diff), status
 }
 
-func runChildDiff(ctx context.Context, segment attributedSegment, output io.Writer, options ...string) string {
+func runChildDiff(ctx context.Context, blobs cas.Reader, segment attributedSegment, output io.Writer, options ...string) string {
 	if sameSnapshot(segment.before, segment.after) {
 		return "no_text_changes"
 	}
 	if ctx.Err() != nil {
 		return "budget_exhausted"
 	}
-	before, err := workspace.ReadSnapshot(segment.before, childDiffSnapshotBytes)
+	before, err := segment.before.ReadSnapshot(blobs, childDiffSnapshotBytes)
 	if err != nil {
 		return childDiffSnapshotStatus(err)
 	}
-	after, err := workspace.ReadSnapshot(segment.after, childDiffSnapshotBytes)
+	after, err := segment.after.ReadSnapshot(blobs, childDiffSnapshotBytes)
 	if err != nil {
 		return childDiffSnapshotStatus(err)
 	}
@@ -394,23 +393,7 @@ func runChildDiff(ctx context.Context, segment attributedSegment, output io.Writ
 		return "no_text_changes"
 	}
 
-	// Pass the exact verified bytes to diff, not the mutable workspace path
-	// or a reopened snapshot filename. Standard input is the before endpoint.
-	file, err := os.CreateTemp("", "ttc-child-diff-*")
-	if err != nil {
-		return "unavailable"
-	}
-	defer os.Remove(file.Name())
-	_, writeErr := file.Write(after)
-	if closeErr := file.Close(); writeErr != nil || closeErr != nil {
-		return "unavailable"
-	}
-	cmd := exec.CommandContext(ctx, "diff", append(options, "--", "-", file.Name())...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
-	cmd.Stdin, cmd.Stdout = bytes.NewReader(before), output
-	cmd.WaitDelay = 100 * time.Millisecond
-	var exit *exec.ExitError
-	if err := cmd.Run(); err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1) {
+	if err := runDiff(ctx, before, after, output, options...); err != nil {
 		if ctx.Err() != nil {
 			return "budget_exhausted"
 		}

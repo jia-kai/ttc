@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Linux PTY integration against a local mock OpenAI server; synthetic auth, no live inference."""
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -223,14 +224,16 @@ def main():
         assert retry['retry']['attempt'] == 2
         assert retry['retry']['max_attempts'] == default_max_attempts()
         assert retry['retry']['delay_ms'] == 0 and 'HTTP 503' in retry['retry']['reason']
-        assert db.execute('SELECT purpose FROM model_requests WHERE id=?', (retry['request_id'],)).fetchone()[0] == 'coding'
+        prompt, object_id = db.execute(
+            "SELECT e.id,json_extract(e.content_json,'$.object_id') FROM model_requests r "
+            "JOIN entries e ON e.id=r.system_prompt_entry_id WHERE r.id=? AND r.purpose='coding' "
+            "AND json_extract(e.content_json,'$.type')='system_prompt'", (retry['request_id'],)).fetchone()
         assert failed_request == requests[0], 'retry changed the request'
         send(f'/inspect {retry_id}')
         expect('model_retry')
-        prompt = db.execute("SELECT id FROM entries WHERE json_extract(content_json,'$.type')='system_prompt' LIMIT 1").fetchone()[0]
         send(f'/inspect {prompt}')
         instructions = requests[0]['instructions']
-        assert instructions
+        assert instructions and object_id == hashlib.sha256(instructions.encode()).hexdigest()
         expect(instructions.splitlines()[0])
         export = root / 'export.md'
         send(f'/export {export}')
@@ -287,8 +290,6 @@ def main():
         assert b'Error:' not in output, output.decode(errors='replace')
         assert not server_errors, server_errors
         assert len(requests) == len(responses), (len(requests), len(responses))
-        prompt_path = db.execute("SELECT json_extract(content_json,'$.path') FROM entries WHERE id=?", (prompt,)).fetchone()[0]
-        assert pathlib.Path(prompt_path).read_text() == requests[0]['instructions']
         (root / 'mock-requests.json').write_text(json.dumps(requests, indent=2))
         db.close()
         save()

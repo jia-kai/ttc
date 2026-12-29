@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -87,16 +86,14 @@ func TestTypedPromptViewGroupsWithoutLoadingInstructions(t *testing.T) {
 			t.Fatal(view, err)
 		}
 		prompt := view.Prompt
-		if prompt.Actor != test.actor || prompt.Purpose != test.purpose || prompt.RequestID != request || prompt.Path == "" || prompt.GroupKey() != test.actor+"\x00"+test.purpose {
+		if prompt.Actor != test.actor || prompt.Purpose != test.purpose || prompt.RequestID != request || prompt.ObjectID == "" || prompt.GroupKey() != test.actor+"\x00"+test.purpose {
 			t.Fatal("prompt dedup metadata", prompt)
 		}
-		if err := os.Remove(prompt.Path); err != nil {
-			t.Fatal(err)
-		}
-		if view, err := s.ReadEntryView(ctx, id); err != nil || view.Prompt.Path != prompt.Path || view.Label != "System prompt · inspect" {
+		removeObject(t, s, prompt.ObjectID)
+		if view, err := s.ReadEntryView(ctx, id); err != nil || view.Prompt.ObjectID != prompt.ObjectID || view.Label != "System prompt · inspect" {
 			t.Fatal("replay tried to read instruction file", view, err)
 		}
-		if _, err := s.ReadInspection(ctx, id); !errors.Is(err, os.ErrNotExist) {
+		if _, err := s.ReadInspection(ctx, id); !errors.Is(err, ErrNotFound) {
 			t.Fatal("required instruction read did not fail", err)
 		}
 	}

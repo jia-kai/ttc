@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+	"ttc/internal/cas"
 	"ttc/internal/history"
 	"ttc/internal/privatefile"
 	"ttc/internal/prompts"
@@ -32,8 +33,7 @@ var ErrFileTooLarge = errors.New(prompts.WorkspaceMutationTooLarge)
 type State struct {
 	Exists bool   `json:"exists"`
 	Mode   uint32 `json:"mode,omitempty"`
-	Hash   string `json:"hash,omitempty"`
-	Blob   string `json:"blob,omitempty"`
+	Hash   string `json:"hash,omitempty"` // CAS object ID and workspace content fingerprint.
 }
 
 // PathChange records exact before/after state and actual application outcome.
@@ -137,10 +137,6 @@ func safePath(path string) error {
 }
 func hash(data []byte) string { h := sha256.Sum256(data); return hex.EncodeToString(h[:]) }
 func readFile(path string) ([]byte, error) {
-	return readFileUpTo(path, MaxFileBytes)
-}
-
-func readFileUpTo(path string, maxBytes int) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
@@ -153,19 +149,31 @@ func readFileUpTo(path string, maxBytes int) ([]byte, error) {
 	if !st.Mode().IsRegular() {
 		return nil, fmt.Errorf(prompts.WorkspaceNotRegularFile, path)
 	}
-	if st.Size() > int64(maxBytes) {
+	if st.Size() > MaxFileBytes {
 		return nil, ErrFileTooLarge
 	}
-	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxBytes {
+	if len(data) > MaxFileBytes {
 		return nil, ErrFileTooLarge
 	}
 	return data, nil
 }
-func (m *Manager) capture(session, path string) (State, []byte, error) {
+
+func (m *Manager) saveSnapshot(mode uint32, data []byte) (State, error) {
+	if len(data) > MaxFileBytes {
+		return State{}, ErrFileTooLarge
+	}
+	id, err := m.Store.CAS().Put(data)
+	if err != nil {
+		return State{}, err
+	}
+	return State{Exists: true, Mode: mode, Hash: id}, nil
+}
+
+func (m *Manager) capture(path string) (State, []byte, error) {
 	if e := safePath(path); e != nil {
 		return State{}, nil, e
 	}
@@ -176,15 +184,12 @@ func (m *Manager) capture(session, path string) (State, []byte, error) {
 	if e != nil {
 		return State{}, nil, e
 	}
-	if st.Size() > MaxFileBytes {
-		return State{}, nil, errors.New(prompts.WorkspaceMutationTooLarge)
-	}
 	data, e := readFile(path)
 	if e != nil {
 		return State{}, nil, e
 	}
-	blob, e := m.Store.Artifact(session, "snapshots", data)
-	return State{true, uint32(st.Mode().Perm()), hash(data), blob}, data, e
+	s, e := m.saveSnapshot(uint32(st.Mode().Perm()), data)
+	return s, data, e
 }
 func current(path string, s State) error {
 	if e := safePath(path); e != nil {
@@ -226,24 +231,21 @@ func missingDirs(path string) []string {
 	}
 	return out
 }
-func snapshotData(s State) ([]byte, error) {
-	return ReadSnapshot(s, MaxFileBytes)
-}
 
 // ReadSnapshot returns size-bounded, hash-verified saved bytes, never live
 // workspace contents. An absent state has no bytes to read.
-func ReadSnapshot(s State, maxBytes int) ([]byte, error) {
+func (s State) ReadSnapshot(blobs cas.Reader, maxBytes int) ([]byte, error) {
 	if !s.Exists {
 		return nil, nil
 	}
-	data, err := readFileUpTo(s.Blob, min(maxBytes, MaxFileBytes))
-	if err != nil {
-		return nil, err
-	}
-	if hash(data) != s.Hash {
+	if !cas.ValidID(s.Hash) {
 		return nil, errors.New(prompts.WorkspaceCorruptSnapshot)
 	}
-	return data, nil
+	data, err := blobs.Get(s.Hash, int64(min(maxBytes, MaxFileBytes)))
+	if errors.Is(err, cas.ErrTooLarge) {
+		return nil, ErrFileTooLarge
+	}
+	return data, err
 }
 
 // mutationEffect describes one filesystem attempt, independently of its history
@@ -269,7 +271,7 @@ func (m *Manager) apply(path string, s State) (effect mutationEffect, err error)
 		}
 		return effect, privatefile.SyncDir(filepath.Dir(path))
 	}
-	data, e := snapshotData(s)
+	data, e := s.ReadSnapshot(m.Store.CAS(), MaxFileBytes)
 	if e != nil {
 		return effect, e
 	}
@@ -321,7 +323,7 @@ func (m *Manager) Apply(ctx context.Context, session, call string, ops []Mutatio
 	var changes []PathChange
 	for _, op := range ops {
 		path := m.Path(op.Path)
-		before, data, e := m.capture(session, path)
+		before, data, e := m.capture(path)
 		if e != nil {
 			return Result{}, e
 		}
@@ -341,7 +343,7 @@ func (m *Manager) Apply(ctx context.Context, session, call string, ops []Mutatio
 		if !op.Delete {
 			if op.Source != "" {
 				var source State
-				source, data, e = m.capture(session, m.Path(op.Source))
+				source, data, e = m.capture(m.Path(op.Source))
 				sourceMode = source.Mode
 				if e != nil {
 					return Result{}, e
@@ -355,13 +357,6 @@ func (m *Manager) Apply(ctx context.Context, session, call string, ops []Mutatio
 			} else {
 				data = op.Data
 			}
-			if len(data) > MaxFileBytes {
-				return Result{}, errors.New(prompts.WorkspaceMutationTooLarge)
-			}
-			blob, e := m.Store.Artifact(session, "snapshots", data)
-			if e != nil {
-				return Result{}, e
-			}
 			mode := uint32(0644)
 			if sourceMode != 0 {
 				mode = sourceMode
@@ -369,7 +364,10 @@ func (m *Manager) Apply(ctx context.Context, session, call string, ops []Mutatio
 			if before.Exists {
 				mode = before.Mode
 			}
-			after = State{true, mode, hash(data), blob}
+			after, e = m.saveSnapshot(mode, data)
+			if e != nil {
+				return Result{}, e
+			}
 		}
 		changes = append(changes, PathChange{Path: path, Before: before, After: after})
 	}
@@ -480,7 +478,7 @@ func (m *Manager) Restore(ctx context.Context, plan history.RestorePlan) error {
 		}
 		// Validate every target before any writes, with at most one bounded
 		// snapshot in memory. Application rechecks blobs against later corruption.
-		if _, e = snapshotData(c.After); e != nil {
+		if _, e = c.After.ReadSnapshot(m.Store.CAS(), MaxFileBytes); e != nil {
 			return fmt.Errorf(prompts.WorkspaceRestoreSnapshot, p, e)
 		}
 		paths = append(paths, *c)

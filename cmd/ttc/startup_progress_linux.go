@@ -46,9 +46,9 @@ func newStartupProgress(out *os.File) *startupProgress {
 
 func (p *startupProgress) migration(next migrate.Progress) {
 	if p.last.title == "" {
-		fmt.Fprintln(p.out, "Upgrading history; changes are pending until all steps finish.")
+		fmt.Fprintln(p.out, "Upgrading history and artifact storage.")
 	}
-	phase := next.Phase
+	phase := strings.ReplaceAll(next.Phase, "_", " ")
 	if phase == "complete" {
 		phase = "complete (pending commit)"
 	}
@@ -61,7 +61,9 @@ func (p *startupProgress) maintenance(next history.MaintenanceProgress) {
 		"indexes":     "preparing deletion indexes",
 		"candidates":  "candidates (pending commit)",
 		"commit":      "committing history deletion",
-		"assets":      "removing deleted conversation assets",
+		"cas-gc":      "collecting unused artifacts",
+		"cas-mark":    "tracing artifact references",
+		"cas-sweep":   "removing unused artifacts",
 		"reclamation": "preparing disk reclamation",
 		"checkpoint":  "checkpointing history WAL",
 		"vacuum":      "compacting history database",
@@ -129,17 +131,25 @@ func startupProgressLine(progress progressState, width int) string {
 		}
 		status = fmt.Sprintf("%3d%% %s (%d/%d)", percent, progress.phase, max(0, progress.completed), progress.total)
 	}
-	prefix, status := clean(progress.title), clean(status)
+	prefix, status := clean(progress.title)+" ", clean(status)
 	bar := ""
-	barWidth := min(24, width-len(prefix)-len(status)-4)
-	if progress.total > 0 && barWidth >= 4 {
+	if progress.total > 0 && (width < 0 || width >= 11) {
+		// In a narrow pane prioritize a four-cell bar and percentage over
+		// the title and trailing counts. Redirected output uses a compact bar.
+		barWidth := 12
+		if width >= 0 {
+			if width < len(prefix)+11 {
+				prefix = ""
+			}
+			barWidth = min(24, max(4, width-len(prefix)-len(status)-3))
+		}
 		filled := int(float64(barWidth) * fraction)
 		if progress.completed < progress.total {
 			filled = min(barWidth-1, filled)
 		}
 		bar = "[" + strings.Repeat("=", filled) + strings.Repeat("-", barWidth-filled) + "] "
 	}
-	line := prefix + " " + bar + status
+	line := prefix + bar + status
 	if width >= 0 && len(line) > width {
 		line = line[:width]
 	}

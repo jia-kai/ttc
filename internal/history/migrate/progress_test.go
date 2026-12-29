@@ -65,7 +65,7 @@ func TestApplyOrderedChainAndVersionBoundaries(t *testing.T) {
 	db := fixture(t)
 	tx := transaction(t, db)
 	var events []Progress
-	err := Apply(tx, func(event Progress) {
+	err := applyFixture(t, tx, func(event Progress) {
 		events = append(events, event)
 		if event.Completed == 0 || event.Phase == "complete" {
 			var version int
@@ -107,7 +107,7 @@ func TestApplyStartsAtSchema6(t *testing.T) {
 	applySchema5(t, db)
 	tx := transaction(t, db)
 	var events []Progress
-	if err := Apply(tx, func(event Progress) { events = append(events, event) }); err != nil {
+	if err := applyFixture(t, tx, func(event Progress) { events = append(events, event) }); err != nil {
 		t.Fatal(err)
 	}
 	checkProgress(t, events, 6)
@@ -128,7 +128,7 @@ func TestApplyCurrentVersionIsNoOp(t *testing.T) {
 	defer db.Close()
 	exec(t, db, fmt.Sprintf("PRAGMA user_version=%d", CurrentVersion))
 	tx := transaction(t, db)
-	if err := Apply(tx, func(event Progress) { t.Fatalf("no-op reported progress: %+v", event) }); err != nil {
+	if err := applyFixture(t, tx, func(event Progress) { t.Fatalf("no-op reported progress: %+v", event) }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -145,7 +145,7 @@ func TestApplyLaterStepFailureRollsBackWholeChain(t *testing.T) {
 	cursors := scalar(t, db, "SELECT json_group_array(json_array(id,active_entry_id,redo_entry_id,undo_floor_id)) FROM sessions")
 	tx := transaction(t, db)
 	var events []Progress
-	err := Apply(tx, func(event Progress) { events = append(events, event) })
+	err := applyFixture(t, tx, func(event Progress) { events = append(events, event) })
 	if err == nil || !strings.Contains(err.Error(), "migrate history schema 6 to 7") || !strings.Contains(err.Error(), "later-step write failure") {
 		t.Fatal("missing later-step failure", err)
 	}
@@ -199,7 +199,7 @@ func TestMessageProgressBatchesAndRebuildBoundaries(t *testing.T) {
 	}
 	tx := transaction(t, db)
 	var events []Progress
-	if err := Apply(tx, func(event Progress) { events = append(events, event) }); err != nil {
+	if err := applyFixture(t, tx, func(event Progress) { events = append(events, event) }); err != nil {
 		t.Fatal(err)
 	}
 	checkProgress(t, events, 6)
@@ -239,7 +239,7 @@ func TestRetentionProgressIsBatchedAcrossPhases(t *testing.T) {
 	}
 	tx := transaction(t, db)
 	var events []Progress
-	if err := Apply(tx, func(event Progress) { events = append(events, event) }); err != nil {
+	if err := applyFixture(t, tx, func(event Progress) { events = append(events, event) }); err != nil {
 		t.Fatal(err)
 	}
 	checkProgress(t, events, 5)
@@ -280,7 +280,7 @@ func TestEmptyHistoryProgress(t *testing.T) {
 			exec(t, db, fmt.Sprintf("PRAGMA user_version=%d", from))
 			tx := transaction(t, db)
 			var events []Progress
-			if err := Apply(tx, func(event Progress) { events = append(events, event) }); err != nil {
+			if err := applyFixture(t, tx, func(event Progress) { events = append(events, event) }); err != nil {
 				t.Fatal(err)
 			}
 			checkProgress(t, events, from)
