@@ -73,12 +73,11 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
-# Route ggml through the Whisper kernel first, retaining upstream's optimized
-# Q8 path for Qwen and Parakeet. Only the ggml caller gets this alias.
+# Only the ggml caller gets the alias; the hook can still call the upstream dispatcher.
 set(GGML_CPU_DIR "${transcribe_SOURCE_DIR}/ggml/src/ggml-cpu")
 set_property(SOURCE "${GGML_CPU_DIR}/ggml-cpu.c" TARGET_DIRECTORY ggml-cpu
     APPEND PROPERTY COMPILE_DEFINITIONS llamafile_sgemm=stt_sgemm)
-target_sources(ggml-cpu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/whisper_gemm.cpp")
+target_sources(ggml-cpu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/cpu_gemm.cpp")
 set_property(TARGET ggml-cpu PROPERTY CXX_STANDARD 23)
 add_library(desktop STATIC desktop.cpp overlay.cpp)
 target_link_libraries(desktop PUBLIC Qt6::Widgets X11::X11 X11::Xtst)

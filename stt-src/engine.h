@@ -16,7 +16,7 @@ public:
     enum class Pass { Preview, Final };
     bool separateFinal() const { return whisper || qwen; }
     // Mono PCM at 16 kHz, normalized to [-1, 1]. One caller per model at a time.
-    QString recognize(std::span<const float> pcm, Pass pass);
+    QString recognize(std::span<const float> pcm, Pass pass, const QString &prefix = {});
 
 private:
     int finalThreads;

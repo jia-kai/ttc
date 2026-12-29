@@ -59,6 +59,7 @@ void Dictation::begin() {
     }
     state = State::Recording;
     recording.clear();
+    prefix.clear();
     QAudioFormat format;
     format.setSampleRate(rate);
     format.setChannelCount(1);
@@ -141,9 +142,9 @@ void Dictation::schedule() {
     if (state == State::Recording) {
         if (previewState != Preview::Idle)
             return;
-        // Only the display uses a rolling window. Never consume or trim the
-        // recording based on silence, preview timing or recognition results.
+        // Only previews starting at sample zero can propose a transcript prefix.
         audio = recording.last(std::min<qsizetype>(recording.size(), 8 * rate));
+        previewFromStart = audio.size() == recording.size();
         if (audio.size() < rate / 5 || rms(audio) < 0.001f)
             return;
         preview.setInterval(audio.size() > 4 * rate ? 900 : 500);
@@ -164,9 +165,10 @@ void Dictation::schedule() {
     }
     const auto pass = state == State::Finishing ? Engine::Pass::Final : Engine::Pass::Preview;
     auto &worker = pass == Engine::Pass::Final ? finalWorker : previewWorker;
-    worker.setFuture(QtConcurrent::run([this, pass, audio = std::move(audio)] {
+    auto proposal = pass == Engine::Pass::Final ? std::move(prefix) : QString{};
+    worker.setFuture(QtConcurrent::run([this, pass, audio = std::move(audio), proposal = std::move(proposal)] {
         try {
-            return engine.recognize(audio, pass);
+            return engine.recognize(audio, pass, proposal);
         } catch (const std::exception &e) {
             // QtConcurrent wraps std::exception, losing the engine diagnostic.
             qCritical().noquote() << e.what();
@@ -196,6 +198,8 @@ void Dictation::complete(Engine::Pass pass) {
         return;
     }
     if (pass == Engine::Pass::Preview) {
+        if (previewFromStart)
+            prefix = text;
         overlay.setTranscript(text);
         return;
     }

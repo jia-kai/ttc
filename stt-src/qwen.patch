@@ -8,9 +8,61 @@
  #include "encoder.h"
  #include "ggml-backend.h"
  #include "ggml.h"
-@@ -997,11 +998,9 @@
+@@ -843,3 +844,3 @@
+-    const int T_prompt   = static_cast<int>(prompt_ids.size());
++    int T_prompt = static_cast<int>(prompt_ids.size());
+     const int prefix_len = audio_positions.empty() ? 0 : static_cast<int>(audio_positions.front());
+     const int suffix_len = T_prompt - prefix_len - T_enc;
+@@ -905,7 +906,29 @@
+-    const bool   slice_last = !dumps_on;
++    // Verify a bounded preview prefix in the same causal pass as the full audio.
++    std::vector<int32_t> draft;
++    if (stt::hybrid.decoder && !dumps_on && !stt::hybrid.draft.empty() && max_new > 1 &&
++        cm->tok.encode(stt::hybrid.draft, draft) == TRANSCRIBE_OK) {
++        draft.resize(std::min<size_t>(draft.size(), std::min(32, max_new - 1)));
++    } else {
++        draft.clear();
++    }
++    const int original_prompt = T_prompt;
++    prompt_ids.insert(prompt_ids.end(), draft.begin(), draft.end());
++    T_prompt += static_cast<int>(draft.size());
++    const bool slice_last = !dumps_on && draft.empty();
+     PrefillBuild pb = build_prefill_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, T_prompt, T_enc,
+-                                          prefix_len, suffix_len,
++                                          prefix_len, suffix_len + static_cast<int>(draft.size()),
+                                           /*use_flash=*/cc->decoder_use_flash, slice_last);
+     if (pb.graph == nullptr || pb.out == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
++    ggml_tensor * predictions = nullptr;
++    if (!draft.empty()) {
++        // The last prompt position predicts draft[0]; pb.out predicts the bonus token.
++        auto * x = pb.dumps.out_before_head;
++        auto * rows = ggml_view_2d(cc->compute_ctx, x, x->ne[0], draft.size(), x->nb[1],
++                                  (original_prompt - 1) * x->nb[1]);
++        auto * scores = ggml_mul_mat(cc->compute_ctx, cm->weights.dec_embed.token_w, rows);
++        predictions = ggml_argmax(cc->compute_ctx, scores);
++        ggml_set_output(predictions);
++        ggml_build_forward_expand(pb.graph, predictions);
++    }
+@@ -991,4 +1014,10 @@
+-    std::vector<int32_t> generated_ids;
+-    int32_t              next_tok = argmax(logits);
+-    generated_ids.push_back(next_tok);
++    std::vector<int32_t> generated_ids(draft.size());
++    if (predictions) {
++        ggml_backend_tensor_get(predictions, generated_ids.data(), 0, draft.size() * sizeof(int32_t));
++    }
++    const int step_start = stt::verifyDraft(original_prompt, draft, generated_ids,
++                                            argmax(logits), cm->hparams.eos_token_id);
++    int32_t next_tok = generated_ids.back();
++    // Only matched inputs have valid KV rows. The last prediction is the next input.
++    cc->kv_cache.n = cc->kv_cache.head = step_start;
+     t_prefill_logits_us = ggml_time_us() - t_prefill_logits_start;
+@@ -997,12 +1026,10 @@
      const int32_t eos_id   = cm->hparams.eos_token_id;
-     int           cur_past = T_prompt;
+-    int           cur_past = T_prompt;
++    int           cur_past = step_start;
  
 -    // Build the step graph ONCE and reuse every step, sized for the actual
 -    // workload (T_prompt written + up to max_new generated). Metal's flash-attn
@@ -20,10 +72,12 @@
 +    // Only attend over the live prompt plus the entire generation budget.
 +    // The upstream 1024 minimum targets Metal rather than CPU or Intel Xe.
 +    int max_n_kv = 512;
-     while (max_n_kv < T_prompt + max_new) {
+-    while (max_n_kv < T_prompt + max_new) {
++    while (max_n_kv < original_prompt + max_new) {
          max_n_kv *= 2;
      }
-@@ -1026,13 +1025,46 @@
+     if (max_n_kv > cc->kv_cache.n_ctx) {
+@@ -1026,13 +1053,46 @@
              return TRANSCRIBE_ERR_OOM;
          }
      }
@@ -31,7 +85,7 @@
 +    // Keep results, error flags and timing on the original session. The CPU
 +    // session only supplies mapped weights, KV storage and a step scheduler.
 +    auto * step = cc;
-+    auto * cpu = static_cast<QwenAsrSession *>(stt::cpuDecoder);
++    auto * cpu = static_cast<QwenAsrSession *>(stt::hybrid.decoder);
 +    if (cpu && max_n_kv > cpu->kv_cache.n_ctx) {
 +        log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "Qwen: recording exceeds CPU cache; decoding on Vulkan");
 +    } else if (cpu) {
@@ -52,13 +106,13 @@
 +        for (int layer = 0; layer < cm->hparams.dec_n_layers; ++layer) {
 +            auto copy = [&](ggml_tensor * from, ggml_tensor * to) {
 +                auto * out = static_cast<char *>(to->data) + layer * row * dst.n_ctx;
-+                ggml_backend_tensor_get(from, out, layer * row * src.n_ctx, row * T_prompt);
-+                std::memset(out + row * T_prompt, 0, row * (max_n_kv - T_prompt));
++                ggml_backend_tensor_get(from, out, layer * row * src.n_ctx, row * step_start);
++                std::memset(out + row * step_start, 0, row * (max_n_kv - step_start));
 +            };
 +            copy(src.self_k, dst.self_k);
 +            copy(src.self_v, dst.self_v);
 +        }
-+        dst.n = dst.head = T_prompt;
++        dst.n = dst.head = step_start;
 +    }
 +    auto * step_model = static_cast<QwenAsrModel *>(step->model);
 +    StepBuild sb = build_step_graph(cc->compute_ctx, step_model->weights, cm->hparams, step->kv_cache, max_n_kv,
@@ -73,7 +127,12 @@
          transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                              "qwen3_asr step: decode graph allocation failed — out of memory. "
                              "Lower transcribe_session_params.n_ctx or shorten the audio.");
-@@ -1074,7 +1106,7 @@
+@@ -1066,3 +1126,3 @@
+         // new one. (On iter 0, zero everything in [0, cur_past].)
+-        if (cur_past == T_prompt) {
++        if (cur_past == step_start) {
+             std::fill(step_mask.begin(), step_mask.begin() + cur_past + 1, mask_zero);
+@@ -1074,7 +1134,7 @@
          const int64_t t_set1 = ggml_time_us();
          t_step_set_us += t_set1 - t_set0;
  
@@ -82,7 +141,7 @@
              log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr step: graph compute failed (%d)", static_cast<int>(gs));
              return TRANSCRIBE_ERR_BACKEND;
          }
-@@ -1086,8 +1118,8 @@
+@@ -1086,8 +1146,8 @@
          next_tok = argmax_tok;
          generated_ids.push_back(next_tok);
          cur_past += 1;
@@ -93,3 +152,6 @@
          t_step_get_us += ggml_time_us() - t_comp1;
          if (next_tok != eos_id && transcribe::stop_on_repetition(generated_ids, "qwen3_asr run")) {
              cc->mark_repetition_stop();
+@@ -1099,1 +1159,1 @@
+-    n_steps        = static_cast<int>(generated_ids.size()) - 1;
++    n_steps        = cur_past - step_start;

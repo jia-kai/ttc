@@ -29,6 +29,8 @@ private:
     QElapsedTimer latency;
     QVector<float> recording;
     QFutureWatcher<QString> previewWorker, finalWorker;
+    QString prefix;
+    bool previewFromStart = false;
     const bool parallelFinal;
     bool enterDown = false;
     enum class State { Idle, Recording, AwaitRelease, Finishing } state = State::Idle;

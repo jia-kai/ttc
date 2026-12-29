@@ -117,7 +117,7 @@ Engine::Engine(std::string_view backend, const char *parakeetPath, const char *f
     }
 }
 
-QString Engine::recognize(std::span<const float> pcm, Pass pass) {
+QString Engine::recognize(std::span<const float> pcm, Pass pass, const QString &prefix) {
     QElapsedTimer timer;
     timer.start();
     if (pcm.size() > std::numeric_limits<int>::max())
@@ -127,7 +127,7 @@ QString Engine::recognize(std::span<const float> pcm, Pass pass) {
         transcribe_run_params params;
         transcribe_run_params_init(&params);
         params.language = "en";
-        QScopedValueRollback bind(cpuDecoder, decoder.get());
+        QScopedValueRollback bind(hybrid, decoder ? HybridStep{decoder.get(), prefix.toStdString()} : HybridStep{});
         const auto status = transcribe_run(qwen.get(), pcm.data(), pcm.size(), &params);
         if (status != TRANSCRIBE_OK)
             throw std::runtime_error(std::string("Qwen inference failed: ") + transcribe_status_string(status));

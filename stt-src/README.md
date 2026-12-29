@@ -41,6 +41,15 @@ CPU cache stay on Vulkan. Use `--device cpu`, `--device vulkan` or
 `--device hybrid` (Qwen only) to override. Explicit GPU modes require Vulkan.
 GPU startup runs a short silent warm-up before `Ready` to compile shaders.
 
+Hybrid Qwen can check up to 32 proposed tokens from a completed preview that
+starts at the beginning of the recording. It scores them together on the GPU
+using the full audio. Only matching Qwen predictions count; at the first
+disagreement Qwen uses its own prediction and resumes normal decoding. This can
+save time when the opening words agree, but adds work when they differ. Batched
+evaluation can change close or tied token decisions. `--benchmark` has no live
+previews. For live latency, compare the `ms after Enter` logs using the same
+recording.
+
 Whisper uses the entire recording but reduces trailing padding and skips
 timestamp prediction on short clips. This can change recognition, especially on
 incomplete phrases. If the last phrase repeats, the app retries once with full
@@ -51,6 +60,11 @@ context rather than deleting words. Use `--full-context` for the original
 are 1 with Vulkan, 4 with hybrid or CPU Qwen, 10 with CPU Whisper and 6 with
 Parakeet. Previews always use six CPU threads. A Whisper or Qwen final can start
 without waiting for the last preview to finish.
+
+For eligible batched CPU products in Qwen and Parakeet, the AVX-VNNI kernel
+packs eight Q8 weight rows at a time and reuses them across frames. Single-token
+generation uses ggml's native Q8 layout, including in hybrid mode. No model
+conversion or additional weight cache is needed.
 
 ## Setup and testing
 
