@@ -69,14 +69,49 @@ static bool checkMatmul(int k, int n, bool q8 = false, bool direct = false) {
 }
 
 static bool checkDraft() {
-    auto check = [](std::vector<int32_t> proposal, std::vector<int32_t> expected, int position, int bonus = 4) {
-        std::vector<int32_t> predictions{1, 2, 3, 9};
-        predictions.resize(proposal.size());
-        return stt::verifyDraft(80, proposal, predictions, bonus, 3) == position && predictions == expected;
+    using stt::Tokens;
+    struct Vocabulary {
+        std::vector<std::string> words{"EOS", "Ġone", "Ġtwo", "Ġthree", ".", ";", "ĠTwo", ",", "Ġextra"};
+        const std::string &token(int id) const { return words.at(id); }
+        int find(const std::string &word) const {
+            auto it = std::find(words.begin(), words.end(), word);
+            return it == words.end() ? -1 : int(it - words.begin());
+        }
+    } vocab;
+    auto check = [&](Tokens draft, Tokens predictions, size_t matched, Tokens inputs) {
+        return stt::matchingPrefix(draft, predictions, 0) == matched &&
+               stt::repairDraft(vocab, draft, predictions, matched, 0) == inputs;
     };
-    return check({}, {4}, 80) && check({9, 2}, {1}, 80) && check({1, 9, 3}, {1, 2}, 81) &&
-           check({1, 2}, {1, 2, 4}, 82) && check({1, 2, 3, 9}, {1, 2, 3}, 82) &&
-           check({1, 2}, {1, 2, 3}, 82, 3);
+    // A stale row can become a guess, not output. Rewind to the correction,
+    // change it again in round two, then accept the rest and the bonus EOS.
+    auto never = [](Tokens &) { return false; };
+    stt::DraftState state{80, 16, 0, {1, 8, 3, 1, 2, 3, 1, 2, 3, 1}, {}};
+    if (state.advance(vocab, {1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 0}, 0, never) !=
+            Tokens{2, 3, 1, 2, 3, 1, 2, 3, 1} || state.output != Tokens{1, 2} || state.past() != 81)
+        return false;
+    if (state.advance(vocab, {3, 8, 2, 3, 1, 2, 3, 1, 0}, 1, never) != Tokens{8, 2, 3, 1, 2, 3, 1} ||
+        state.output != Tokens{1, 2, 3, 8} || state.past() != 83)
+        return false;
+    if (!state.advance(vocab, {2, 3, 1, 2, 3, 1, 0}, 2, never).empty() || state.past() != 90 ||
+        state.output != Tokens{1, 2, 3, 8, 2, 3, 1, 2, 3, 1, 0})
+        return false;
+    stt::DraftState limited{80, 7, 0, {1, 2, 3, 1, 2, 3}, {}};
+    if (limited.advance(vocab, {7, 2, 3, 1, 2, 3, 0}, 0, never) != Tokens{7, 1, 2, 3, 1, 2})
+        return false;
+    auto trim = [](Tokens &ids) {
+        if (ids.size() < 3)
+            return false;
+        ids.resize(1);
+        return true;
+    };
+    if (!limited.advance(vocab, {1, 2, 3, 1, 2, 0}, 1, trim).empty() || !limited.repeating ||
+        limited.output != Tokens{7} || limited.past() != 80)
+        return false;
+    return check({}, {1}, 0, {}) && check({1, 2}, {1, 2, 0}, 2, {}) &&
+           check({1, 0, 2}, {1, 0, 3, 1}, 1, {}) && check({1, 2}, {3, 2, 0}, 0, {3, 2}) &&
+           check({1, 2, 3}, {1, 7, 3, 0}, 1, {7, 2, 3}) &&
+           check({1, 4, 6, 3}, {1, 5, 6, 3, 0}, 1, {5, 2, 3}) &&
+           check({1, 8, 8, 3}, {1, 3, 2, 3, 0}, 1, {3});
 }
 
 int main() {

@@ -1,5 +1,6 @@
 #include "desktop.h"
 #include "overlay.h"
+#include "preview.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -29,6 +30,16 @@ static void waitFor(auto ready, const char *message) {
 }
 
 int main(int argc, char **argv) try {
+    QString draft;
+    stt::extendDraft(draft, "late words only", false);
+    check(draft.isEmpty(), "a trailing window cannot start a draft");
+    stt::extendDraft(draft, "We have three more days.", true);
+    stt::extendDraft(draft, "Three more days to go.", false);
+    check(draft == "We have three more days to go.", "overlap lost words or kept the old ending");
+    stt::extendDraft(draft, "Go somewhere else", false);
+    check(draft == "We have three more days to go.", "a single word is not an anchor");
+    stt::extendDraft(draft, "New recording", true);
+    check(draft == "New recording", "a full prefix must replace the draft");
     QApplication app(argc, argv);
     auto *x11 = app.nativeInterface<QNativeInterface::QX11Application>();
     check(x11, "requires Qt X11 (run under xvfb-run)");

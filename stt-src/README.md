@@ -19,9 +19,9 @@ the live preview.
 - **Super+Q** starts recording from the default microphone. The floating preview
   shows a provisional transcript of the most recent audio.
 - **Enter** stops capture and replaces the preview with a “Transcribing…”
-  spinner and elapsed time. The app transcribes the entire recording in one
-  pass, not by joining previews. Paste waits for Enter release and inserts a
-  single line beginning with `[dictated] ` without submitting it. **Esc**
+  spinner and elapsed time. The selected model transcribes the full recording;
+  previews are never pasted directly. Paste waits for Enter release and inserts
+  a single line beginning with `[dictated] ` without submitting it. **Esc**
   cancels instead.
 - **Ctrl+C** in the launching terminal exits. `./stt --debug` logs inference
   timings. Terminal logs use color unless you set `NO_COLOR`.
@@ -41,14 +41,14 @@ CPU cache stay on Vulkan. Use `--device cpu`, `--device vulkan` or
 `--device hybrid` (Qwen only) to override. Explicit GPU modes require Vulkan.
 GPU startup runs a short silent warm-up before `Ready` to compile shaders.
 
-Hybrid Qwen can check up to 32 proposed tokens from a completed preview that
-starts at the beginning of the recording. It scores them together on the GPU
-using the full audio. Only matching Qwen predictions count; at the first
-disagreement Qwen uses its own prediction and resumes normal decoding. This can
-save time when the opening words agree, but adds work when they differ. Batched
-evaluation can change close or tied token decisions. `--benchmark` has no live
-previews. For live latency, compare the `ms after Enter` logs using the same
-recording.
+Hybrid Qwen uses completed Parakeet previews as a draft. Overlapping windows can
+extend it beyond eight seconds. Qwen checks up to 96 proposed tokens on the GPU
+against the full recording. At a mismatch it keeps its own correction, discards
+the rejected attention cache entries and can check a revised suffix up to three
+more times. It never accepts an unchecked preview word. Short or poorly aligned
+drafts can add work, and batching can change close or tied token decisions.
+`--benchmark` has no previews. See the [draft benchmark](benchmark.md) for
+reproducible replay, or compare `ms after Enter` logs for live dictation.
 
 Whisper uses the entire recording but reduces trailing padding and skips
 timestamp prediction on short clips. This can change recognition, especially on

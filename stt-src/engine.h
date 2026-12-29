@@ -15,6 +15,7 @@ public:
            std::string_view device, int threads, bool fullContext);
     enum class Pass { Preview, Final };
     bool separateFinal() const { return whisper || qwen; }
+    bool hybridQwen() const { return decoder != nullptr; }
     // Mono PCM at 16 kHz, normalized to [-1, 1]. One caller per model at a time.
     QString recognize(std::span<const float> pcm, Pass pass, const QString &prefix = {});
 

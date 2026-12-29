@@ -1,22 +1,14 @@
 #include "dictation.h"
+#include "preview.h"
 #include <QMediaDevices>
 #include <QPointer>
 #include <QtConcurrentRun>
 #include <algorithm>
-#include <cmath>
 #include <cstring>
-#include <numeric>
 #include <utility>
 
 namespace stt {
-namespace {
-constexpr int rate = PARAKEET_SAMPLE_RATE;
-
-float rms(std::span<const float> audio) {
-    return std::sqrt(std::inner_product(audio.begin(), audio.end(), audio.begin(), 0.f) / audio.size());
-}
-
-} // namespace
+static constexpr int rate = PARAKEET_SAMPLE_RATE;
 
 // ggml's scheduler diagnostics format tensor sizes in a shared static buffer.
 Dictation::Dictation(Engine &engine)
@@ -142,12 +134,12 @@ void Dictation::schedule() {
     if (state == State::Recording) {
         if (previewState != Preview::Idle)
             return;
-        // Only previews starting at sample zero can propose a transcript prefix.
-        audio = recording.last(std::min<qsizetype>(recording.size(), 8 * rate));
+        // Save the window origin with this job, not the later completion time.
+        audio = recording.last(std::min<qsizetype>(recording.size(), previewWindow));
         previewFromStart = audio.size() == recording.size();
-        if (audio.size() < rate / 5 || rms(audio) < 0.001f)
+        if (!previewEligible(audio))
             return;
-        preview.setInterval(audio.size() > 4 * rate ? 900 : 500);
+        preview.setInterval(previewIntervalMs(audio.size()));
         previewState = Preview::Running;
     } else if (state == State::Finishing) {
         if (!parallelFinal && previewState != Preview::Idle)
@@ -198,8 +190,8 @@ void Dictation::complete(Engine::Pass pass) {
         return;
     }
     if (pass == Engine::Pass::Preview) {
-        if (previewFromStart)
-            prefix = text;
+        if (engine.hybridQwen())
+            extendDraft(prefix, text, previewFromStart);
         overlay.setTranscript(text);
         return;
     }
