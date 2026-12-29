@@ -25,6 +25,7 @@ func railOptions(args []string) (rail.Options, error) {
 	opts.Workdir, _ = cmd.Flags().GetString("workdir")
 	opts.DataDir, _ = cmd.Flags().GetString("data-dir")
 	opts.List, _ = cmd.Flags().GetBool("list")
+	opts.GPU, _ = cmd.Flags().GetBool("gpu")
 	_, defaultErr := history.DataRoot()
 	return opts, validateRailData(cmd.Flags(), opts, defaultErr)
 }
@@ -34,8 +35,11 @@ func TestRailOptions(t *testing.T) {
 	t.Setenv("TTC_DATA_DIR", "")
 	t.Setenv("XDG_DATA_HOME", "/fixture/data")
 	opts, err := railOptions(nil)
-	if err != nil || opts.Workdir != "." || opts.DataDir != "/fixture/data/ttc" || opts.List {
+	if err != nil || opts.Workdir != "." || opts.DataDir != "/fixture/data/ttc" || opts.List || opts.GPU {
 		t.Fatalf("defaults: %+v %v", opts, err)
+	}
+	if opts, err := railOptions([]string{"--gpu"}); err != nil || !opts.GPU || opts.List {
+		t.Fatalf("gpu: %+v %v", opts, err)
 	}
 	opts, err = railOptions([]string{"--workdir", "/project", "--data-dir", "/state", "--list"})
 	if err != nil || opts.Workdir != "/project" || opts.DataDir != "/state" || !opts.List {

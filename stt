@@ -1,0 +1,66 @@
+#!/bin/bash
+set -euo pipefail
+cd -- "$(dirname -- "$(realpath "$0")")"
+backend=qwen
+device=auto
+threads=0
+flags=()
+usage='Usage: ./stt [--model parakeet|whisper|qwen] [--device auto|cpu|vulkan|hybrid] [--threads N] [--full-context] [--debug]
+       Default: Qwen with automatic placement (hybrid on Intel Iris Xe).
+       Add --benchmark to time final inference on 16 kHz mono float32 PCM from stdin.'
+while (($#)); do
+    case $1 in
+        --model) (($# >= 2)) || { echo "$usage" >&2; exit 2; }; backend=$2; shift 2 ;;
+        --device) (($# >= 2)) || { echo "$usage" >&2; exit 2; }; device=$2; shift 2 ;;
+        --threads) [[ ${2-} =~ ^[1-9][0-9]{0,2}$ && $2 -le 512 ]] || { echo "$usage" >&2; exit 2; }; threads=$2; shift 2 ;;
+        --debug|--full-context|--benchmark) flags+=("$1"); shift ;;
+        --help|-h) echo "$usage"; exit 0 ;;
+        *) echo "$usage" >&2; exit 2 ;;
+    esac
+done
+[[ $device == auto || $device == cpu || $device == vulkan || $device == hybrid ]] || { echo "$usage" >&2; exit 2; }
+if [[ $device == hybrid && $backend != qwen ]]; then echo 'Hybrid requires Qwen' >&2; exit 2; fi
+if [[ $backend == parakeet && $device == vulkan ]]; then echo 'Parakeet uses CPU only' >&2; exit 2; fi
+if [[ $backend != whisper && " ${flags[*]} " == *' --full-context '* ]]; then echo '--full-context requires Whisper' >&2; exit 2; fi
+cache=$PWD/.stt-cache
+mkdir -p "$cache"
+exec 9>"$cache/build.lock"
+flock 9
+
+info() {
+    if [[ -t 2 && ! -v NO_COLOR ]]; then printf '\033[36mSTT\033[0m  %s\n' "$1" >&2
+    else printf 'STT  %s\n' "$1" >&2; fi
+}
+
+fetch() {
+    local url=$1 file=$2 sha=$3
+    [[ ! -f $file ]] || return 0
+    info "Downloading ${file##*/}"
+    curl -fL --retry 3 --progress-bar "$url" -o "$file.part"
+    echo "$sha  $file.part" | sha256sum --check --status || { echo "Checksum mismatch: $file" >&2; exit 1; }
+    mv "$file.part" "$file"
+}
+
+[[ $backend == parakeet || $backend == whisper || $backend == qwen ]] || { echo "$usage" >&2; exit 2; }
+model=ggml-parakeet-tdt-0.6b-v3-q8_0.bin
+if [[ $backend == parakeet || " ${flags[*]} " != *' --benchmark '* ]]; then
+    fetch "https://huggingface.co/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079/$model" \
+        "$cache/$model" 4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e
+fi
+preview=$cache/$model
+if [[ $backend == whisper ]]; then
+    model=ggml-large-v3-turbo-q5_0.bin
+    fetch "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/$model" \
+        "$cache/$model" 394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2
+elif [[ $backend == qwen ]]; then
+    model=Qwen3-ASR-0.6B-Q8_0.gguf
+    fetch "https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf/resolve/7e7c69a577fa2725dfedbe34b5e999336e30a19b/$model" \
+        "$cache/$model" f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8
+fi
+
+info 'Checking native build'
+cmake -S stt-src -B "$cache/build" -G Ninja -DCMAKE_BUILD_TYPE=Release >"$cache/configure.log" 2>&1 || { cat "$cache/configure.log" >&2; exit 1; }
+cmake --build "$cache/build" --target stt --parallel 6 -- --quiet
+exec 9>&-
+export QT_QPA_PLATFORM=xcb
+exec "$cache/build/stt" "$backend" "$preview" "$cache/$model" "$device" "$threads" "${flags[@]}"

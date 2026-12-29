@@ -25,6 +25,10 @@ See the [requirements](docs/requirement.md) for intent and the
 [pi](https://github.com/earendil-works/pi), and
 [OpenCode](https://github.com/anomalyco/opencode).
 
+For local English voice input, run
+[the standalone `./stt` app](stt-src/README.md) on the X11 desktop running
+Kitty. It defaults to Qwen3-ASR with hybrid GPU/CPU inference on Intel Iris Xe.
+
 ## Screenshots
 
 A few examples of TTC's terminal-native workflow:
@@ -117,6 +121,7 @@ and absolute, symlink-resolved workdir:
 ```sh
 ttc rail                       # attach or create for cwd
 ttc rail --workdir /project     # attach or create for another workspace
+ttc rail --gpu                  # attach or create with DRM render access
 ttc rail --list                 # list live workdirs and tmux sessions
 ```
 
@@ -138,6 +143,15 @@ Additional tmux sessions share its sandbox; attach uses tmux's usual session
 selection. Closing the last session terminates the sandbox. To stop explicitly,
 run `tmux kill-server` inside it. Runtime records live under
 `$XDG_RUNTIME_DIR/ttc/rail`.
+
+`--gpu` grants every process in the sandbox access to the host user's accessible
+PCI DRM render nodes and selected read-only device metadata. It does not mount
+display devices or enable GPU acceleration in applications by itself. Use it
+only for trusted workloads: it exposes the host GPU driver and shared GPU
+resources. Repeat `--gpu` on reattach; to change modes, stop the instance and
+recreate it. For Intel Iris Xe on Arch, install `vulkan-intel` and
+`vulkan-tools` on the host and check `vulkaninfo --summary` on the host and
+inside the new rail.
 
 #### Rail configuration
 

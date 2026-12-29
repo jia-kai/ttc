@@ -77,7 +77,7 @@ func planSandbox(ctx context.Context, spec sandboxSpec, hostRoot string) (*sandb
 	if err := p.snapshotSSHConfigs(ctx, spec); err != nil {
 		return nil, err
 	}
-	if err := p.applyDenies(ctx, spec.options, endpoints); err != nil {
+	if err := p.finalizeNamespace(ctx, spec.options, endpoints); err != nil {
 		return nil, err
 	}
 	if err := p.selectTmuxConfig(ctx, spec.options); err != nil {
@@ -354,7 +354,9 @@ func (p *mountPlanner) protectMounts(ctx context.Context, spec sandboxSpec, orde
 	return nil
 }
 
-func (p *mountPlanner) applyDenies(ctx context.Context, opts sandboxOptions, endpoints serviceEndpoints) error {
+// finalizeNamespace resolves service access and denies against the completed
+// mount layout. GPU metadata needs the resolved deny paths before placement.
+func (p *mountPlanner) finalizeNamespace(ctx context.Context, opts sandboxOptions, endpoints serviceEndpoints) error {
 	denies := append([]string(nil), opts.Policy.Denies...)
 	agentDenied := false
 	if opts.Policy.SSHAgent {
@@ -409,6 +411,11 @@ func (p *mountPlanner) applyDenies(ctx context.Context, opts sandboxOptions, end
 		return err
 	}
 	p.plan.workdir = workdir
+	if opts.GPU {
+		if err := p.planGPU(ctx, resolved); err != nil {
+			return fmt.Errorf("rail --gpu: %w", err)
+		}
+	}
 	return p.maskDenies(ctx, resolved)
 }
 

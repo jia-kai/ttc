@@ -318,7 +318,7 @@ func sessions(ctx context.Context, control string) ([]string, error) {
 	return response.Sessions, err
 }
 
-func attachClient(ctx context.Context, control string, terminal *os.File) error {
+func attachClient(ctx context.Context, control string, terminal, createLock *os.File) error {
 	state, err := term.GetState(int(terminal.Fd()))
 	if err != nil {
 		return err
@@ -329,6 +329,11 @@ func attachClient(ctx context.Context, control string, terminal *os.File) error 
 		return err
 	}
 	defer conn.Close()
+	// Keep the checked instance from being replaced at this socket path until
+	// connected, then let other clients attach during the interactive session.
+	if err := createLock.Close(); err != nil {
+		return err
+	}
 	resize := make(chan os.Signal, 1)
 	signal.Notify(resize, syscall.SIGWINCH)
 	defer signal.Stop(resize)

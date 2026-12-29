@@ -1,4 +1,5 @@
 /ttc
+/.stt-cache/
 /.agents/
 *.test
 /coverage.out

@@ -36,6 +36,7 @@ const (
 	filesystemTmpfs
 	filesystemDirectory
 	filesystemFile
+	filesystemRenderNode
 )
 
 // filesystemOperation describes one ordered namespace mutation. source is an

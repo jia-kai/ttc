@@ -13,6 +13,7 @@ import (
 type sandboxOptions struct {
 	Workdir, Home, DataDir, CacheDir, ConfigHome, Executable, SocketDir, Hostname string
 	Policy                                                                        Policy
+	GPU                                                                           bool
 }
 
 // sandboxEnvironment captures only the host values affecting sandbox planning.

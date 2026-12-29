@@ -126,6 +126,10 @@ Rail reads global `${XDG_CONFIG_HOME:-~/.config}/ttc/rail.json`, then
 
 ### Default imports
 
+- GPU access is off by default. `ttc rail --gpu` opts in to accessible PCI DRM
+  render devices and selected read-only discovery metadata, exposing the host
+  GPU driver to sandbox workloads. This is a launch flag, not a JSON allow.
+  Repeat it on every GPU attach. Changing modes requires recreating rail.
 - Workdir and existing TTC data/cache roots are writable. Host system paths and
   `/etc` are read-only; home, `/tmp` and `/run` are private. Networking is
   shared.

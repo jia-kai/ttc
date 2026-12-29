@@ -78,6 +78,8 @@ func bubblewrapInvocation(plan sandboxPlan, process sandboxProcess) (invocation,
 			args = append(args, "--proc", operation.dest)
 		case filesystemDevices:
 			args = append(args, "--dev", operation.dest)
+		case filesystemRenderNode:
+			args = append(args, "--dev-bind", operation.source, operation.dest)
 		case filesystemTmpfs:
 			args = append(args, "--tmpfs", operation.dest)
 			if !operation.writable {
@@ -132,6 +134,10 @@ func (operation filesystemOperation) validateBubblewrap() error {
 		return fmt.Errorf("writable is only valid for binds and tmpfs")
 	}
 	switch operation.kind {
+	case filesystemRenderNode:
+		if !bubblewrapPath(operation.source) || !strings.HasSuffix(operation.source, operation.dest) || !renderPath.MatchString(operation.dest) {
+			return fmt.Errorf("invalid render node bind %q to %q", operation.source, operation.dest)
+		}
 	case filesystemBind:
 		if !bubblewrapPath(operation.source) {
 			return fmt.Errorf("invalid bind source %q", operation.source)

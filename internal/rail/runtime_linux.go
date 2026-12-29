@@ -36,6 +36,7 @@ const maxInstanceBytes = 64 << 10
 type Options struct {
 	Workdir, DataDir string
 	List             bool
+	GPU              bool // Require render access on creation and attachment. Ignored for lists.
 	Input            *os.File
 	Output           io.Writer
 }
@@ -44,15 +45,25 @@ type instance struct {
 	Version   int    `json:"version"`
 	Workdir   string `json:"workdir"`
 	CreatedMS int64  `json:"created_ms"`
+	GPU       bool   `json:"gpu,omitempty"`
 }
 
 type launchSpec struct {
 	Workdir, Home, ConfigHome, DataDir, CacheDir, Executable, Hostname string
+	GPU                                                                bool
 }
 
 // IsSupervisor identifies the private child entrypoint before CLI flag parsing.
 func IsSupervisor(args []string) bool {
 	return len(args) == 1 && args[0] == supervisorCommand
+}
+
+// Reject old clients that would ignore the GPU flag in version 1 metadata.
+func instanceVersion(gpu bool) int {
+	if gpu {
+		return 2
+	}
+	return 1
 }
 
 // Run lists live sessions or attaches to the single sandbox for the canonical
@@ -98,20 +109,16 @@ func Run(ctx context.Context, opts Options) error {
 		if err != nil {
 			return err
 		}
-		if info.Workdir != workdir {
-			return errors.New("rail registry workdir identity mismatch")
+		if err := info.checkAttach(workdir, opts.GPU); err != nil {
+			return err
 		}
 		if _, err = sessions(ctx, controlPath(dir)); err != nil {
 			return fmt.Errorf("rail server is running but unavailable; inspect %s: %w", filepath.Join(dir, "server.log"), err)
 		}
-	} else if err = launch(ctx, dir, workdir, opts.DataDir); err != nil {
+	} else if err = launch(ctx, dir, workdir, opts.DataDir, opts.GPU); err != nil {
 		return err
 	}
-	// Other clients can attach while this one remains attached.
-	if err = lock.Close(); err != nil {
-		return err
-	}
-	return attachClient(ctx, controlPath(dir), opts.Input)
+	return attachClient(ctx, controlPath(dir), opts.Input, lock)
 }
 
 func canonicalWorkdir(path string) (string, error) {
@@ -231,13 +238,27 @@ func readInstance(dir string) (instance, error) {
 	if err = json.Unmarshal(data, &info); err != nil {
 		return info, err
 	}
-	if info.Version != 1 || !filepath.IsAbs(info.Workdir) {
+	if info.Version != instanceVersion(info.GPU) || !filepath.IsAbs(info.Workdir) {
 		return info, errors.New("incompatible or invalid rail instance metadata")
 	}
 	return info, nil
 }
 
-func launch(ctx context.Context, dir, workdir, dataDir string) error {
+func (info instance) checkAttach(workdir string, gpu bool) error {
+	if info.Workdir != workdir {
+		return errors.New("rail registry workdir identity mismatch")
+	}
+	if info.GPU != gpu {
+		mode := "without --gpu"
+		if info.GPU {
+			mode = "with --gpu"
+		}
+		return fmt.Errorf("rail instance already running; attach %s. To change GPU access, run 'tmux kill-server' inside and recreate the instance", mode)
+	}
+	return nil
+}
+
+func launch(ctx context.Context, dir, workdir, dataDir string, gpu bool) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
@@ -266,7 +287,8 @@ func launch(ctx context.Context, dir, workdir, dataDir string) error {
 	if err != nil {
 		return err
 	}
-	spec := launchSpec{workdir, home, config, dataDir, filepath.Join(cache, "ttc"), executable, host}
+	spec := launchSpec{Workdir: workdir, Home: home, ConfigHome: config, DataDir: dataDir,
+		CacheDir: filepath.Join(cache, "ttc"), Executable: executable, Hostname: host, GPU: gpu}
 	encoded, err := json.Marshal(spec)
 	if err != nil {
 		return err
@@ -369,7 +391,7 @@ func Serve(ctx context.Context) (err error) {
 	sandbox, err := resolveSandboxSpec(ctx, sandboxOptions{
 		Workdir: spec.Workdir, Home: spec.Home, DataDir: spec.DataDir,
 		CacheDir: spec.CacheDir, ConfigHome: spec.ConfigHome, Executable: spec.Executable,
-		SocketDir: runDir, Hostname: spec.Hostname, Policy: policy,
+		SocketDir: runDir, Hostname: spec.Hostname, Policy: policy, GPU: spec.GPU,
 	}, planningEnvironment(environment, os.Geteuid()))
 	if err != nil {
 		return err
@@ -425,7 +447,7 @@ func Serve(ctx context.Context) (err error) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	data, err := json.Marshal(instance{Version: 1, Workdir: spec.Workdir, CreatedMS: time.Now().UnixMilli()})
+	data, err := json.Marshal(instance{Version: instanceVersion(spec.GPU), Workdir: spec.Workdir, CreatedMS: time.Now().UnixMilli(), GPU: spec.GPU})
 	if err != nil {
 		_ = cmd.Process.Kill()
 		<-exited

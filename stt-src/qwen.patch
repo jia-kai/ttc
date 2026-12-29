@@ -1,0 +1,95 @@
+--- model.cpp
++++ qwen_model.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "causal_lm/causal_lm.h"
+ #include "decoder.h"
++#include "qwen_step.h"
+ #include "encoder.h"
+ #include "ggml-backend.h"
+ #include "ggml.h"
+@@ -997,11 +998,9 @@
+     const int32_t eos_id   = cm->hparams.eos_token_id;
+     int           cur_past = T_prompt;
+ 
+-    // Build the step graph ONCE and reuse every step, sized for the actual
+-    // workload (T_prompt written + up to max_new generated). Metal's flash-attn
+-    // kernels dispatch ~30% faster (M4 Max) when K/V ne[1] is a power of 2, so
+-    // round up; floor of 1024 (smaller just hits the slow-misaligned branch).
+-    int max_n_kv = 1024;
++    // Only attend over the live prompt plus the entire generation budget.
++    // The upstream 1024 minimum targets Metal rather than CPU or Intel Xe.
++    int max_n_kv = 512;
+     while (max_n_kv < T_prompt + max_new) {
+         max_n_kv *= 2;
+     }
+@@ -1026,13 +1025,46 @@
+             return TRANSCRIBE_ERR_OOM;
+         }
+     }
+-    StepBuild sb = build_step_graph(cc->compute_ctx, cm->weights, cm->hparams, cc->kv_cache, max_n_kv,
++    // Keep results, error flags and timing on the original session. The CPU
++    // session only supplies mapped weights, KV storage and a step scheduler.
++    auto * step = cc;
++    auto * cpu = static_cast<QwenAsrSession *>(stt::cpuDecoder);
++    if (cpu && max_n_kv > cpu->kv_cache.n_ctx) {
++        log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "Qwen: recording exceeds CPU cache; decoding on Vulkan");
++    } else if (cpu) {
++        if (cpu->kv_cache.self_k->type != GGML_TYPE_F16 || cc->kv_cache.self_k->type != GGML_TYPE_F16) return TRANSCRIBE_ERR_BACKEND;
++        step = cpu;
++        auto & plan = static_cast<QwenAsrModel *>(cpu->model)->plan;
++        if (!cpu->sched) {
++            cpu->sched = ggml_backend_sched_new(plan.scheduler_list.data(), nullptr,
++                                               static_cast<int>(plan.scheduler_list.size()), 16384, false, true);
++            if (!cpu->sched) return TRANSCRIBE_ERR_BACKEND;
++            transcribe::configure_sched_n_threads(cpu->sched, cpu->n_threads);
++        }
++        // F16 [layer, position, kv head, head dim]. Transfer only populated
++        // positions. The CPU and GPU may have different layer strides.
++        const auto & src = cc->kv_cache;
++        auto & dst = cpu->kv_cache;
++        const size_t row = size_t(cm->hparams.dec_n_kv_heads) * cm->hparams.dec_head_dim * sizeof(ggml_fp16_t);
++        for (int layer = 0; layer < cm->hparams.dec_n_layers; ++layer) {
++            auto copy = [&](ggml_tensor * from, ggml_tensor * to) {
++                auto * out = static_cast<char *>(to->data) + layer * row * dst.n_ctx;
++                ggml_backend_tensor_get(from, out, layer * row * src.n_ctx, row * T_prompt);
++                std::memset(out + row * T_prompt, 0, row * (max_n_kv - T_prompt));
++            };
++            copy(src.self_k, dst.self_k);
++            copy(src.self_v, dst.self_v);
++        }
++        dst.n = dst.head = T_prompt;
++    }
++    auto * step_model = static_cast<QwenAsrModel *>(step->model);
++    StepBuild sb = build_step_graph(cc->compute_ctx, step_model->weights, cm->hparams, step->kv_cache, max_n_kv,
+                                     /*use_flash=*/cc->decoder_use_flash);
+     if (sb.graph == nullptr || sb.out == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+-    ggml_backend_sched_reset(cc->sched);
+-    if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(cc->sched, sb.graph, "qwen3_asr")) {
++    ggml_backend_sched_reset(step->sched);
++    if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(step->sched, sb.graph, "qwen3_asr")) {
+         transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                             "qwen3_asr step: decode graph allocation failed — out of memory. "
+                             "Lower transcribe_session_params.n_ctx or shorten the audio.");
+@@ -1074,7 +1106,7 @@
+         const int64_t t_set1 = ggml_time_us();
+         t_step_set_us += t_set1 - t_set0;
+ 
+-        if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, sb.graph); gs != GGML_STATUS_SUCCESS) {
++        if (const ggml_status gs = ggml_backend_sched_graph_compute(step->sched, sb.graph); gs != GGML_STATUS_SUCCESS) {
+             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr step: graph compute failed (%d)", static_cast<int>(gs));
+             return TRANSCRIBE_ERR_BACKEND;
+         }
+@@ -1086,8 +1118,8 @@
+         next_tok = argmax_tok;
+         generated_ids.push_back(next_tok);
+         cur_past += 1;
+-        cc->kv_cache.n    = cur_past + 1;
+-        cc->kv_cache.head = cur_past + 1;
++        step->kv_cache.n    = cur_past;
++        step->kv_cache.head = cur_past;
+         t_step_get_us += ggml_time_us() - t_comp1;
+         if (next_tok != eos_id && transcribe::stop_on_repetition(generated_ids, "qwen3_asr run")) {
+             cc->mark_repetition_stop();

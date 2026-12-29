@@ -14,6 +14,7 @@ import (
 func registerRailFlags(flags *flag.FlagSet, opts *rail.Options, data string) {
 	flags.StringVar(&opts.Workdir, "workdir", ".", "workspace directory; attach or create its sandbox")
 	flags.StringVar(&opts.DataDir, "data-dir", data, "existing TTC data root to share when creating a sandbox")
+	flags.BoolVar(&opts.GPU, "gpu", false, "enable DRM render nodes; repeat on every attach to a GPU sandbox")
 	flags.BoolVar(&opts.List, "list", false, "list live rail tmux sessions without attaching")
 }
 
