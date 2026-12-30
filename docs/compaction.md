@@ -35,6 +35,13 @@ pending input survive either handoff.
   or automatic compaction. Try `/compact [focus]` or a larger-context model.
   `/btw` bypasses capacity checks and automatic compaction; provider rejection
   appears in its result.
+- Loading a writable session can invalidate measured prefixes because inherited
+  runtime messages are omitted. If a user message starts the first turn after
+  load, its first request still prepares and estimates input but skips the local
+  capacity check. Automatic recovery keeps normal checks. Committing admission
+  consumes this exception even if the provider rejects the request. Later
+  requests, including tool follow-ups, use normal checks. A history reset or
+  successful compaction also clears the exception.
 - `/force-compact [focus]` is an explicit idle main-actor command that bypasses
   only the estimated summary input-size check. It uses the same structured
   request and cache identity as `/compact`; automatic and child compaction keep

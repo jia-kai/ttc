@@ -10,7 +10,52 @@ import (
 	contextbuild "ttc/internal/context"
 	"ttc/internal/historytest"
 	"ttc/internal/llm"
+	"ttc/internal/providers/openai"
 )
+
+func TestLoadBypassesOversizedEstimateForOneMainRequest(t *testing.T) {
+	r, _ := runtimeFixture(t, nil)
+	r.selection.Provider = "openai"
+	r.selection.Model.Budget.ContextLimit = 128000
+	requests := 0
+	p := &childProvider{estimate: (&openai.Adapter{}).EstimateInput, stream: func(_ context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
+		requests++
+		if req.NoTools || req.Prepared == nil {
+			t.Fatal("expected a prepared coding request, not compaction")
+		}
+		if err := emit(llm.StreamEvent{Kind: "text", Text: "Saved answer."}); err != nil {
+			return err
+		}
+		return emit(llm.StreamEvent{Kind: "completed", Usage: &llm.Usage{InputTokens: 12000, OutputTokens: 5}})
+	}}
+	r.Provider = p
+	if _, err := r.Run(&llm.Message{Type: llm.TypeUserInput, Content: strings.Repeat("Earlier research. ", 5000)}); err != nil {
+		t.Fatal(err)
+	}
+	// The fork masks runtime context, so even a restored checkpoint cannot
+	// calibrate this estimate. Only the measured input fits the new budget.
+	provider := &openai.Adapter{}
+	p.estimate, p.restore = provider.EstimateInput, provider.RestoreEstimate
+	before := r.UsageSnapshot()
+	r.selection.Model.Budget.ContextLimit = before.Input + before.Reserved + 5000
+	if err := r.Load(r.Current()); err != nil {
+		t.Fatal(err)
+	}
+	u := r.UsageSnapshot()
+	if !u.Estimated || u.Input <= u.Limit || u.Reported == nil || u.Reported.Tokens.InputTokens != before.Input {
+		t.Fatalf("expected an oversized estimate and saved usage: %+v", u)
+	}
+	if _, err := r.Run(&llm.Message{Type: llm.TypeUserInput, Content: "Continue."}); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.UsageSnapshot(); requests != 2 || got.Estimated || got.Input != 12000 {
+		t.Fatal("expected provider feedback after reload", requests, got)
+	}
+	// The mock stream doesn't seed the adapter cache, so input is still oversized.
+	if _, _, err := r.admitMain(t.Context(), admissionTurn(t, r), r.selection); !errors.Is(err, errNeedsCompaction) {
+		t.Fatal("second request did not check capacity", err)
+	}
+}
 
 func fixtureCheckpoint(version int) *llm.TokenCheckpoint {
 	return &llm.TokenCheckpoint{Version: version, LocalInput: 100, Compatible: strings.Repeat("a", 64), Exact: strings.Repeat("b", 64)}

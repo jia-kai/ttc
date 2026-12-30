@@ -535,14 +535,14 @@ func (t *transcript) measured(i int) {
 	t.addHeight(i, delta)
 }
 
-// previousAssistant finds the nearest full assistant heading above the viewport.
-// Count source bytes across chunks without laying out intervening messages.
-func (t *transcript) previousAssistant() {
-	start := t.anchor
-	if t.anchorRow == 0 {
-		start--
+// jumpAssistant finds the nearest substantial reply heading strictly above (-1)
+// or below (+1) the top row without laying out intervening messages.
+func (t *transcript) jumpAssistant(step int) {
+	start := t.anchor + step
+	if step < 0 && t.anchorRow > 0 {
+		start = t.anchor
 	}
-	for i := min(start, len(t.blocks)-1); i >= 0; i-- {
+	for i := start; i >= 0 && i < len(t.blocks); i += step {
 		owner := t.blocks[i].owner
 		if i > 0 && t.blocks[i-1].owner == owner {
 			continue

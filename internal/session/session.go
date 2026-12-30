@@ -123,6 +123,7 @@ type Runtime struct {
 	totals            UsageTotals    // All inference usage since construction or /new, protected by mu.
 	mainContext       contextCursor  // Owned by serial Run/Command; reset on explicit session changes.
 	mainPrefix        llm.LivePrefix // Last admitted main input, protected by mu.
+	firstAfterLoad    bool           // First user request may skip local capacity checks; protected by mu.
 	mainInput         llm.Request    // Latest balanced main model input; canonical messages and headers are immutable after publication under mu. No provider preparation or callbacks.
 	prefixTurn        string
 	prefixSession     string // Durable source of mainInput, frozen at request admission.
@@ -344,6 +345,10 @@ func (r *Runtime) run(message *llm.Message, admitted func()) (completion *TurnCo
 	}
 	r.mu.Lock()
 	r.activeTurn = turn
+	if message == nil {
+		// Automatic recovery must still compact oversized pending notifications.
+		r.firstAfterLoad = false
+	}
 	r.mu.Unlock()
 	r.openMainAdmission(ctx)
 	r.coordinator.executions.setPhase(r.coordinator.executions.actorID("main"), "running")

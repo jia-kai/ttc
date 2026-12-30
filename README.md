@@ -215,9 +215,8 @@ Use `/help` for the full keyboard and command guide.
 - **Shift+Enter** inserts a newline. If the terminal cannot distinguish it from
   Enter, paste multiline text or open the draft in an editor with **Ctrl+X E**.
   **Ctrl+J/K** scrolls the composer without moving its cursor.
-- **Ctrl+Shift+U** jumps to the previous assistant reply of at least 512 bytes,
-  skipping collapsed subagent rows. The terminal must distinguish it from
-  **Ctrl+U**.
+- **Ctrl+X U** and **Ctrl+X D** jump to the previous or next assistant reply of
+  at least 512 bytes, skipping collapsed subagent rows.
 - **`/`** at the start of input suggests commands; **`@`** suggests paths.
   Up/Down selects, Tab or Enter accepts, and Esc dismisses either menu. Enter
   runs an already complete command.
@@ -243,7 +242,9 @@ Use `/help` for the full keyboard and command guide.
   but do not coordinate workspace edits. `/load ID` or `--session ID` forks
   writable history through the last complete tool exchange; archived history
   stays read-only and only new work is undoable. Loading restores neither files
-  nor live work and does not repair a crash. Only
+  nor live work and does not repair a crash. If you start the first turn after
+  loading, its first request skips the local context-size check even if the
+  estimate exceeds 100%. The provider can still reject it. Only
   [compaction-boundary loads](docs/compaction.md#reload-recovery) recover saved,
   undelivered notifications, not unadmitted human input.
 - **Jobs:** ordinary [shell calls](docs/tools.md#shell) default to a one-hour

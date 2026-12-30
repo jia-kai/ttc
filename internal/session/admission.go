@@ -130,8 +130,11 @@ func (r *Runtime) admitMain(ctx context.Context, turn string, selection llm.Sele
 		}
 		r.mu.Lock()
 		r.usage = usageFromEstimate(selection, result)
+		firstAfterLoad := r.firstAfterLoad
 		r.mu.Unlock()
-		if !codingInputFits(result.Input, selection.Model.Budget, false) {
+		// A fork masks inherited runtime messages, which can invalidate the
+		// measured prefix. Let the provider judge this first request instead.
+		if !firstAfterLoad && !codingInputFits(result.Input, selection.Model.Budget, false) {
 			return errNeedsCompaction
 		}
 		admitted.Admission, e = r.Store.AdmitRequest(history.RequestAdmission{
@@ -150,6 +153,7 @@ func (r *Runtime) admitMain(ctx context.Context, turn string, selection llm.Sele
 		admitted.input = input
 		r.mu.Lock()
 		r.mainPrefix = nextPrefix
+		r.firstAfterLoad = false
 		r.mu.Unlock()
 		r.notifications.consume(count)
 		if reminder != nil {

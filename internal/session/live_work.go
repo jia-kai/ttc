@@ -32,6 +32,7 @@ func (r *Runtime) resetLiveWork() {
 
 	r.mu.Lock()
 	r.fatalCompaction = ""
+	r.firstAfterLoad = false
 	r.mainContext = contextCursor{}
 	r.mainInput = llm.Request{}
 	r.prefixTurn = ""

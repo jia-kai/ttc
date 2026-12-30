@@ -68,14 +68,10 @@ func (c *frontendController) handleKey(ev *tcell.EventKey) (next frontendSubmiss
 	}
 	// Context scrolling belongs to the transcript, whether the bottom input is
 	// the composer or a question. Dialogs retain their own scrolling bindings.
-	if isCtrl(ev, "u") || (ev.Key() == tcell.KeyRune && ev.Str() == "U" && ev.Modifiers() == tcell.ModCtrl|tcell.ModShift) {
+	if isCtrl(ev, "u") {
 		c.esc = false
 		view := c.displayView()
-		if ev.Modifiers()&tcell.ModShift != 0 {
-			view.previousAssistant()
-		} else {
-			view.scroll(-max(1, len(view.visible)/2), len(view.visible))
-		}
+		view.scroll(-max(1, len(view.visible)/2), len(view.visible))
 		return next
 	}
 	if isCtrl(ev, "d") {
@@ -170,6 +166,12 @@ func (c *frontendController) handleViewChord(ev *tcell.EventKey) (next frontendS
 		return next, false
 	}
 	switch ev.Str() {
+	case "u", "U":
+		c.modal.clear()
+		c.displayView().jumpAssistant(-1)
+	case "d", "D":
+		c.modal.clear()
+		c.displayView().jumpAssistant(1)
 	case "e", "E":
 		c.startEditor()
 	case "f", "F":

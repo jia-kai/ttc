@@ -110,6 +110,7 @@ func (r *Runtime) installSession(target preparedSession) {
 	r.current = target.session.ID
 	r.persisted = true
 	r.selection = target.selection
+	r.firstAfterLoad = !target.session.ReadOnly
 	r.mainPrefix.Reset()
 	r.mu.Unlock()
 	r.replaceAccounting(target.accounting)

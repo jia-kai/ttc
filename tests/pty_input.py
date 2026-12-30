@@ -37,7 +37,7 @@ def main():
     capture_prefix, capture_tail = 'ready\ndone\n', 'capture-tail\n'
     script = root / 'script.json'
     script.write_text(json.dumps([
-        {'prefix': 'user: Edited in external editor.\nsecond line', 'text': 'Editor round completed.'},
+        {'prefix': 'user: Edited in external editor.\nsecond line', 'text': 'Earlier reply start\n\n' + 'Editor fixture.\n\n' * 50 + 'Editor round completed.'},
         {'prefix': 'user: look @', 'text': 'Attachment round completed.'},
         {'prefix': 'user: first linesecond line', 'text': 'Long reply start\n\n' + 'Scroll fixture.\n\n' * 50 + 'Input scroll round completed.'},
         {'prefix': 'user: first line\nsecond line', 'text': 'Shift+Enter round completed.'},
@@ -187,7 +187,12 @@ path.write_text('Edited in external editor.\\nsecond line  \\n\\n \\t')
         expect('Turn complete')
         expect_screen('Multiline paste round completed.')
         assert 'Long reply start' not in screen.text
-        send(b'\x1b[117;6u')  # Ctrl+Shift+U skips the two short replies.
+        send(b'\x18u')  # Ctrl+X U skips the two short replies.
+        expect_screen('Long reply start')
+        send(b'\x18u')
+        expect_screen('Earlier reply start')
+        assert 'Long reply start' not in screen.text
+        send(b'\x18d')
         expect_screen('Long reply start')
         send(b'\x1b')
         expect_screen('Multiline paste round completed.')

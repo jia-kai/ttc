@@ -30,8 +30,8 @@ Keyboard shortcuts apply to the TUI. Plain-mode messages also steer active main 
 - **Click a sidebar job or timer** — Open its details and source-agent name; timers include original scheduling parameters, current state and a live countdown.
 - **Tab with an empty input** — Inspect the focused message.
 - **Ctrl+U** — Scroll up.
-- **Ctrl+Shift+U** — Jump to the previous assistant reply of at least 512 bytes, skipping collapsed subagent rows.
 - **Ctrl+D** — Scroll down; at the bottom, follow new output.
+- **Ctrl+X U / Ctrl+X D** — Jump to the previous or next assistant reply of at least 512 bytes, skipping collapsed subagent rows.
 - **Ctrl+X F** — Toggle fullscreen copy mode; live redraws and mouse tracking pause.
 - **Ctrl+X S** — Toggle the sidebar overlay.
 - **Esc in a view** — Close that view.
@@ -67,7 +67,7 @@ These commands require an idle turn.
 - **Ctrl+X N** or **/new** — Start a new session and clear all-agent run totals.
 - **/clear** — Start a new session without clearing run totals.
 - **Ctrl+X L** or **/sessions** — Open the session picker, grouped by date.
-- **/load ID** — Load a saved session.
+- **/load ID** — Load a saved session. If you start the first turn, its first request skips the local context-size check. Provider limits still apply.
 - **/rename TITLE** — Set a title of 1–60 characters; overrides automatic naming.
 - **/undo** — Undo file-tool edits; shell changes are excluded.
 - **/redo** — Restore undone file-tool edits.

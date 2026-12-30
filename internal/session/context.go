@@ -276,6 +276,7 @@ func (r *Runtime) compactContext(ctx context.Context, focus string, selection ll
 			return e
 		}
 		r.current = v.ID
+		r.firstAfterLoad = false
 		result.Manual = r.activeTurn == ""
 		r.mainContext = contextCursor{}
 		r.mainOutput = deliveredOutput{}
