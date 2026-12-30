@@ -16,8 +16,9 @@ the live preview.
 
 ## Controls
 
-- **Super+Q** starts recording from the default microphone. The floating preview
-  shows a provisional transcript of the most recent audio.
+- **Super+Q** starts recording from the default microphone. Start speaking when
+  the floating preview appears. It opens after the first audio samples arrive
+  and shows a provisional transcript of the most recent audio.
 - **Enter** stops capture and replaces the preview with a “Transcribing…”
   spinner and elapsed time. The selected model transcribes the full recording;
   previews are never pasted directly. Paste waits for Enter release and inserts

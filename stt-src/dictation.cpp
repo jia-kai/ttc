@@ -62,6 +62,7 @@ void Dictation::begin() {
         stop(true);
         return;
     }
+    qDebug().noquote() << "Starting microphone ·" << device.description();
     mic = std::make_unique<QAudioSource>(device, format);
     input = mic->start();
     if (!input || mic->error() != QtAudio::NoError) {
@@ -76,9 +77,14 @@ void Dictation::begin() {
             stop(true);
         }
     }, Qt::QueuedConnection);
-    overlay.begin();
-    preview.start(500);
-    qInfo().noquote() << "Recording ·" << device.description();
+    // Don't leave Enter/Esc grabbed indefinitely if the device never delivers audio.
+    QTimer::singleShot(5000, mic.get(), [this] {
+        if (recording.isEmpty()) {
+            qCritical() << "Timed out waiting for microphone audio";
+            stop(true);
+        }
+    });
+    readAudio(); // Data may already be available before readyRead was connected.
 }
 
 void Dictation::readAudio() {
@@ -94,6 +100,13 @@ void Dictation::readAudio() {
         qint16 sample;
         std::memcpy(&sample, bytes.constData() + 2 * i, sizeof sample);
         samples[i] = sample / 32768.f;
+    }
+    // start() can return before capture is live. Keep the first buffer before
+    // signalling that it's safe to speak, even if the samples are silent.
+    if (offset == 0) {
+        overlay.begin();
+        preview.start(500);
+        qInfo() << "Recording";
     }
     overlay.setLevel(rms(samples));
 }
