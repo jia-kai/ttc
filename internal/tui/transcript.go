@@ -535,6 +535,29 @@ func (t *transcript) measured(i int) {
 	t.addHeight(i, delta)
 }
 
+// previousAssistant finds the nearest full assistant heading above the viewport.
+// Count source bytes across chunks without laying out intervening messages.
+func (t *transcript) previousAssistant() {
+	start := t.anchor
+	if t.anchorRow == 0 {
+		start--
+	}
+	for i := min(start, len(t.blocks)-1); i >= 0; i-- {
+		owner := t.blocks[i].owner
+		if i > 0 && t.blocks[i-1].owner == owner {
+			continue
+		}
+		item := t.lines[owner]
+		if item.speaker == "" || item.compactResponse || len(item.text) < 512 {
+			continue
+		}
+		t.anchor, t.anchorRow, t.anchorSource = i, 0, 0
+		t.firstLine = t.prefix(i)
+		t.followTail, t.resolveAnchor = false, false
+		return
+	}
+}
+
 // pageDown resumes following when invoked at the bottom; ordinary wheel
 // scrolling still preserves a fixed reading position.
 func (t *transcript) pageDown(height int) {

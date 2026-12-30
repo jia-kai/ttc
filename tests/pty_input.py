@@ -39,7 +39,7 @@ def main():
     script.write_text(json.dumps([
         {'prefix': 'user: Edited in external editor.\nsecond line', 'text': 'Editor round completed.'},
         {'prefix': 'user: look @', 'text': 'Attachment round completed.'},
-        {'prefix': 'user: first linesecond line', 'text': 'Input scroll round completed.'},
+        {'prefix': 'user: first linesecond line', 'text': 'Long reply start\n\n' + 'Scroll fixture.\n\n' * 50 + 'Input scroll round completed.'},
         {'prefix': 'user: first line\nsecond line', 'text': 'Shift+Enter round completed.'},
         {'prefix': 'user: pasted first line\npasted second line', 'text': 'Multiline paste round completed.'},
         {'prefix': 'user: exercise tools', 'text': 'Waiting for the fixture gate.', 'calls': [
@@ -185,6 +185,12 @@ path.write_text('Edited in external editor.\\nsecond line  \\n\\n \\t')
         send(b'\r')
         expect('Multiline paste round completed.')
         expect('Turn complete')
+        expect_screen('Multiline paste round completed.')
+        assert 'Long reply start' not in screen.text
+        send(b'\x1b[117;6u')  # Ctrl+Shift+U skips the two short replies.
+        expect_screen('Long reply start')
+        send(b'\x1b')
+        expect_screen('Multiline paste round completed.')
         send(b'/rename Fixture inspection\r')
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:

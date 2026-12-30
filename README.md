@@ -215,6 +215,9 @@ Use `/help` for the full keyboard and command guide.
 - **Shift+Enter** inserts a newline. If the terminal cannot distinguish it from
   Enter, paste multiline text or open the draft in an editor with **Ctrl+X E**.
   **Ctrl+J/K** scrolls the composer without moving its cursor.
+- **Ctrl+Shift+U** jumps to the previous assistant reply of at least 512 bytes,
+  skipping collapsed subagent rows. The terminal must distinguish it from
+  **Ctrl+U**.
 - **`/`** at the start of input suggests commands; **`@`** suggests paths.
   Up/Down selects, Tab or Enter accepts, and Esc dismisses either menu. Enter
   runs an already complete command.

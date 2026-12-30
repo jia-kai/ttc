@@ -50,6 +50,31 @@ func TestCtrlDAtBottomFollowsDuringActiveTurn(t *testing.T) {
 	u.wait(t, "New streaming tail")
 }
 
+func TestCtrlShiftUPreviousAssistant(t *testing.T) {
+	c := pasteTestController()
+	v := c.view
+	v.assistant(1, "assistant", strings.Repeat("é", 256), 1, true)
+	v.append(line{human: true, text: strings.Repeat("x", 512)})
+	v.assistant(2, "assistant", strings.Repeat("x", 511), 2, true)
+	v.append(line{speaker: "assistant", compactResponse: true, text: strings.Repeat("x", 512)})
+	v.assistant(3, "assistant", strings.Repeat("streaming\n", 2000), 0, false)
+	v.viewport(80, 10)
+	for i, tc := range []struct {
+		key  *tcell.EventKey
+		want int64
+	}{
+		{tcell.NewEventKeyEx(tcell.KeyRune, "u", tcell.ModCtrl|tcell.ModShift, true, 0, 1), 3},
+		{tcell.NewEventKey(tcell.KeyCtrlU, "", tcell.ModShift), 1},
+		{tcell.NewEventKey(tcell.KeyRune, "U", tcell.ModCtrl|tcell.ModShift), 1},
+	} {
+		c.handleKey(tc.key)
+		top := v.viewport(80, 10)[0]
+		if v.followTail || top.requestID != tc.want || !strings.Contains(top.text, "assistant") {
+			t.Fatalf("jump %d: got request %d, top %q, follow=%v", i, top.requestID, top.text, v.followTail)
+		}
+	}
+}
+
 func TestCtrlUStaysOnStreamingRow(t *testing.T) {
 	for _, tc := range []struct {
 		name, line, delta string

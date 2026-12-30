@@ -30,6 +30,7 @@ Keyboard shortcuts apply to the TUI. Plain-mode messages also steer active main 
 - **Click a sidebar job or timer** — Open its details and source-agent name; timers include original scheduling parameters, current state and a live countdown.
 - **Tab with an empty input** — Inspect the focused message.
 - **Ctrl+U** — Scroll up.
+- **Ctrl+Shift+U** — Jump to the previous assistant reply of at least 512 bytes, skipping collapsed subagent rows.
 - **Ctrl+D** — Scroll down; at the bottom, follow new output.
 - **Ctrl+X F** — Toggle fullscreen copy mode; live redraws and mouse tracking pause.
 - **Ctrl+X S** — Toggle the sidebar overlay.
