@@ -32,8 +32,10 @@ func checkJobReminderCount(t *testing.T, messages []llm.Message, want int, id st
 	count := 0
 	for _, m := range messages {
 		if m.Type == llm.TypeRuntimeInstruction && strings.Contains(m.Content, "job_mark_read") {
-			if !strings.Contains(m.Content, id) || !strings.Contains(m.Content, "job_list(state=unread, job_ids=") {
-				t.Fatalf("reminder missing %s: %s", id, m.Content)
+			for _, wantText := range []string{id, "ids=[", "job_list(job_ids=[...])", "job_mark_read(ids=[...])", `job_mark_read(ids="*")`} {
+				if !strings.Contains(m.Content, wantText) {
+					t.Fatalf("reminder missing %s: %s", wantText, m.Content)
+				}
 			}
 			count++
 		}

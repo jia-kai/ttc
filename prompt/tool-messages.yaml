@@ -52,7 +52,7 @@ ToolInputClipped: "%s was clipped from %d to %d (accepted range %d-%d)."
 ToolIntegerRange: "%s must be %d–%d"
 ToolJobListKind:
   "kind must be one of shell, lsp, subagent, btw, watch, grep or list"
-ToolJobMarkEmpty: "ids must contain at least one finished job ID"
+ToolJobMarkSelection: 'ids must be "*" or a nonempty array of finished job IDs'
 ToolJobListState: "state must be running, unread or all"
 ToolJobListEmpty:
   "job_ids must be nonempty; omit it to list all accessible IDs matching the

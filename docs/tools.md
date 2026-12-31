@@ -784,11 +784,14 @@ Input: `{path, format?, scope?}`.
 
 ### `job_mark_read`
 
-- Input: `{ids:string[]}` (nonempty). Acknowledge finished results without
-  reading them. Any running, unknown, expired, inaccessible or grant-only ID
-  rejects the whole call. Otherwise `{marked_count:integer}` counts distinct
-  requested IDs, including already-read retained jobs. Older metadata may
-  [expire immediately](#execution-and-jobs).
+- Input: `{ids:string[]|"*"}`. Acknowledge finished results without reading
+  them. Older metadata may [expire immediately](#execution-and-jobs).
+- `ids="*"` marks all unread finished jobs you control, including descendants'
+  jobs and results beyond the inline listing limit. It skips running and
+  grant-only jobs. `marked_count` counts newly marked jobs.
+- For a nonempty array, any running, unknown, expired, inaccessible or
+  grant-only ID rejects the whole call. `marked_count` counts distinct requested
+  IDs, including already-read retained jobs.
 
 ### `job_read`
 

@@ -100,6 +100,9 @@ func TestJobMarkReadTransition(t *testing.T) {
 	mark(fmt.Sprintf(`{"ids":[%q,%q,%q]}`, second, first, first), 2)
 	checkUnreadListing(t, list(shells))
 	checkUnreadListing(t, list(`{"state":"unread"}`), other)
+	mark(`{"ids":"*"}`, 1)
+	mark(`{"ids":"*"}`, 0)
+	checkUnreadListing(t, list(`{"state":"unread"}`))
 }
 
 func TestJobMarkReadValidationAndPermissions(t *testing.T) {
@@ -126,6 +129,7 @@ func TestJobMarkReadValidationAndPermissions(t *testing.T) {
 	}
 	for _, args := range []string{
 		`{}`, `{"ids":null}`, `{"ids":[]}`, `{"ids":"job_a"}`, fmt.Sprintf(`{"ids":[%q,42]}`, own),
+		`{"ids":["*"]}`, fmt.Sprintf(`{"ids":[%q,"*"]}`, own),
 		fmt.Sprintf(`{"ids":[%q,%q]}`, own, running.ID()),
 		fmt.Sprintf(`{"ids":[%q,%q]}`, own, shared),
 		fmt.Sprintf(`{"ids":[%q,%q]}`, own, private),
@@ -145,6 +149,9 @@ func TestJobMarkReadValidationAndPermissions(t *testing.T) {
 	}
 	checkUnreadListing(t, r.Invoke(t.Context(), x, "job_list", []byte(`{"state":"unread"}`)), shared, private, own)
 	ok(t, r.Invoke(t.Context(), x, "job_mark_read", []byte(fmt.Sprintf(`{"ids":[%q]}`, own))))
+	checkUnreadListing(t, r.Invoke(t.Context(), x, "job_list", []byte(`{"state":"unread"}`)), shared, private)
+	finishedUnreadJob(t, m, child.Actor, "shell")
+	ok(t, r.Invoke(t.Context(), child, "job_mark_read", []byte(`{"ids":"*"}`)))
 	checkUnreadListing(t, r.Invoke(t.Context(), x, "job_list", []byte(`{"state":"unread"}`)), shared, private)
 }
 
@@ -187,8 +194,18 @@ func TestJobListUnreadOverflow(t *testing.T) {
 	if err := json.Unmarshal(read.Result, &page); err != nil || !strings.Contains(page.Output, oldest) || strings.Contains(page.Output, latest) || strings.Count(page.Output, "\n") != len(ids) {
 		t.Fatal("wrong unread snapshot", err)
 	}
+	m.Acknowledge(x.Actor, read.JobReceipt)
 	rec = invoke(t, r, w, x, req, "job_list", fmt.Sprintf(`{"state":"unread","kind":"subagent","job_ids":[%q,%q]}`, prior, latest))
 	if got := checkUnreadListing(t, rec, prior); got.Children == nil || len(got.Children) != 0 {
 		t.Fatal(string(rec.Result))
+	}
+	marked := invoke(t, r, w, x, req, "job_mark_read", `{"ids":"*"}`)
+	ok(t, marked)
+	if !strings.Contains(marked.ProjectedText(), "marked_count: 65") {
+		t.Fatal(marked.ProjectedText())
+	}
+	checkUnreadListing(t, invoke(t, r, w, x, req, "job_list", `{"state":"unread"}`))
+	if _, err := m.View(x.Actor, oldest); err == nil {
+		t.Fatal("oldest job did not expire")
 	}
 }

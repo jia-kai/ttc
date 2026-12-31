@@ -106,9 +106,10 @@ job_list:
       cannot control them, mark them read or receive completion notices.
 job_mark_read:
   description: >-
-    Mark finished jobs read without fetching output. Use ids for results you no
-    longer need. Metadata with 64 newer completions expires immediately.
-    Running, unknown, expired or read-only IDs reject the entire request.
+    Mark finished jobs read without fetching output. Use ids="*" for all unread
+    finished jobs you control, including descendants' jobs. For an explicit
+    list, running, unknown, expired or read-only IDs reject the entire request.
+    Metadata with 64 newer completions expires immediately.
 job_read:
   description: >-
     Read output by job_id. Defaults to stdout; LSP jobs only have stderr. Use

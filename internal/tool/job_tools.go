@@ -108,17 +108,48 @@ func addJobList(r *Registry, m *jobs.Manager, children ChildController) {
 	r.SetProjector("job_list", projectJobList)
 }
 
+// Keep the wildcard distinct from a literal ID in an explicit list.
+type markSelection struct {
+	all bool
+	ids []string
+}
+
+func (s *markSelection) UnmarshalJSON(raw []byte) error {
+	*s = markSelection{}
+	if len(raw) > 0 && raw[0] == '"' {
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return err
+		}
+		s.all = value == "*"
+		return nil
+	}
+	return json.Unmarshal(raw, &s.ids)
+}
+
+func (s markSelection) MarshalJSON() ([]byte, error) {
+	if s.all {
+		return json.Marshal("*")
+	}
+	return json.Marshal(s.ids)
+}
+
 func addJobMarkRead(r *Registry, m *jobs.Manager) {
 	type mark struct {
-		IDs []string `json:"ids"`
+		IDs markSelection `json:"ids"`
 	}
-	Register(r, "job_mark_read", prompts.ToolDescription("job_mark_read"), map[string]any{"ids": jobIDsProperty()}, []string{"ids"}, func(a mark) error {
-		if len(a.IDs) == 0 {
-			return errors.New(prompts.ToolJobMarkEmpty)
+	Register(r, "job_mark_read", prompts.ToolDescription("job_mark_read"), map[string]any{
+		"ids": map[string]any{"anyOf": []map[string]any{jobIDsProperty(), Property("string", "*")}},
+	}, []string{"ids"}, func(a mark) error {
+		if !a.IDs.all && len(a.IDs.ids) == 0 {
+			return errors.New(prompts.ToolJobMarkSelection)
 		}
 		return nil
 	}, func(_ context.Context, x Execution, a mark) (any, error) {
-		ids := jobIDSet(a.IDs)
+		if a.IDs.all {
+			return map[string]any{"marked_count": m.MarkAllRead(x.Actor)}, nil
+		}
+		ids := jobIDSet(a.IDs.ids)
 		if err := m.MarkRead(x.Actor, ids); err != nil {
 			if errors.Is(err, jobs.ErrRunning) {
 				return nil, Fail("invalid_input", err.Error())

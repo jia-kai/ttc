@@ -157,6 +157,21 @@ func (m *Manager) MarkRead(actor string, selected map[string]struct{}) error {
 	return nil
 }
 
+// MarkAllRead atomically acknowledges all finished unread jobs controlled by
+// actor, returning the number newly marked. Aged jobs expire immediately.
+func (m *Manager) MarkAllRead(actor string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	count := 0
+	for _, j := range m.jobs {
+		if j.view.Status != "running" && !j.result.read && allowed(actor, j.view.Owner) {
+			m.markReadLocked(j)
+			count++
+		}
+	}
+	return count
+}
+
 func (m *Manager) markReadLocked(j *job) {
 	j.result.read = true
 	m.evictIfReadyLocked(j)
