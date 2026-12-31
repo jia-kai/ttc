@@ -786,9 +786,10 @@ Input: `{path, format?, scope?}`.
 
 - Input: `{ids:string[]|"*"}`. Acknowledge finished results without reading
   them. Older metadata may [expire immediately](#execution-and-jobs).
-- `ids="*"` marks all unread finished jobs you control, including descendants'
-  jobs and results beyond the inline listing limit. It skips running and
-  grant-only jobs. `marked_count` counts newly marked jobs.
+- `ids="*"` marks your finished jobs and those of idle or closed descendants,
+  even beyond the inline listing limit. It skips running jobs, grant-only jobs
+  and jobs owned by other running agents. `marked_count` counts newly marked
+  jobs.
 - For a nonempty array, any running, unknown, expired, inaccessible or
   grant-only ID rejects the whole call. `marked_count` counts distinct requested
   IDs, including already-read retained jobs.

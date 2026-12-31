@@ -155,6 +155,48 @@ func TestJobMarkReadValidationAndPermissions(t *testing.T) {
 	checkUnreadListing(t, r.Invoke(t.Context(), x, "job_list", []byte(`{"state":"unread"}`)), shared, private)
 }
 
+func TestJobMarkReadWildcardSkipsRunningAgents(t *testing.T) {
+	for _, kind := range []string{"subagent", "btw"} {
+		t.Run(kind, func(t *testing.T) {
+			r, w, x, _ := toolFixture(t)
+			m := jobs.New(t.Context(), nil)
+			defer m.Close()
+			AddShell(r, m, w, nil)
+			child := x
+			child.Actor = "main/active"
+			finish := make(chan struct{})
+			assignment, err := m.StartTask(child.Actor, jobs.TaskOptions{Kind: kind}, func(ctx context.Context, _, _ io.Writer) (jobs.TaskResult, error) {
+				select {
+				case <-ctx.Done():
+					return jobs.TaskResult{}, ctx.Err()
+				case <-finish:
+					return jobs.TaskResult{}, nil
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mark := func(actor Execution, want ...string) {
+				t.Helper()
+				ok(t, r.Invoke(t.Context(), actor, "job_mark_read", []byte(`{"ids":"*"}`)))
+				checkUnreadListing(t, r.Invoke(t.Context(), x, "job_list", []byte(`{"state":"unread"}`)), want...)
+			}
+			finishedUnreadJob(t, m, x.Actor, "shell")
+			finishedUnreadJob(t, m, "main/idle", "shell")
+			own := finishedUnreadJob(t, m, child.Actor, "shell")
+			mark(x, own)
+			mark(child)
+			pending := finishedUnreadJob(t, m, child.Actor, "shell")
+			mark(x, pending)
+			close(finish)
+			if _, err := assignment.Wait(t.Context(), nil); err != nil {
+				t.Fatal(err)
+			}
+			mark(x)
+		})
+	}
+}
+
 type listingChildren struct {
 	ChildController
 	views []ChildView

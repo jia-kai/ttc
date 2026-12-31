@@ -72,8 +72,8 @@ either lookup. Acknowledgement can come from:
   A new grep counts for its snapshot and for a finished source the reader
   controls. Paging the snapshot reads only the snapshot.
 - `job_mark_read` for results the controller chooses to skip. Explicit IDs must
-  all be valid, controlled and finished. `ids="*"` acknowledges all finished
-  unread jobs the caller controls.
+  all be valid, controlled and finished. `ids="*"` acknowledges finished jobs
+  owned by the caller or its idle or closed descendants.
 
 Tool execution supplies a receipt for the output it prepared. The session
 applies that receipt only after committing the delivery. A size-limit notice

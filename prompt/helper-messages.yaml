@@ -33,11 +33,11 @@ JobMarkRunning:
   "Only finished jobs can be marked read. Check job_list for running IDs."
 JobRetentionReminder: >-
   Resolve these older unread jobs promptly: ids=%s. If you have already reviewed
-  all needed results, call job_mark_read(ids="*") to mark all finished jobs you
-  control as read, including unlisted jobs. Otherwise, check status with
-  job_list(job_ids=[...]). Use job_read for results you need and
-  job_mark_read(ids=[...]) for results you want to skip. Both actions
-  immediately remove metadata for the listed jobs they acknowledge.
+  all needed results, call job_mark_read(ids="*") to mark your finished jobs and
+  those of idle or closed descendants as read, including unlisted jobs.
+  Otherwise, check status with job_list(job_ids=[...]). Use job_read for results
+  you need and job_mark_read(ids=[...]) for results you want to skip. Both
+  actions immediately remove metadata for the listed jobs they acknowledge.
 JobCapacity: >-
   No slot available among %d shared non-agent jobs. Use job_list and job_stop to
   release unneeded jobs you control, or retry with a longer
