@@ -97,7 +97,9 @@ ToolPatchAnchorMissing:
 ToolPatchContextMismatch:
   "patch context does not match complete lines; read current contents and update
   the hunk context"
-ToolPatchContextRequired: "update hunk must include context"
+ToolPatchContextRequired: >-
+  Include at least one exact existing line in each update hunk. Prefix it with a
+  space to keep it or a minus sign to delete it.
 ToolPatchDeleteContent: "delete file has unexpected content"
 ToolPatchDuplicateTarget: "empty or duplicate patch target"
 ToolPatchEmpty: "empty patch"

@@ -160,6 +160,12 @@ func TestPlainInputSteersAndRecallNeverLeaksAttachments(t *testing.T) {
 			if !next.ready {
 				continue
 			}
+			if line == "steer" {
+				// The stdin gate confirms an active turn, not model request
+				// admission. Hold the first request in flight so neither steer
+				// can be admitted before we recall it.
+				helpTestRequest(t, p, "start")
+			}
 			if next.text != line || c.submit(next) {
 				t.Fatal("unexpected plain submission", next)
 			}

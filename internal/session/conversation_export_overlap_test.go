@@ -166,12 +166,17 @@ func TestConversationExportChildCompactionOverlapsMainHandoff(t *testing.T) {
 		return emit(llm.StreamEvent{Kind: "text", Text: text})
 	}}
 	finished := make(chan error, 1)
+	tools := r.codingChildTools(actor)
+	input := childModelInput(actor, r.CurrentSelection(), tools, nil, false)
+	input.Tools = childToolDefinitions(tools)
 	go func() {
-		_, _, err := r.compactChild(ctx, childTask{actor: actor, turn: turn, input: childModelInput(actor, r.CurrentSelection(), r.Tools, nil, false), tools: r.Tools}, messages, contextCursor{}, nil)
+		_, _, err := r.compactChild(ctx, childTask{actor: actor, turn: turn, input: input, tools: tools}, messages, contextCursor{}, nil)
 		finished <- err
 	}()
 	select {
 	case <-started:
+	case err := <-finished:
+		t.Fatal("child compaction returned before starting a summary", err)
 	case <-ctx.Done():
 		t.Fatal("child summary did not start", ctx.Err())
 	}

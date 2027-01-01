@@ -14,6 +14,25 @@ import (
 	"ttc/internal/prompts"
 )
 
+// Keep the fixed prefix small without constraining individual tools or wording.
+// Exclude project instructions, runtime context and generation reserves.
+func TestFixedPromptBudget(t *testing.T) {
+	r, _ := runtimeFixture(t, nil)
+	for role, req := range map[string]llm.Request{
+		"main":  {System: systemTemplate, Tools: r.Tools.Definitions()},
+		"child": {System: childSystemTemplate, Tools: childToolDefinitions(r.codingChildTools("sub:budget"))},
+	} {
+		estimate, err := llm.EstimateInput(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s fixed prompt: %d estimated tokens", role, estimate.Input)
+		if estimate.Input > 8000 {
+			t.Errorf("%s system prompt and tools exceed 8000 estimated tokens; review recurring guidance", role)
+		}
+	}
+}
+
 // Exercise the receiving boundary rather than only checking prompt constants:
 // capability filtering, admission and the persisted inspector must all agree.
 func TestReceivingRolePromptsAndPersistedSystems(t *testing.T) {

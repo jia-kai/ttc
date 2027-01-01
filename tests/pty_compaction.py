@@ -76,12 +76,12 @@ def main():
     skill.parent.mkdir(parents=True, mode=0o700)
     skill.write_text('---\nname: fixture\ndescription: Inspect the reproducible fixture.\n---\nKeep experiment units explicit.\n')
     script = root / 'script.json'
-    # The first two outputs fill most of the scripted context; a smaller final
-    # output crosses the proactive trigger with enough room for the summary
-    # request, including the system, tools and final developer directive.
+    # Supply about 22k tokens of evidence alongside the fixed prompt. Keep the
+    # last cycle below the 4096-token retention limit so the summary request
+    # has room even though the next coding request would trigger compaction.
     responses = [
         {'prefix': f'user: grow {i}', 'text': 'earlier evidence ' * size + f'\nGrowth {i} complete.'}
-        for i, size in enumerate((1450, 1450, 400), 1)
+        for i, size in enumerate((1750, 1750, 400), 1)
     ]
     responses.extend([
         # The summary directive is developer guidance; the offline prefix

@@ -350,11 +350,11 @@ def run_case(root, mode, status, binary):
     project.mkdir(mode=0o700)
     data = root / 'data'
     script = root / 'seed.json'
-    # With the scripted 32768-token budget, exceed coding's proactive trigger
-    # but leave room for the structured prefix, fixed system/tools and summary
-    # directive/output. The oversized completed cycle must be summarized.
+    # Each repetition costs six scripted tokens. With the fixed prompt and
+    # recovery events, 22.8k tokens of evidence cross the coding trigger but
+    # leave room for the summary request in the 32768-token window.
     script.write_text(json.dumps([{'prefix': 'user: Seed completed history',
-                                  'text': 'Earlier evidence. ' * 3230 + '\nSeed complete.'}]))
+                                  'text': 'Earlier evidence. ' * 3800 + '\nSeed complete.'}]))
     base = [binary, '--data-dir', str(data), '--workdir', str(project)]
     terminal = None
     try:

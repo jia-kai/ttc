@@ -28,11 +28,14 @@ assets use hyphenated basenames (`recovery.md` generates `Recovery`) and are
 embedded byte for byte, including the final newline. Preserve printf slots and
 significant whitespace in either format.
 
-Use system text for decisions and tool text for parameter semantics, defaults,
-and results. Put recovery steps in the error that needs them. Check that the
-assembled request describes what the actor can execute: for example, an aside
-keeps main's prefix but its appended `Btw` guidance overrides tool workflows it
-cannot run. See [request assembly and roles](../docs/system_prompt.md) and the
+Use system text for decisions and tool text for how to call a tool and act on
+its results. Write complete sentences from the recipient's perspective. When the
+next action depends on a condition, name both. Keep guidance needed to avoid
+irreversible mistakes up front. Put rare recovery steps in the error that needs
+them. Check that the assembled request describes what the actor can execute: for
+example, an aside keeps main's prefix but its appended `Btw` guidance overrides
+tool workflows it cannot run. See
+[request assembly and roles](../docs/system_prompt.md) and the
 [skill contract](../docs/tools.md#skill); tool permissions belong to the runtime
 registry, not skill frontmatter.
 
