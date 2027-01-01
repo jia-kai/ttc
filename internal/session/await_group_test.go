@@ -109,7 +109,7 @@ func TestAwaitGroupCountsAlreadyFailedAndCancelled(t *testing.T) {
 func TestAwaitGroupMainWakesOnDescendantCompletion(t *testing.T) {
 	r, events := runtimeFixture(t, nil)
 	seedRuntime(t, r, "group wait")
-	id, finish := awaitGroupTask(t, r, "main/child_worker", true)
+	id, finish := awaitGroupTask(t, r, "sub:worker", true)
 	args := fmt.Sprintf(`{"job_ids":[%q]}`, id)
 	result := awaitGroupBatch(t, r, "main", args, func() {
 		waitForAwait(t, events, "main")
@@ -124,12 +124,12 @@ func TestAwaitGroupLiveThresholdAndDeferredChild(t *testing.T) {
 	r.Provider = &childProvider{stream: func(ctx context.Context, _ llm.Request, emit func(llm.StreamEvent) error) error {
 		select {
 		case <-release:
-			return emit(llm.StreamEvent{Kind: "text", Text: "child answer"})
+			return emitFinish(emit, "child answer")
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}}
-	const spawn = `{"persistent":false,"prompt":"report","label":"probe","background":true}`
+	const spawn = `{"action":"new","id":"sub:probe","assignment":"report"}`
 	turn, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "child", Name: "subagent", Arguments: []byte(spawn)}})
 	child := childInvocation(t, r, ids[0], spawn)["job_id"].(string)
 	if err := r.Store.FinishTurn(turn, "completed"); err != nil {
@@ -164,11 +164,11 @@ func TestAwaitGroupLiveThresholdAndDeferredChild(t *testing.T) {
 }
 
 func TestAwaitGroupInterrupts(t *testing.T) {
-	for _, source := range []string{"timer", "steering", "notify_parent"} {
+	for _, source := range []string{"timer", "steering", "send_message"} {
 		t.Run(source, func(t *testing.T) {
-			r, child := parentNotifyFixture(t)
-			events := make(chan Event, 32)
-			r.Emit = func(e Event) { events <- e }
+			r, events := runtimeFixture(t, nil)
+			seedRuntime(t, r, "Interrupt group wait")
+			child := messageFixtureChild(r, "sub:probe")
 			r.openMainAdmission(t.Context())
 			id, _ := awaitGroupTask(t, r, "main", true)
 			args := fmt.Sprintf(`{"job_ids":[%q]}`, id)
@@ -181,8 +181,8 @@ func TestAwaitGroupInterrupts(t *testing.T) {
 					if err := r.Steer(contextbuild.Input{Text: "review"}); err != nil {
 						t.Fatal(err)
 					}
-				case "notify_parent":
-					if got := invokeParentNotify(t.Context(), child, child.id, "review"); got["ok"] != true {
+				case "send_message":
+					if got := r.sendToRoot(t.Context(), child, child.id, "review"); got["state"] != "queued" {
 						t.Fatal(got)
 					}
 				}
@@ -218,8 +218,10 @@ func TestAwaitGroupRejectsInvalidSelection(t *testing.T) {
 func TestAwaitGroupChildAccess(t *testing.T) {
 	for _, access := range []string{"owned", "inaccessible", "read_grant", "self"} {
 		t.Run(access, func(t *testing.T) {
-			r, child := parentNotifyFixture(t)
-			owner := "main/sibling"
+			r, _ := runtimeFixture(t, nil)
+			seedRuntime(t, r, "Child group access")
+			child := messageFixtureChild(r, "sub:probe")
+			owner := "sub:sibling"
 			if access == "owned" || access == "self" {
 				owner = child.id
 			}

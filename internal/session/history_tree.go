@@ -18,31 +18,26 @@ func (r *Runtime) History() (history.BranchTree, error) {
 	return r.Store.HistoryTree(r.ctx, id)
 }
 
-// restoreBranch selects a complete main-tool boundary and restores saved
-// files without reexecuting tools. runCommand owns foreground exclusion; this
-// method cancels and joins live work before changing the cursor.
-// Redo can restore the previously selected branch without rerunning tools.
-func (r *Runtime) restoreBranch(entryID int64) error {
-	r.mu.Lock()
-	id, persisted := r.current, r.persisted
-	r.mu.Unlock()
-	if !persisted {
-		return errors.New("session is empty; send a message first")
-	}
-	if _, err := r.Store.PlanBranch(id, entryID); err != nil {
+// restoreHistory preflights without disturbing live work. Joined completions
+// can change history, so replan before applying file effects. After teardown
+// always rebuild from the selected tip, even when the restore was rejected.
+// runCommand owns foreground exclusion throughout.
+func (r *Runtime) restoreHistory(plan func(string) (history.RestorePlan, error)) error {
+	id := r.Current()
+	if _, err := plan(id); err != nil {
 		return err
 	}
 	r.stopLiveWork()
 	r.resetLiveWork()
-	r.replaceAccounting(preparedAccounting{})
-	// Joined completions may append history, so resolve against the final state.
-	target, err := r.Store.PlanBranch(id, entryID)
-	if err != nil {
-		return err
+	target, err := plan(id)
+	if err == nil {
+		err = r.Workspace.Restore(r.ctx, target)
 	}
-	if err := r.Workspace.Restore(r.ctx, target); err != nil {
-		return err
+	if err == nil {
+		r.resetMainPrefix()
+		r.replaceAccounting(preparedAccounting{})
 	}
-	r.resetMainPrefix()
-	return nil
+	_, cursor, cursorErr := r.restoreConversation(r.ctx, id, "main", 0)
+	r.mainContext = cursor
+	return errors.Join(err, cursorErr, r.restoreAgents())
 }

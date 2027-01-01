@@ -1,27 +1,45 @@
 # Authored session tool guidance, model-input scaffolds and diagnostics delivered
 # through tool results or child handoffs. Preserve printf slots and whitespace.
-ChildExplicitPersistence:
-  persistent must be explicitly true or false on every assignment; use false for
-  a disposable child
-ChildFollowupLabel:
-  a follow-up label must match the existing child's title after whitespace
-  normalization
-ChildFollowupEasy:
-  easy is ignored on follow-up; effective reports the child's original easy
-  request, and its model remains fixed
-ChildValidLabel:
-  choose a label of 1–4 words and at most 64 characters, on one line without
-  controls; shorten the name and retry
-ChildCannotAssign: children cannot spawn children or assign follow-ups
-ChildUnknownFollowup: unknown or closed child_id; create a fresh child
+ChildInvalidID: "Use an ID like sub:tests matching ^sub:[a-zA-Z0-9_:-]{1,60}$."
+ChildInvalidAction: >-
+  Use action=new to create an agent, resume to continue its conversation, or
+  clear to start fresh under the same ID.
+ChildMetadataOnResume: >-
+  Omit easy and independent on resume. If you need to change them, use a new ID
+  or clear the agent's conversation.
+ChildIDTaken: >-
+  This ID is taken. If the agent is running, use send_message. If it is idle,
+  use action=resume to continue its work. For a separate agent, pick a new ID.
+ChildNotRunning: The agent is idle. You do not need to cancel it to free a slot.
+ChildInterrupted: >-
+  Your previous assignment did not finish successfully. Check what changed
+  before repeating any commands or edits.
+ChildCannotAssign: >-
+  You are a subagent. If you need another agent's help, use send_message to ask
+  root to delegate the work.
+ChildUnknownFollowup: >-
+  No agent has that ID. Check job_list(kind="subagent", state="all") for
+  existing IDs, or use action=new to create one.
 ChildFollowupBusy:
-  child is still running; wait for child_turn_finished before assigning a
-  follow-up
+  The agent is still running. Use send_message for updates now, or wait for
+  child_turn_finished before assigning more work.
 ChildCapacity:
-  all %d child slots are occupied; close an idle child with
-  job_stop(child_id=...) or wait for a running aside to finish
+  All %d slots are in use. Wait for a running assignment or /btw aside to finish
+  before starting another. Idle agents do not count.
 ChildResponseTooLarge: child response exceeds %d bytes
-ChildCompletedWithoutText: child completed without assistant text
+ChildFinishRequired:
+  Text alone does not end your assignment. If finished, call finish_assignment
+  with your answer as the only tool call. Otherwise continue working.
+ChildFinishAlone: >-
+  Check the other tool results first. If you are done, call finish_assignment
+  alone in your next response.
+ChildFinishInactive: You can finish only your own active assignment.
+ChildFinishPending:
+  Read the new messages and address anything that affects your work. Then call
+  finish_assignment again.
+ChildFinishRunning:
+  Job %s is still running. If you need its result, use await and check the
+  output. Otherwise stop it with job_stop. Then retry finish_assignment.
 QuestionCount: require 1–3 questions
 QuestionIdentityAndPrompt: question IDs must be unique and prompts nonempty
 QuestionChoiceCount: nonempty options require 2–5 choices
@@ -29,7 +47,9 @@ QuestionOptionIdentityAndLabel:
   option IDs must be nonempty and unique within each question; labels must be
   nonempty
 QuestionRecommendation: recommended_option_id must identify an existing option
-QuestionMainOnly: question is available only to the main agent
+QuestionMainOnly:
+  The question tool is available only to the main agent. If you need a user
+  decision, use send_message to ask root.
 QuestionIntent: "question intent: %w"
 QuestionAlreadyPending: a main question is already pending
 WakeupEncodeStartup: "encode wakeup startup parameters: %w"
@@ -80,12 +100,11 @@ SessionEstimateSummaryInput: "estimate summary input: %w"
 SessionCompactionIdentity: compaction requires the actor's conversation identity
 SessionCompactionHeadroom: >-
   The child's context is still too large after compaction, so the assignment
-  failed and the child is closed. Inspect any returned partial answer and
-  transcript paths. Continue the remaining work yourself, or create a new child
-  with a narrower task, a concise handoff and bounded reads. Do not retry the
-  same assignment unchanged or send a follow-up to the closed child. Main-owned
-  jobs and timers remain live. Do not rerun commands or mutations merely to
-  recover their output.
+  failed. Inspect any returned partial answer and transcript paths. Continue the
+  work yourself, or use subagent with action=clear and a narrower task, a
+  concise handoff and bounded reads. Do not retry unchanged. Root-owned jobs and
+  timers remain live. Do not rerun commands or mutations merely to recover their
+  output.
 SessionCompactionInputTooLarge:
   compaction input exceeds model context (estimated input %d + output/margin
   reserve %d, limit %d tokens); no summary was requested

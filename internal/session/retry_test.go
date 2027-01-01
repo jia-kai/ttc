@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 	"ttc/internal/historytest"
-	"ttc/internal/tool"
 
 	"ttc/internal/llm"
 )
@@ -18,6 +17,9 @@ func TestMainAndChildRetryMessagesAreInspectableAndNotModelVisible(t *testing.T)
 	p.stream = func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
 		if err := emit(llm.StreamEvent{Kind: "retry", Retry: &llm.Retry{Attempt: 4, MaxAttempts: 4, DelayMilliseconds: 1250, Reason: "HTTP 503"}}); err != nil {
 			return err
+		}
+		if strings.HasPrefix(req.ConversationID, "agent_") {
+			return emitFinish(emit, "Finished")
 		}
 		return emit(llm.StreamEvent{Kind: "text", Text: "Finished"})
 	}
@@ -30,13 +32,13 @@ func TestMainAndChildRetryMessagesAreInspectableAndNotModelVisible(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := llm.ToolCall{ID: "child_retry", Name: "subagent", Arguments: []byte(`{"persistent":true,"prompt":"Run child","label":"retry test"}`)}
+	call := llm.ToolCall{ID: "child_retry", Name: "subagent", Arguments: []byte(`{"action":"new","id":"sub:retry","assignment":"Run child"}`)}
 	id, err := r.Store.CallIntent(r.Current(), "", "main", request, call)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := r.Tools.Invoke(context.Background(), tool.Execution{SessionID: r.Current(), Actor: "main", CallID: id}, call.Name, call.Arguments)
-	if !strings.Contains(string(result.Result), `"ok":true`) {
+	result := waitChild(t, r, childInvocation(t, r, id, string(call.Arguments)))
+	if result["assignment_status"] != "completed" {
 		t.Fatal(result)
 	}
 	count := 0

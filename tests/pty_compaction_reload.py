@@ -208,6 +208,8 @@ def seed_boundary(db, status):
     assert db.execute('SELECT status FROM turns WHERE id=?', (main_turn,)).fetchone() == ('completed',)
     measured_request = measure_seed_completion(db, source)
     now = int(time.time()*1000)
+    # Exercise recovery of an older saved completion whose retention policy
+    # and prompt-era actor key do not describe a live, resumable assignment.
     child = 'main/child_fixture'
     child_turn = 'ct_fixture'
     answer = 'Storage verified; 35 fixture tests passed.'
@@ -310,7 +312,7 @@ def verify_recovery(db, source, before, wanted, delivered, result, answer):
             assert projected['assignment_status'] == body['outcome'], projected
             assert projected['answer'] == answer and projected['result_entry_id'] == result, projected
             assert 'child_state' not in projected and 'context_state' not in projected, projected
-            assert 'outcome' not in projected, projected
+            assert not {'outcome', 'persistent', 'label'} & projected.keys(), projected
         else:
             assert projected == {**body, 'event_seq': seq, 'recovered_from_event_seq': original}, projected
     contexts = db.execute(

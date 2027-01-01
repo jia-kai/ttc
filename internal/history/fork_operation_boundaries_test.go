@@ -140,8 +140,8 @@ func TestSharedPrefixRecoveryInstructionRequiresEffectiveWarning(t *testing.T) {
 			t.Fatal(err)
 		}
 		committed, added, err := s.EnsureRecoveryInstruction(fork.ID, "", "main", warning)
-		if err != nil || !added || committed.EntryID == previous {
-			t.Fatal("hidden inherited instruction satisfied a live recovery warning", committed, added, err)
+		if err != nil || added || committed.EntryID != previous {
+			t.Fatal("inherited recovery warning was not deduplicated", committed, added, err)
 		}
 		messages, err := s.Messages(fork.ID)
 		if err != nil {
@@ -154,7 +154,7 @@ func TestSharedPrefixRecoveryInstructionRequiresEffectiveWarning(t *testing.T) {
 			}
 		}
 		if count != 1 {
-			t.Fatal("fork model projection contains inherited runtime warnings", count)
+			t.Fatal("fork model projection should contain exactly one warning", count)
 		}
 		if duplicate, added, err := s.EnsureRecoveryInstruction(fork.ID, "", "main", warning); err != nil || added || duplicate.EntryID != committed.EntryID {
 			t.Fatal("effective local warning was not deduplicated", duplicate, added, err)

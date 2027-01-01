@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"ttc/internal/agentid"
 	"ttc/internal/llm"
 	"ttc/internal/scratch"
 	"ttc/internal/tool"
@@ -71,7 +72,7 @@ func TestConversationExportFormatsAndActor(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.Bytes != int64(len(data)) || result.Path != path || result.Actor != actor || result.SourceSession != r.Current() || result.SourceTip == 0 || result.Scope != "full" {
+		if result.Bytes != int64(len(data)) || result.Path != path || result.Actor != agentid.Public(actor) || result.SourceSession != r.Current() || result.SourceTip == 0 || result.Scope != "full" {
 			t.Fatalf("metadata=%+v bytes=%d", result, len(data))
 		}
 		wantFormat := format
@@ -164,7 +165,7 @@ func TestConversationExportBeforeCompactionCutAndCleanup(t *testing.T) {
 	if _, err := r.exportConversation(context.Background(), tool.Execution{Actor: actor}, conversationExportArgs{Path: missingPath, Scope: "before_compaction"}); !os.IsExist(err) {
 		t.Fatalf("did history scope work before rejecting existing output: %v", err)
 	}
-	if err := r.Store.RecordActorCompaction(r.Current(), "", actor, r.Current(), cut); err != nil {
+	if err := r.Store.RecordActorCompaction(r.Current(), "", actor, r.Current(), cut, nil); err != nil {
 		t.Fatal(err)
 	}
 	appendChild("later-assignment-marker")

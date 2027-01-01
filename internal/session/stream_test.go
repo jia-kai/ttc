@@ -108,7 +108,7 @@ func TestProviderBoundaryObservationFollowsWritableContinuation(t *testing.T) {
 	r, events := runtimeFixture(t, nil)
 	seedRuntime(t, r, "Original task")
 	predecessor := r.Current()
-	actor := "main/child_boundary"
+	actor := "sub:boundary"
 	request, err := r.Store.StartRequest(r.Current(), "", actor, "coding", r.CurrentSelection())
 	if err != nil {
 		t.Fatal(err)

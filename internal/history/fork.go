@@ -1,11 +1,8 @@
 package history
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
 
-	"ttc/internal/llm"
 	"ttc/internal/prompts"
 )
 
@@ -44,29 +41,6 @@ func validateHistoryTip(q historyReader, session string, tip int64) error {
 	}
 	if !inherited {
 		return errors.New(prompts.HistoryTranscriptTip)
-	}
-	return nil
-}
-
-// projectForkEntry applies selection-local visibility/file baselines, never
-// changing physical provenance or canonical content. Parent traversal is already
-// restricted to a valid logical cut before calling this helper.
-func projectForkEntry(session string, entry *Entry) error {
-	if entry.SessionID == session {
-		return nil
-	}
-	entry.FileTip = 0
-	if entry.Kind == "message" || entry.Kind == "summary" {
-		var message llm.Message
-		if err := json.Unmarshal(entry.Content, &message); err != nil {
-			return fmt.Errorf(prompts.HistoryDecodeCanonicalMessage, entry.Kind, err)
-		}
-		if message.Role() != entry.Role {
-			return fmt.Errorf(prompts.HistoryMessageIndexedRole, message.Type, message.Role(), entry.Role)
-		}
-		if entry.Kind == "message" && message.Type.IsRuntime() {
-			entry.Visible = false
-		}
 	}
 	return nil
 }

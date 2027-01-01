@@ -26,7 +26,10 @@ const maxSavedChildAnswerBytes = 8 << 10
 // independently of the model-facing subagent API.
 type ChildSnapshot struct {
 	ChildID      string `json:"child_id"`
-	Label        string `json:"label"`
+	CacheKey     string `json:"cache_key"`
+	After        int64  `json:"after,omitempty"`
+	Easy         bool   `json:"easy,omitempty"`
+	Independent  bool   `json:"independent,omitempty"`
 	ContextState string `json:"context_state"`
 	Outcome      string `json:"outcome"`
 	TurnID       string `json:"child_turn_id"`
@@ -42,8 +45,8 @@ func (s *Store) RecordChildState(session string, snapshot ChildSnapshot) (int64,
 }
 
 // ChildFinish is one immutable child-turn completion. ResultEntry references the
-// full committed message, possibly from a prior assignment when no new text was
-// produced. It is zero when no assistant entry was committed; failure transcripts
+// committed finish call or partial reply. It is zero when no assistant entry
+// was committed; failure transcripts
 // explicitly preserve uncommitted output without fabricating an entry ID.
 type ChildFinish struct {
 	Type                  string `json:"type"`
@@ -54,7 +57,7 @@ type ChildFinish struct {
 	JobID                 string `json:"job_id"`
 	Outcome               string `json:"outcome"`
 	ContextState          string `json:"context_state"` // Observed completion state: idle or closed; migrated records may be unknown.
-	Persistent            bool   `json:"persistent"`    // Retain the child context after a successful assignment.
+	Independent           *bool  `json:"independent,omitempty"`
 	ResultEntry           int64  `json:"result_entry_id,omitempty"`
 	TrackedFileCount      *int   `json:"tracked_file_count,omitempty"` // Nil in historical completions lacking a count.
 	Answer                string `json:"answer,omitempty"`             // Bounded final/last nonempty assistant text, never tool chatter.
@@ -124,9 +127,7 @@ func validateChildFinish(finish ChildFinish) error {
 }
 
 func validateChildFinishState(finish ChildFinish) error {
-	// A successful retained child can already be closed by an explicit-close
-	// race. Every other completion closes the child.
-	if finish.ContextState == "closed" || finish.ContextState == "idle" && finish.Persistent && finish.Outcome == "completed" {
+	if finish.ContextState == "closed" || finish.ContextState == "idle" {
 		return nil
 	}
 	return errors.New(prompts.HistoryChildCompletionState)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"ttc/internal/agentid"
 	"ttc/internal/history"
 	"ttc/internal/render"
 )
@@ -16,7 +17,10 @@ func (c *frontendController) add(text string, id int64) {
 }
 
 func (c *frontendController) nameForActor(actor string) string {
-	if actor == "" || actor == "main" {
+	if agentid.Valid(actor) {
+		return actor
+	}
+	if !history.IsChildActor(actor) {
 		return ""
 	}
 	if name, found := c.names[actor]; found {
@@ -30,13 +34,13 @@ func (c *frontendController) nameForActor(actor string) string {
 		c.names[id] = name
 	}
 	name := c.names[actor]
-	c.names[actor] = name // Cache unnamed asides too; never query per chunk or frame.
+	c.names[actor] = name // Cache even a missing historical label.
 	return name
 }
 
 func (c *frontendController) attribute(item line, actor string) line {
 	item.actor, item.subagentName = actor, c.nameForActor(actor)
-	item.compactResponse = item.speaker != "" && (strings.HasPrefix(actor, "main/child_") || item.subagentName != "")
+	item.compactResponse = item.speaker != "" && history.IsChildActor(actor)
 	return item
 }
 
@@ -220,11 +224,12 @@ func (c *frontendController) inspect(id int64) {
 		}
 	}
 	c.modal.window = NewPagedWindow(page, load)
-	c.modal.window.actor, c.modal.window.subagentName = answer.ChildID, answer.Label
-	c.modal.window.SourceAgent = answer.Label
-	if c.modal.window.SourceAgent == "" {
-		c.modal.window.SourceAgent = answer.ChildID
+	name := answer.ChildID
+	if answer.Label != "" {
+		name = answer.Label // Saved historical attribution, not a current lookup.
 	}
+	c.modal.window.actor, c.modal.window.subagentName = answer.ChildID, name
+	c.modal.window.SourceAgent = name
 	c.modal.window.completionEntry = id
 	c.modal.window.Hint = "D completion details · [ ] pages · Esc closes"
 }
@@ -261,9 +266,13 @@ func childAnswerMetadata(answer history.ChildAnswer) string {
 	if answer.Variant != "" {
 		model += " · " + answer.Variant
 	}
-	return fmt.Sprintf("## Agent details\n\n- **Agent ID:** %s\n- **Label:** %s\n- **Assignment turn:** %s\n- **Job ID:** %s\n- **Elapsed:** %s\n- **Started:** %s\n- **Finished:** %s\n- **Easy:** %s\n- **Outcome:** %s\n- **Persistent:** %s\n- **Model:** %s\n- **Saved answer entry:** %d",
-		value(answer.ChildID), value(answer.Label), value(answer.TurnID), value(answer.JobID), elapsed,
-		timestamp(answer.StartedMS), timestamp(answer.FinishedMS), flag(answer.Easy), value(answer.Outcome), flag(answer.Persistent), value(model), answer.ResponseID)
+	identity := value(answer.ChildID)
+	if answer.Label != "" {
+		identity += "\n- **Label:** " + value(answer.Label)
+	}
+	return fmt.Sprintf("## Agent details\n\n- **Agent ID:** %s\n- **Assignment turn:** %s\n- **Job ID:** %s\n- **Elapsed:** %s\n- **Started:** %s\n- **Finished:** %s\n- **Easy:** %s\n- **Independent:** %s\n- **Outcome:** %s\n- **Model:** %s\n- **Saved answer entry:** %d",
+		identity, value(answer.TurnID), value(answer.JobID), elapsed,
+		timestamp(answer.StartedMS), timestamp(answer.FinishedMS), flag(answer.Easy), flag(answer.Independent), value(answer.Outcome), value(model), answer.ResponseID)
 }
 
 // openRow dispatches only the interaction explicitly offered by a transcript row.

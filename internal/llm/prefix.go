@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +14,9 @@ import (
 // PrefixBinding fingerprints provider-neutral request configuration and the
 // ordered model-facing messages. It owns no caller data or attachment bytes.
 type PrefixBinding struct {
-	header   [sha256.Size]byte
-	messages [][sha256.Size]byte
+	conversation string
+	header       [sha256.Size]byte
+	messages     [][sha256.Size]byte
 }
 
 // BindPrefix binds input after conversation-level projection. Transport toggles
@@ -23,17 +25,17 @@ type PrefixBinding struct {
 func BindPrefix(req Request) (PrefixBinding, error) {
 	model := req.Selection.Model
 	header := struct {
-		Conversation, CacheKey, System, Provider, Model, Tier, Variant string
-		Images, Reasoning                                              bool
-		Binary                                                         []BinaryFileType
-		Tools                                                          []ToolDefinition
-	}{req.ConversationID, req.ProviderCacheKey(), req.System, req.Selection.Provider, model.RequestID(), model.ServiceTier,
+		CacheKey, System, Provider, Model, Tier, Variant string
+		Images, Reasoning                                bool
+		Binary                                           []BinaryFileType
+		Tools                                            []ToolDefinition
+	}{req.ProviderCacheKey(), req.System, req.Selection.Provider, model.RequestID(), model.ServiceTier,
 		req.Selection.Variant, model.Images, model.SupportsReasoning, model.BinaryFileTypes(), req.Tools}
 	encoded, err := json.Marshal(header)
 	if err != nil {
 		return PrefixBinding{}, fmt.Errorf(prompts.LLMPrefixBinding, err)
 	}
-	b := PrefixBinding{header: sha256.Sum256(encoded), messages: make([][sha256.Size]byte, len(req.Messages))}
+	b := PrefixBinding{conversation: req.ConversationID, header: sha256.Sum256(encoded), messages: make([][sha256.Size]byte, len(req.Messages))}
 	for i, message := range ContextFor(req.Selection, req.Messages) {
 		content, err := message.ModelContent()
 		if err != nil {
@@ -48,7 +50,16 @@ func BindPrefix(req Request) (PrefixBinding, error) {
 			State                  *ReplayState
 		}{Type: message.Type, Content: content, Phase: message.Phase, CallID: message.CallID, Files: message.Files, State: message.State}
 		for _, c := range message.Calls {
-			item.Calls = append(item.Calls, call{c.ID, c.Name, string(c.Arguments)})
+			args := c.Arguments
+			if message.State != nil {
+				// Replay items own the exact wire arguments. History may compact
+				// the redundant canonical JSON while preserving those items.
+				args, err = json.Marshal(args)
+				if err != nil {
+					return PrefixBinding{}, fmt.Errorf(prompts.LLMPrefixBinding, err)
+				}
+			}
+			item.Calls = append(item.Calls, call{c.ID, c.Name, string(args)})
 		}
 		encoded, err := json.Marshal(item)
 		if err != nil {
@@ -65,7 +76,7 @@ func (b PrefixBinding) Extend(next PrefixBinding) (int, error) {
 	if b.messages == nil {
 		return 0, nil
 	}
-	if b.header != next.header {
+	if b.conversation != next.conversation || b.header != next.header {
 		return 0, errors.New(prompts.LLMPrefixChangedHeader)
 	}
 	if len(b.messages) > len(next.messages) {
@@ -83,9 +94,13 @@ func (b PrefixBinding) Extend(next PrefixBinding) (int, error) {
 // value so an estimate cannot advance it until its caller commits admission.
 // Its zero value starts a fresh prefix.
 type LivePrefix struct {
-	binding PrefixBinding
-	native  PreparedInput
+	binding    PrefixBinding
+	native     PreparedInput
+	checkpoint *TokenCheckpoint
 }
+
+// Empty reports whether a conversation has yet to admit a live prefix.
+func (p LivePrefix) Empty() bool { return p.binding.messages == nil }
 
 // Reset explicitly allows the next request to build a new prefix.
 func (p *LivePrefix) Reset() { *p = LivePrefix{} }
@@ -126,5 +141,80 @@ func (p LivePrefix) Prepare(ctx context.Context, req Request, estimate func(cont
 		}
 	}
 	req.Prefix, req.Prepared = nil, result.Prepared
-	return req, result, LivePrefix{binding: binding, native: result.Prepared}, nil
+	return req, result, LivePrefix{binding: binding, native: result.Prepared, checkpoint: result.Checkpoint}, nil
+}
+
+// SavedPrefix binds a shared native request artifact to the canonical messages
+// and effective configuration that produced it. Only the local owner may change
+// across a history fork; provider affinity remains part of the digest.
+type SavedPrefix struct {
+	Digest     string           `json:"digest"`
+	Count      int              `json:"count"`
+	Start      int              `json:"start"` // Byte offset immediately after the native array's opening bracket.
+	Checkpoint *TokenCheckpoint `json:"checkpoint,omitempty"`
+}
+
+func (b PrefixBinding) digest() string {
+	h := sha256.New()
+	h.Write(b.header[:])
+	for _, item := range b.messages {
+		h.Write(item[:])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Snapshot returns the metadata and immutable wire sequence to persist together.
+// Canonical-only backends have no native snapshot.
+func (p LivePrefix) Snapshot() (*SavedPrefix, NativeSequence) {
+	if p.native == nil {
+		return nil, NativeSequence{}
+	}
+	body := p.native.NativeSequence()
+	return &SavedPrefix{Digest: p.binding.digest(), Count: len(p.binding.messages), Start: body.start, Checkpoint: p.checkpoint}, body
+}
+
+// RestoredInput is a read-only, prefix-only handle from historical admission.
+// The adapter must validate its binding and accounting before extending it.
+type RestoredInput struct {
+	provider   string
+	body       NativeSequence
+	binding    PrefixBinding
+	checkpoint *TokenCheckpoint
+}
+
+func (p *RestoredInput) Provider() string               { return p.provider }
+func (p *RestoredInput) NativeSequence() NativeSequence { return p.body }
+
+// Extension validates ownership and returns the suffix offset and saved accounting.
+func (p *RestoredInput) Extension(binding PrefixBinding) (int, *TokenCheckpoint, error) {
+	n, err := p.binding.Extend(binding)
+	return n, p.checkpoint, err
+}
+
+// Restore loads the authenticated wire body only for a matching canonical prefix.
+// A changed configuration, context cut or reset starts a fresh conversation.
+// The loader transfers exclusive ownership of its bytes on success.
+func (s SavedPrefix) Restore(req Request, load func() ([]byte, error)) (LivePrefix, error) {
+	if s.Count < 0 || s.Start < 1 || len(s.Digest) != sha256.Size*2 {
+		return LivePrefix{}, errors.New("invalid native prefix metadata")
+	}
+	if s.Count > len(req.Messages) {
+		return LivePrefix{}, nil
+	}
+	req.Messages = req.Messages[:s.Count]
+	b, err := BindPrefix(req)
+	if err != nil || b.digest() != s.Digest {
+		return LivePrefix{}, err
+	}
+	body, err := load()
+	if err != nil {
+		return LivePrefix{}, err
+	}
+	end := len(body) - 2
+	if end < s.Start || body[s.Start-1] != '[' || body[end] != ']' || body[end+1] != '}' {
+		return LivePrefix{}, errors.New("invalid native prefix array")
+	}
+	seq := NativeSequence{body: body, start: s.Start, end: end, identity: &nativeSequenceIdentity{}}
+	native := &RestoredInput{provider: req.Selection.Provider, body: seq, binding: b, checkpoint: s.Checkpoint}
+	return LivePrefix{binding: b, native: native, checkpoint: s.Checkpoint}, nil
 }

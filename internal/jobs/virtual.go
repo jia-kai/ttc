@@ -43,6 +43,10 @@ func (m *Manager) createVirtual(ctx context.Context, owner, kind string, prepare
 		m.mu.Unlock()
 		return nil, errors.New(prompts.RuntimeEnded)
 	}
+	if err := m.assignIDLocked(j); err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
 	j.finishedAt = time.Now().UTC()
 	j.view.StartedAt = j.startedAt.Format(time.RFC3339Nano)
 	j.view.FinishedAt = j.finishedAt.Format(time.RFC3339Nano)

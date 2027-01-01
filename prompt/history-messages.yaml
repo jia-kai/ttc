@@ -23,8 +23,7 @@ HistoryChildCompletionIDs:
   a job ID"
 HistoryChildCompletionOutcome: "invalid child completion outcome"
 HistoryChildCompletionState:
-  "invalid child state at completion: require closed, or idle for a completed
-  persistent assignment"
+  "invalid child state at completion: expected idle or closed"
 HistoryChildCompletionType: "not a child completion"
 HistoryChildFinishCutoff: "child finish exceeds request cutoff"
 HistoryChildPartialAnswer:

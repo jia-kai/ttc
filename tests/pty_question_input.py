@@ -22,7 +22,7 @@ from scratch import private_scratch
 
 
 ROWS, COLUMNS = 52, 172
-LABEL = 'question-audit'
+CHILD_ID = 'sub:question-audit'
 CHILD_PROMPT = 'Keep the synthetic question audit running until released.'
 QUESTION = 'Which custom evidence should be retained?'
 COPY_HINT = 'Copy mode · updates paused · Esc returns'
@@ -44,8 +44,7 @@ def main():
     script.write_text(json.dumps([
         {'prefix': 'user: Exercise question input', 'calls': [
             {'id': 'audit', 'name': 'subagent', 'arguments': {
-                'prompt': CHILD_PROMPT, 'label': LABEL, 'persistent': False,
-                'background': True}},
+                'assignment': CHILD_PROMPT, 'id': CHILD_ID, 'action': 'new'}},
             {'id': 'parent-gate', 'name': 'shell', 'arguments': {
                 'command': 'while [ ! -e child.ready ]; do sleep 0.02; done; printf parent-gate-ready',
                 'max_fg_wait_seconds': 30, 'timeout_seconds': 45}},
@@ -65,7 +64,8 @@ def main():
             ]}},
         ]},
         {'prefix': 'tool:', 'text': 'Question input preserved and submitted.'},
-        {'prefix': 'tool:', 'text': 'Synthetic background audit complete.'},
+        {'prefix': 'tool:', 'calls': [{'id': 'finish', 'name': 'finish_assignment',
+                                       'arguments': {'answer': 'Synthetic background audit complete.'}}]},
         {'text': 'Background audit completion delivered.'},
     ], indent=2))
     command = [binary, '--offline-script', str(script), '--workdir', str(project),
@@ -163,7 +163,7 @@ def main():
 
     def expect_draft(text):
         expect('1 | [2] | Submit', QUESTION, 'Text: ' + text, 'Esc leaves text entry',
-               absent=(COPY_HINT, 'Assignment prompt'))
+               absent=(COPY_HINT, 'Assignment'))
 
     try:
         try:
@@ -174,7 +174,7 @@ def main():
             os.close(slave)
         expect('\n>\n')
         send(b'Exercise question input\r')
-        expect('[1] | 2 | Submit', 'Keep evidence (Recommended)', LABEL)
+        expect('[1] | 2 | Submit', 'Keep evidence (Recommended)', CHILD_ID)
         send(b'\r')
         expect('1 | [2] | Submit', QUESTION, 'Esc leaves text entry')
         send(b'keep-tail' + b'\x1b[D' * 4)
@@ -182,8 +182,8 @@ def main():
         save('before-inspection')
 
         # The question must not swallow the sidebar's live agent/job click.
-        click_line(LABEL, sidebar=True)
-        expect('Running job', 'Assignment prompt', CHILD_PROMPT)
+        click_line(CHILD_ID, sidebar=True)
+        expect('Running job', 'Assignment', CHILD_PROMPT)
         save('sidebar-job')
         send(b'\x1b')
         expect_draft('keep-tail')

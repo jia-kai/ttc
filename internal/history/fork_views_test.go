@@ -211,19 +211,14 @@ func TestForkViewsImmediateNestedLoadSharesRowsAndRetainsCanonicalInspection(t *
 		if !reflect.DeepEqual(view.context.Usage, sourceContext.Usage) || view.context.Usage.Reported == nil || view.context.Usage.Reported.RequestID != fixture.request {
 			t.Fatalf("immediate fork lost inherited accounting: %+v", view.context.Usage)
 		}
-		var expected []llm.Message
-		for _, message := range sourceContext.Messages {
-			if !message.Type.IsRuntime() {
-				expected = append(expected, message)
-			}
-		}
+		expected := sourceContext.Messages
 		if !reflect.DeepEqual(view.context.Messages, expected) {
-			t.Fatalf("fork model input did not mask only inherited runtime messages: got %+v want %+v", view.context.Messages, expected)
+			t.Fatalf("fork changed model input: got %+v want %+v", view.context.Messages, expected)
 		}
 		for _, original := range fixture.runtime {
 			canonical, err := s.ReadCommittedMessage(context.Background(), original.EntryID)
 			if err != nil || !reflect.DeepEqual(canonical, original) {
-				t.Fatalf("fork model masking changed canonical runtime evidence: got %+v want %+v err=%v", canonical, original, err)
+				t.Fatalf("fork changed canonical runtime evidence: got %+v want %+v err=%v", canonical, original, err)
 			}
 			inspection, err := s.ReadInspection(context.Background(), original.EntryID)
 			if err != nil || !reflect.DeepEqual(inspection, inspections[original.EntryID]) {
@@ -236,13 +231,13 @@ func TestForkViewsImmediateNestedLoadSharesRowsAndRetainsCanonicalInspection(t *
 				}
 			}
 			if !found {
-				t.Fatalf("fork replay lost masked but inspectable runtime message #%d", original.EntryID)
+				t.Fatalf("fork replay lost runtime message #%d", original.EntryID)
 			}
 		}
 	}
 	unchanged, err := s.ReadContextState(context.Background(), fixture.source.ID)
 	if err != nil || !reflect.DeepEqual(unchanged, sourceContext) {
-		t.Fatal("fork runtime masking mutated source input", err)
+		t.Fatal("fork mutated source input", err)
 	}
 }
 
@@ -355,7 +350,7 @@ func TestForkViewsFreezeSourceAppendBranchSwitchAndCompaction(t *testing.T) {
 	}
 }
 
-func TestForkViewsMaskInheritedRuntimeButKeepForkLocalRuntime(t *testing.T) {
+func TestForkViewsPreserveInheritedAndLocalRuntimeInput(t *testing.T) {
 	s, source, turn := usageFixture(t)
 	inherited, err := s.AppendMessage(source.ID, turn, "main", llm.Message{Type: llm.TypeRuntimeInstruction, Content: "Original runtime evidence"})
 	if err != nil {
@@ -377,15 +372,8 @@ func TestForkViewsMaskInheritedRuntimeButKeepForkLocalRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	foundLocal := false
-	for _, message := range current.Messages {
-		if message.Content == inherited.Message.Content {
-			t.Fatal("inherited runtime context entered fork model input")
-		}
-		foundLocal = foundLocal || reflect.DeepEqual(message, local.Message)
-	}
-	if !foundLocal {
-		t.Fatal("fork-local runtime input was masked as inherited")
+	if n := len(current.Messages); n < 2 || !reflect.DeepEqual(current.Messages[n-2:], []llm.Message{inherited.Message, local.Message}) {
+		t.Fatal("runtime input changed on fork")
 	}
 	fork, err = s.Session(fork.ID)
 	if err != nil {
@@ -396,10 +384,8 @@ func TestForkViewsMaskInheritedRuntimeButKeepForkLocalRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, message := range projection.Messages {
-		if message.Type.IsRuntime() {
-			t.Fatalf("nested fork inherited a parent's runtime input: %s", message.Type)
-		}
+	if !reflect.DeepEqual(current.Messages, projection.Messages) {
+		t.Fatal("runtime input changed on nested fork")
 	}
 	replay, err := s.savedReplay(context.Background(), nested.ID, 0)
 	if err != nil {
@@ -408,7 +394,7 @@ func TestForkViewsMaskInheritedRuntimeButKeepForkLocalRuntime(t *testing.T) {
 	for _, original := range []CommittedMessage{inherited, local} {
 		canonical, err := s.ReadCommittedMessage(context.Background(), original.EntryID)
 		if err != nil || !reflect.DeepEqual(canonical, original) {
-			t.Fatal("nested masking mutated original runtime evidence", canonical, err)
+			t.Fatal("nested fork mutated original runtime evidence", canonical, err)
 		}
 		found := false
 		for _, row := range replay.Rows {

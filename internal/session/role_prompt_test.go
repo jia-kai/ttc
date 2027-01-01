@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"sort"
 	"strings"
@@ -23,6 +24,9 @@ func TestReceivingRolePromptsAndPersistedSystems(t *testing.T) {
 			requests := make(chan llm.Request, 1)
 			r.Provider = &childProvider{stream: func(_ context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
 				requests <- req
+				if role == "child" {
+					return emitFinish(emit, "Useful evidence; the input choice remains unresolved.")
+				}
 				return emit(llm.StreamEvent{Kind: "text", Text: "Useful evidence; the input choice remains unresolved."})
 			}}
 			switch role {
@@ -32,9 +36,9 @@ func TestReceivingRolePromptsAndPersistedSystems(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "child":
-				args := `{"prompt":"Review the inputs","label":"input audit","persistent":false}`
+				args := `{"action":"new","id":"sub:audit","assignment":"Review the inputs"}`
 				turn, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "assign", Name: "subagent", Arguments: []byte(args)}})
-				if result := childInvocation(t, r, ids[0], args); result["ok"] != true {
+				if result := waitChild(t, r, childInvocation(t, r, ids[0], args)); result["assignment_status"] != "completed" {
 					t.Fatal(result)
 				}
 				if err := r.Store.FinishTurn(turn, "completed"); err != nil {
@@ -85,7 +89,7 @@ func assertReceivingRolePrompt(t *testing.T, r *Runtime, role string, req llm.Re
 		if req.System != prompts.System+"\n"+prompts.Coding+"\n"+prompts.Main || !reflect.DeepEqual(req.Tools, r.Tools.Definitions()) {
 			t.Error("main lost role guidance or capabilities")
 		}
-		want := []string{"await", "child_diff", "child_steer", "conversation_export", "edit", "glob", "grep", "job_list", "job_mark_read", "job_read", "job_stop", "lsp_query", "patch", "question", "read", "shell", "skill", "subagent", "subscription_quota", "tmux_run", "tmux_run_reattach", "tmux_run_stop", "wakeup_cancel", "wakeup_list", "wakeup_schedule", "wakeup_update", "web_fetch", "web_search", "write"}
+		want := []string{"await", "child_diff", "conversation_export", "edit", "glob", "grep", "job_list", "job_mark_read", "job_read", "job_stop", "lsp_query", "patch", "question", "read", "send_message", "shell", "skill", "subagent", "subscription_quota", "tmux_run", "tmux_run_reattach", "tmux_run_stop", "wakeup_cancel", "wakeup_list", "wakeup_schedule", "wakeup_update", "web_fetch", "web_search", "write"}
 		if !reflect.DeepEqual(names, want) {
 			t.Errorf("main advertised capabilities = %v, want %v", names, want)
 		}
@@ -123,6 +127,18 @@ func assertPersistedReceivedSystem(t *testing.T, r *Runtime, req llm.Request) {
 	actor := req.ConversationID
 	if actor == r.Current() {
 		actor = "main"
+	} else if strings.HasPrefix(actor, "agent_") {
+		var baseline struct {
+			ID string `json:"your_id"`
+		}
+		for _, message := range req.Messages {
+			if message.Type == llm.TypeRuntimeContext {
+				if err := json.Unmarshal([]byte(message.Content), &baseline); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		actor = baseline.ID
 	}
 	if err := historytest.DB(t, r.Store).QueryRow(`SELECT id FROM entries WHERE actor_id=? AND json_extract(content_json,'$.type')='system_prompt' ORDER BY id DESC LIMIT 1`, actor).Scan(&entryID); err != nil {
 		t.Fatal(err)

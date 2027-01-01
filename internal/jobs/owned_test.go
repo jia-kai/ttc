@@ -39,10 +39,21 @@ func TestOwnedCleanupJoinsPublicationAndClosesRegistration(t *testing.T) {
 	}); err == nil {
 		t.Fatal("closed scope accepted registration")
 	}
-	if _, err := m.StartTask("main/child/new_descendant", TaskOptions{Kind: "fixture"}, func(context.Context, io.Writer, io.Writer) (TaskResult, error) {
-		t.Error("closed ancestor ran descendant work")
-		return TaskResult{}, nil
-	}); err == nil {
-		t.Fatal("new descendant bypassed closed ancestor")
+}
+
+func TestFlatActorScopes(t *testing.T) {
+	m := New(t.Context(), nil)
+	defer m.Close()
+	for _, owner := range []string{"sub:a", "sub:a:b", "main/btw_one"} {
+		if _, err := m.StartTask(owner, TaskOptions{Kind: "fixture"}, holdJob); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.StopOwned("sub:a")
+	if got := m.Metadata("main"); len(got) != 3 || got[0].Status != "cancelled" || got[1].Status != "running" || got[2].Status != "running" {
+		t.Fatalf("root inventory after actor cleanup: %+v", got)
+	}
+	if got := m.Metadata("sub:a"); len(got) != 1 || got[0].Owner != "sub:a" {
+		t.Fatalf("actor inventory: %+v", got)
 	}
 }

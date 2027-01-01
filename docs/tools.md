@@ -50,10 +50,9 @@ This reference records tool behavior, limits, and runtime boundaries. See
   matches, `glob` and `grep` keep `truncated` for clipping that cannot be
   resumed with an offset. Directory entries and glob paths appear one per line
   with quoted names. LSP rows group ranges by path.
-- Historical IDs stay stable while retained. Compaction preserves live jobs,
-  timers, children and interactions; session changes and restart invalidate
-  their handles (`not_found`). Loading records never executes work or restores
-  handles. See [runtime boundaries](design.md#boundaries).
+- Compaction preserves live jobs, timers, assignments and interactions. Loading
+  history restores resumable conversations, not execution handles or running
+  work. See [runtime boundaries](design.md#boundaries).
 - A result can deliver at most 64 KiB of projected UTF-8 text. A tool batch's
   inline results, including estimated native attachment occupancy, must use
   strictly less than 20% of the producing model's context capacity. Allocate
@@ -108,13 +107,13 @@ inspection remain separate.
 - Completion records keep the last 8 KiB per stream for shell, watch and child
   jobs; `/btw` keeps at most 64 KiB per stream. LSP exposes only stderr. Watch
   time measures observation, not workload runtime. A live child inspector shows
-  the assignment's prompt (4 KiB) and latest two accepted steers (2 KiB each),
+  the assignment (4 KiB) and latest two accepted root messages (2 KiB each),
   with truncation/omission indicated. Reusing the child does not change earlier
   snapshots. `job_read` inspectors show only the returned page.
-- Foreground shell/child waits refresh the call card and open inspection every
-  250 ms. Final results are immutable; a background completion adds a separate
-  card even if it precedes the launch result. Historical inspection uses saved
-  text and restores no polling handles. Lifecycle commands pause live polling.
+- Foreground shell waits refresh the call card and open inspection every 250 ms.
+  Final results are immutable; a background completion adds a separate card even
+  if it precedes the launch result. Historical inspection uses saved text and
+  restores no polling handles. Lifecycle commands pause live polling.
 
 ## Files and search
 
@@ -328,7 +327,7 @@ Input: `{path, format?, scope?}`.
 
 ## Execution and jobs
 
-- Treat job IDs (`j-<random runtime prefix>-<hex counter>`) as opaque. Handles
+- Treat job IDs (`j-<session-wide lowercase hex counter>`) as opaque. Handles
   survive compaction but are not restored on load.
 - All actors share 32 concurrent slots for shells (including foreground), LSP
   servers and tmux watchers, separate from the 16 [child and aside](#subagent)
@@ -340,8 +339,8 @@ Input: `{path, format?, scope?}`.
   timeout returns a capacity error before any command or recording starts, not a
   tmux launch status. Order `job_stop` before a tmux call that needs the slot.
 - Free a worker slot with `job_stop(job_id=...)` on unneeded work. Children
-  blocked by jobs they cannot control should ask the parent for help. To free a
-  child slot, main can close an idle child with `job_stop(child_id=...)`.
+  blocked by jobs they cannot control should ask root for help. Idle children
+  consume no slots.
 - Listing, control and new waits require retained job **metadata**. It expires
   when both conditions hold: at least 64 other jobs have finished since this one
   (across all actors and kinds), and a controlling agent has acknowledged the
@@ -372,8 +371,7 @@ Input: `{path, format?, scope?}`.
   `{job_ids?:string[], min_completed?:integer, deadline_seconds?:integer}`. Main
   and coding children can pause inference without ending the turn or assignment.
   The wait starts after sibling foreground tools settle and their results are
-  saved. Children keep their slot regardless of `persistent`; `/btw` asides
-  cannot await.
+  saved. Waiting children keep their slot; `/btw` asides cannot await.
 - By default, any eligible completion notice wakes the agent. To wait for a
   group, supply a nonempty `job_ids` list of distinct job IDs. Main can await
   its own and descendant jobs. A child can await its own jobs but not its own
@@ -387,8 +385,8 @@ Input: `{path, format?, scope?}`.
   selection does not affect the count. A new wait rejects expired IDs.
 - Until the threshold is met, neither selected nor unrelated completion notices
   wake the agent. They stay queued for normal batched delivery. All other
-  notifications (including `notify_parent` and timers), steering, user input and
-  the deadline can still wake the agent early. Pending eligible input wakes it
+  notifications (including timers), agent messages, steering, user input and the
+  deadline can still wake the agent early. Pending eligible input wakes it
   immediately. Cancellation still interrupts the wait.
 - `deadline_seconds` (0–31536000) limits the wait, not the jobs. Zero returns
   immediately. Omit it to wait indefinitely; set it if no wakeup is guaranteed.
@@ -478,113 +476,80 @@ Input: `{path, format?, scope?}`.
 ### `subagent`
 
 - Input:
-  `{prompt:string, persistent:boolean, child_id?:string, label?:string, background?:boolean, easy?:boolean, job_read_grants?:[string]}`.
-  Explicitly choose `persistent` on every assignment, including follow-ups;
-  omission is invalid. Omit `child_id` to create a child; a nonblank single-line
-  `label` of 1–4 words and at most 64 Unicode characters without controls is
-  then required. Supply `child_id` for an idle follow-up; omit `label` or supply
-  the same whitespace-normalized label to retain its title. A different label is
-  rejected. `background` and `easy` default to false. For a new child,
-  `easy=true` selects the user-configured easy model and reasoning variant, or
-  the main model if no easy model is configured. On follow-up, `easy` is ignored
-  and a warning reports the child's original easy request, even when the values
-  match; the child's selection remains fixed. New assignments get distinct
-  child-turn/job IDs. Running children return `child_busy` with wait guidance;
-  closed/unknown handles require a new child.
-- Use [`notify_parent`](#notify_parent) for interim milestones.
-  `job_read_grants` follow the shared [job access rules](#job_list).
-- Coding-child contexts (including idle children) and running `/btw` asides
-  share a limit of 16 slots. Close an unused child with `job_stop(child_id=...)`
-  to free its slot. Children cannot spawn children, assign follow-ups or use
-  `question`. When material information is missing, they finish useful work,
-  report gaps to main and stop; they do not start user dialogs. Their inspectors
-  accept no steering.
-- Persistent children retain their conversation, model and tool policy across
-  successful assignments. Every assignment cancels and joins its managed
-  commands, watchers and timers before completion, including successful
-  persistent assignments. Retaining a context does not retain executable work.
-  Durable tmux workloads remain external. New children receive the task, project
-  instructions and tools, not the parent transcript. File mutations share the
-  workspace queue and main-session undo history. Child messages/prompts/tool
-  records remain inspectable and outside parent model context, apart from
-  explicit completion/compaction events. No cycle limit applies.
+  `{id:string,action:"new"|"resume"|"clear",assignment:string,easy?:boolean,independent?:boolean,job_read_grants?:[string]}`.
+  Root only. Always asynchronous. Pick a stable ID such as `sub:storage`
+  matching `^sub:[a-zA-Z0-9_:-]+$` (64 characters maximum). Each assignment gets
+  a distinct child-turn and job ID.
+- `new` requires an unused ID. `resume` continues an idle conversation, even
+  after failure, cancellation or interruption, from its last safe cut. `clear`
+  starts a new conversation and provider identity under an idle ID, resetting
+  read grants. All three actions start the supplied assignment. For running
+  assignments, use [`send_message`](#send_message) instead.
+- `easy` and `independent` default to false on `new`, must be omitted on
+  `resume`, and retain their previous values unless specified on `clear`.
+  `easy=true` requests the configured easy model and reasoning variant, falling
+  back to the main model. `independent=true` disables peer discovery and
+  messaging in both directions, not contact with root. See
+  [job access rules](#job_list) for optional grants.
+- Running assignments and `/btw` asides share 16 slots. Idle children use no
+  slots. Children cannot delegate, use `question` or receive human steering. New
+  conversations receive the task, project instructions and tools, not the parent
+  transcript. All children share the workspace, file mutation queue and undo
+  history. Their private conversations remain inspectable. No cycle limit
+  applies.
 - Child input uses [compaction](compaction.md), including its retention, handoff
   and failure policy. A child cut never switches main history or its undo floor;
   successful handoff emits the
   [child_compacted event](#async-messages-sent-to-the-model).
-- A final response with settled foreground tools/interactions publishes
-  `child_turn_finished`. With `persistent:true`, success normally leaves the
-  child idle unless explicitly closed; a close racing with completion can
-  produce `assignment_status:"completed"` with `child_state:"closed"`. With
-  `false`, it also closes the context. Failed or canceled assignments always
-  close the context after managed-work cleanup. Foreground results carry that
-  event for acknowledgment at request admission; background turns always notify
-  the main agent, whether busy or idle. Do not emit an additional `job_exit`.
-- Result: a child-specific named-stream snapshot with `kind:"subagent"`,
-  `child_id`, `child_turn_id`, `persistent`, and a terminal `finish_event_seq`
-  when available. Unlike shell results, it uses `assignment_status` (`running`,
+- Launch returns the current snapshot, not the answer. Completion publishes one
+  `child_turn_finished` to root, even if the launch snapshot already shows a
+  terminal outcome. No additional `job_exit` is sent.
+- The launch snapshot reports `child_id`, `child_turn_id`, `job_id` and
+  requested flags. Unlike shell results, it uses `assignment_status` (`running`,
   `completed`, `failed`, `cancelled`), never generic `status`. `child_state`
-  (`running`, `idle`, `closed`) records the context state at observation or
-  completion. Both fields are historical snapshots, not guarantees of current
-  state. [Generic job metadata](#job_list) still uses scheduler `status`.
-  Recovered completions may omit `child_state` when unknown. `completed` means
-  no runtime error, not verified claims. New completions include `answer` capped
-  at 6 KiB of UTF-8 and `answer_truncated:true` only when the answer exceeds
-  that limit; historical 8 KiB answers remain readable. `result_entry_id`
-  identifies the exact final assistant message; the result never contains the
-  full child transcript. Put lengthy reports in shared scratch and hand off
-  paths. A disposable child needs no `job_stop`.
+  (`running` or `idle`) records the context state at observation or completion.
+  Both fields are historical snapshots, not guarantees of current state.
+  [Generic job metadata](#job_list) still uses scheduler `status`. Recovered
+  completions may omit `child_state` when unknown. `completed` means no runtime
+  error, not verified claims. New completions include `answer` capped at 6 KiB
+  of UTF-8 and `answer_truncated:true` only when the answer exceeds that limit;
+  historical 8 KiB answers remain readable. `result_entry_id` identifies the
+  source entry, not the full child transcript. Put lengthy reports in shared
+  scratch and hand off paths.
 - Failure: if automatic recovery cannot continue, `assignment_status` remains
   `failed` (or `cancelled` for a stop). `error` reports the terminal cause as
   text; `answer` contains the last nonempty assistant message from the child
-  conversation, including partial stream text, not concatenated stdout. If a
-  persistent follow-up produced none, its warning identifies text retained from
-  the previous assignment rather than presenting it as new work.
-  `result_entry_id` may then refer to the previous assignment; it is absent or
-  zero when no assistant entry was committed. Uncommitted partial text is
-  preserved explicitly in the transcript rather than given an invented entry ID.
-  No-text failures use an explicit fallback; an empty final stream is a failure.
-  A separate `warning` identifies partial work and possible side effects.
+  assignment, including partial stream text, not concatenated stdout.
+  `result_entry_id` is absent or zero when no assistant entry was committed.
+  Uncommitted partial text is preserved explicitly in the transcript rather than
+  given an invented entry ID. No-text failures use an explicit fallback. A
+  separate `warning` identifies partial work and possible side effects.
 - Failure artifacts: `transcript_path` (Markdown) and `transcript_jsonl_path`
   (exact records) point to private, readable copies under `transcripts/`
   containing the child's whole selected conversation, including original
-  pre-compaction entries and earlier persistent assignments. Export failure
-  instead reports `transcript_export_error` and an explicit warning, without
-  inventing a path. Warning and paths are not clipped with the 6 KiB answer.
-  Foreground results and background finish notifications carry the same failure
-  metadata. History references the authoritative CAS objects. Collection removes
-  copies once no retained completion references the pair. If completion
-  storage/publication itself fails, the runtime aborts explicitly; its fatal
-  error includes the warning and transcript paths (or export error), without
-  claiming delivery of a background notification. A failed completion commit
-  creates no finish-event reference, so save those files before the next
-  cleanup.
-- Background: foreground waits; background returns its current snapshot.
-  Background launch results omit stdout and final-answer references; their
-  completion notification delivers the answer once, including when the launch
-  snapshot already reports terminal `assignment_status` and `child_state`.
-- Output and lifetime: terminal answers replace the stdout preview to avoid
-  repetition. Inspect raw captured stdout or use `job_read` while output is
-  cached. Each assignment owns fresh bounded stdout/stderr captures: replies go
-  to stdout, tool summaries/errors to stderr. Automatic foreground results,
-  progress updates and background completion notifications omit captured stderr
-  and edit-history logs. Handoffs include `tracked_file_count`; use
-  [`child_diff`](#child_diff) to inspect those edits. Diagnostics remain in
-  execution inspectors and explicit `job_read(stream="stderr")`; errors,
-  warnings and failure-artifact references remain delivered. Final results
-  reference immutable retained output, never a later assignment's buffers. Live
-  child handles survive main compaction but not explicit session changes,
-  restoration or exit. Reloading history cannot resume a child.
+  pre-compaction entries and earlier assignments. Export failure instead reports
+  `transcript_export_error` and an explicit warning, without inventing a path.
+  Warning and paths are not clipped with the 6 KiB answer. History references
+  the authoritative CAS objects. Collection removes copies once no retained
+  completion references the pair. If completion storage/publication itself
+  fails, the runtime aborts explicitly; its fatal error includes the warning and
+  transcript paths (or export error), without claiming delivery of a background
+  notification. A failed completion commit creates no finish-event reference, so
+  save those files before the next cleanup.
+- Each assignment owns fresh bounded captures. Use `job_read` while output is
+  cached: `stdout` for assistant text, `stderr` for tool summaries and errors.
+  Completion notifications omit captured stderr and edit logs. Handoffs include
+  `tracked_file_count`; use [`child_diff`](#child_diff) for those edits.
 
 ### `child_diff`
 
 - Main only. Input:
   `{child_id:string,child_turn_id?:string,summary_only?:boolean}`. Omit
   `child_turn_id` for that child's latest finished assignment (completed,
-  failed, or cancelled). Closed children and earlier assignments in this
-  session, including its compaction history, remain reviewable. The result
-  describes recorded actions even after `/undo`; a `/load` fork does not reopen
-  imported assignments for review.
+  failed, or cancelled). Earlier assignments in this session, including its
+  compaction history, remain reviewable. The result describes recorded actions
+  even after `/undo`; a `/load` fork does not reopen imported assignments for
+  review.
 - Returns the resolved `child_turn_id`, `child_id`, `scope:"ttc_tracked"`,
   `summary_only`, `tracked_file_count`, and sorted `paths` with change types.
   The count covers all distinct paths in applied TTC file edits. Shell, editor,
@@ -601,49 +566,40 @@ Input: `{path, format?, scope?}`.
   status explains omitted text; `paths_truncated` and `segments_truncated`
   identify omitted paths or segments. There is no pagination for this result.
 
-### `child_steer`
+### `send_message`
 
-- Input:
-  `{message:string, job_id?:string, child_id?:string, child_turn_id?:string, job_read_grants?:[string]}`.
-  Main only; steers a running assignment, never starts one. Use `subagent` for
-  new assignments. Supply the assignment's existing `job_id`; alternatively
-  supply both `child_id` and `child_turn_id`; stale/inactive assignments reject
-  the message rather than sending it to a later assignment.
-- Optional `job_read_grants` follow the shared [job access rules](#job_list); a
-  queued but undelivered message confers no grants.
+- Input: `{to:string[],message:string,job_read_grants?:string[]}`. Send nonblank
+  UTF-8 to 1–16 distinct recipients, not yourself. Root can address running
+  children and grant [read-only job access](#job_list) on delivery. A child can
+  address `root` (2048 bytes per message, 32 sends per assignment) or running
+  peers unless either child is independent. Idle children cannot receive
+  messages; use `subagent` for new assignments.
 - Result:
-  `{state:"queued",delivered:false,message_event_seq:integer, child_id:string,child_turn_id:string,job_id:string}`.
-  `state` here is message delivery state, not child or assignment lifecycle. The
-  original message and sending tool-call identity are durable. The child admits
-  queued messages FIFO at its next settled model-request boundary, after
-  foreground tools finish. Retries use the frozen admitted payload; later
-  arrivals wait for another request.
-- Messages are main-agent task guidance enclosed directly in `<steer>` in a
-  user-role text block. Optional grants accompany it in a YAML
-  `<runtime_notification>` with `type: job_read_grants` and `job_ids`. Admission
-  acknowledges them once; later compaction summarizes them rather than counting
-  them as independently retained human inputs. A message arriving during a final
-  response can continue the same assignment. Completion closes admission;
-  undelivered messages are reported, never carried into a persistent follow-up
-  or used to start another assignment.
-- Parent notifications `child_steer_delivered` and `child_steer_undelivered`
-  identify `message_event_seq`, child, turn and job; delivery also includes
-  `request_id`. Queued is not proof of delivery or action.
-- Pending capacity is 32 messages and at most `min(4096, NextTurnInputReserve)`
-  estimated model-facing tokens per assignment, including markers and any grant
-  notice. Zero reserved headroom rejects sends. `message_queue_capacity` rejects
-  oversized individual/cumulative submissions before recording them; shorten
-  guidance or wait for admission to free capacity.
+  `{recipients:[{to:string,state:"queued"|"failed",message_event_seq?:integer,error?:object}]}`.
+  Check each recipient. Queued is not proof of delivery or action. Messages wake
+  `await` and arrive FIFO at a settled request boundary, never in a later
+  assignment. No routine success receipt follows. If delivery fails,
+  `message_undelivered` goes to the sending assignment, or to root if it has
+  ended.
+- [Message wrappers](system_prompt.md#message-shapes) distinguish root guidance
+  from peer coordination and interim reports. Only root can set priorities.
+- Each child can queue 32 incoming messages and at most
+  `min(4096, NextTurnInputReserve)` estimated model-facing tokens per
+  assignment, including markers and any grant notice. Zero reserved headroom
+  rejects sends. `message_queue_capacity` rejects oversized
+  individual/cumulative submissions before recording them; shorten guidance or
+  wait for admission to free capacity.
 
-### `notify_parent`
+### `finish_assignment`
 
-- Input: `{message:string}`. Coding children only, during an active assignment.
-  The message must be nonblank UTF-8, at most 2048 bytes. Each assignment may
-  send up to 32 notifications.
-- The structured acknowledgment records `state:"queued"`, `delivered:false`,
-  `message_event_seq`, `child_id`, `child_turn_id` and `job_id`. Main receives a
-  separate durable `child_notification` with the child, turn and job IDs; this
-  wakes an awaiting main agent without ending the assignment.
+- Input: `{answer:string}`. Coding children only. Supply a nonblank final report
+  and no other tool calls. A plain text reply does not finish an assignment; the
+  runtime asks the child to correct it.
+- Pending incoming messages and running finite jobs block completion. Address
+  messages and wait for or stop the jobs first. Successful completion stops
+  language servers and timers, marks remaining owned results read and sends the
+  answer via the [assignment completion event](#subagent), not a separate
+  message. Stopping a watcher never stops its external tmux workload.
 
 ### `tmux_run`
 
@@ -738,17 +694,16 @@ Input: `{path, format?, scope?}`.
   allow `job_read` and grep after metadata expires but pin neither metadata nor
   output. Grants do not authorize control, waits or `lsp_query`, or subscribe
   the child to completion notifications.
-- `subagent` and `child_steer` accept up to 128 `job_read_grants` IDs per call,
-  including duplicates. An invalid or inaccessible ID rejects the entire call.
-  Grants take effect on delivery and accumulate across assignments for the
-  child's lifetime. Metadata and output can expire between validation and
-  delivery.
+- `subagent` and root's `send_message` accept up to 128 `job_read_grants` IDs
+  per call, including duplicates. An invalid or inaccessible ID rejects the
+  entire call. Grants take effect on delivery and accumulate across assignments
+  for the conversation until cleared. Metadata and output can expire between
+  validation and delivery.
 - Result:
   `{jobs:[{job_id:string, kind:"shell"|"lsp"|"subagent"|"btw"|"watch"|"grep"|"list", status:"running"|"completed"|"failed"|"cancelled", owner_actor_id:string, label?:string, started_at:string, finished_at?:string, exit_code?:integer, unread?:true, promoted?:true, read_only?:true, command?:string}]}`.
-  `owner_actor_id` identifies main, a child (even if closed) or an aside. Times
-  are ISO 8601 UTC. Jobs are sorted newest state change first (finish time for
-  terminal jobs, start time for running jobs), with ascending job ID breaking
-  ties.
+  `owner_actor_id` identifies root, a child or an aside. Times are ISO 8601 UTC.
+  Jobs are sorted newest state change first (finish time for terminal jobs,
+  start time for running jobs), with ascending job ID breaking ties.
 - `jobs` includes all matching running jobs and the 64 most recently finished
   matches. Only on overflow, `omitted_count` gives the number left out and
   `list_job_id` identifies a snapshot of **all** matches, including inline rows.
@@ -762,34 +717,34 @@ Input: `{path, format?, scope?}`.
   `status` even for `kind:"subagent"`. Child-specific results, notices and the
   separate `children` listing use semantic `assignment_status` and
   `child_state`.
-- Routine lists contain metadata only, never stdout/stderr. Labels are bounded
-  short names, not commands. A child's own assignment label is omitted from both
-  job and child entries in `job_list` and runtime context. The parent still sees
-  it. `details=true` adds exact `command` values even for read-only jobs. Text
-  rows omit generic shell and LSP labels and show true flags as `*read_only*`,
+- Routine lists contain metadata only, never stdout/stderr. Job labels are
+  bounded short names, not commands. Children use IDs instead of labels.
+  `details=true` adds exact `command` values even for read-only jobs. Text rows
+  omit generic shell and LSP labels and show true flags as `*read_only*`,
   `*unread*`, `*promoted_to_background*` or `*easy*`; JSON retains boolean
   fields. Use `job_read` for captured output. Watch metadata also includes
   `record_dir`; terminal metadata may include `signal`.
 - Include
-  `children:[{child_id:string,label?:string,easy?:boolean,child_state:"running"|"idle",assignment_status:"running"|"completed"|"failed"|"cancelled",job_id:string,child_turn_id:string}]`
+  `children:[{child_id:string,easy?:boolean,independent?:boolean,child_state:"running"|"idle",assignment_status:"running"|"completed"|"failed"|"cancelled"|"interrupted",job_id:string,child_turn_id:string}]`
   for retained coding children. The `running` filter excludes idle children;
   `all` includes them. Without an ID filter, a parent still sees idle children
-  and their last job IDs even after job metadata expires. `child_state`
-  describes the context at observation; `assignment_status` describes its
-  current/latest assignment. These snapshots do not guarantee later state;
-  generic job metadata retains `status`. `easy` is present and true when easy
-  routing was requested at child creation, including fallback to the main model;
-  it is omitted otherwise. It does not identify the effective model and stays
-  fixed for follow-ups.
+  and their last job IDs even after reload or job expiry. `child_state`
+  describes the context at observation; `assignment_status` describes its latest
+  assignment (`interrupted` if the loaded history cut lacks its completion).
+  These snapshots do not guarantee later state; generic job metadata retains
+  `status`. `easy` is present and true when easy routing was requested,
+  including fallback to the main model. `independent` indicates isolation from
+  peer discovery and messaging.
+- Children can use `kind:"subagent"` without ID or state filters to refresh
+  `siblings`: running peers available for messaging. This grants no job access.
 
 ### `job_mark_read`
 
 - Input: `{ids:string[]|"*"}`. Acknowledge finished results without reading
   them. Older metadata may [expire immediately](#execution-and-jobs).
-- `ids="*"` marks your finished jobs and those of idle or closed descendants,
-  even beyond the inline listing limit. It skips running jobs, grant-only jobs
-  and jobs owned by other running agents. `marked_count` counts newly marked
-  jobs.
+- `ids="*"` marks your finished jobs and those of inactive descendants, even
+  beyond the inline listing limit. It skips running jobs, grant-only jobs and
+  jobs owned by other running agents. `marked_count` counts newly marked jobs.
 - For a nonempty array, any running, unknown, expired, inaccessible or
   grant-only ID rejects the whole call. `marked_count` counts distinct requested
   IDs, including already-read retained jobs.
@@ -819,7 +774,7 @@ Input: `{path, format?, scope?}`.
   starts at EOF). It selects a starting point, not an exception to the byte
   limit. Omit `cursor` and `grep` with `tail_lines` or `stream:"both"`.
 - `stream:"both"` returns separate `stdout` and `stderr` pages, not a merged
-  timeline. For example, `{"job_id":"j-ab12-7","stream":"both","tail_lines":20}`
+  timeline. For example, `{"job_id":"j-1a","stream":"both","tail_lines":20}`
   starts at the last 20 physical lines of each stream. Pages share `limit_bytes`
   equally, redistributing spare bytes where possible. Continue each page with
   its own stream name and `next_cursor`, including an empty page when only the
@@ -879,14 +834,9 @@ Input: `{path, format?, scope?}`.
   preview, then job ID. Already-finished jobs return their existing state.
   Stopping a `watch` job cancels observation only, not the external
   wrapper/workload. Use `tmux_run_stop` to request that a durable run stop.
-- Child result:
-  `{label:string,child_id:string,child_turn_id:string,job_id:string,child_state:"closed",assignment_status:"completed"|"failed"|"cancelled"}`
-  (the full child view). `assignment_status` describes the latest assignment,
-  unchanged when closing an idle child; stopping a running assignment cancels
-  it. Closing an idle child starts no model turn. Closing a running child
-  publishes its terminal-turn event once. Children cannot stop their own turn or
-  close their own context. Unknown child handles return `not_found`; closing
-  does not delete recorded history.
+- `child_id` cancels a running assignment and returns the child view. It does
+  not delete history or close the conversation. Unknown or idle targets fail.
+  Children cannot stop their own assignment.
 
 ## LSP
 
@@ -1139,8 +1089,7 @@ stored-answer `answer_truncated` and notice-delivery truncation are distinct.
 Full payloads remain in history. Every admitted source is acknowledged
 separately. Unadmitted events keep inference active rather than being lost at
 completion; failed admission consumes nothing. Human steering remains separate
-from this output budget. Committed child-message delivery receipts also wake an
-awaiting main agent.
+from this output budget.
 
 Events arrive at the owning actor's next model boundary. Which events resume
 inference depends on the [`await` options](#await). Events use user-role typed
@@ -1152,23 +1101,24 @@ source `event_seq`. See [message shapes](system_prompt.md#message-shapes).
 <runtime_notification>
 already_marked_read: true
 exit_code: 0
-job_id: j-ab12-7
+job_id: j-1a
 kind: shell
 status: completed
 type: job_exit
 </runtime_notification>
 ```
 
-| Type                  | Payload and delivery                                                                                                                 |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `job_exit`            | `job_id`, kind, status, selected streams and truncation metadata; label, exit code, signal and `cancellation_reason` when available. |
-| `child_compacted`     | `child_id`, `turn_id`, `context_tokens_estimate`; emitted only after successful handoff.                                             |
-| `child_turn_finished` | [Assignment snapshot](#subagent); carried by the foreground result or enqueued once for main.                                        |
-| `wakeup`              | `wakeup_id` and `message`.                                                                                                           |
-| `job_read_grants`     | `job_ids`, alongside assignment/steering guidance; routing IDs are not projected.                                                    |
+| Type                  | Payload and delivery                                                                                                                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `job_exit`            | `job_id`, kind, status, selected streams and truncation metadata; label, exit code, signal and `cancellation_reason` when available.        |
+| `child_compacted`     | `child_id`, `turn_id`, `context_tokens_estimate`; emitted only after successful handoff.                                                    |
+| `child_turn_finished` | [Assignment snapshot](#subagent); enqueued once for root.                                                                                   |
+| `message_undelivered` | `from`, `to`, `message_event_seq`, `message_preview`, optional `preview_truncated`; [delivery failure](#send_message) for a queued message. |
+| `wakeup`              | `wakeup_id` and `message`.                                                                                                                  |
+| `job_read_grants`     | `job_ids`, alongside assignment/steering guidance; routing IDs are not projected.                                                           |
 
-Human and parent steering enclose original instructions directly in `<steer>`
-and update the current task, not start another assignment. `/btw` stays UI-only.
+Human steering uses `<steer>` to update root's current task. Agent messages use
+[distinct wrappers](system_prompt.md#message-shapes). `/btw` stays UI-only.
 
 - Event order follows committed sequence, not wall-clock time or later child
   state. Payloads reference immutable results.

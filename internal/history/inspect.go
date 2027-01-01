@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"ttc/internal/llm"
 	"ttc/internal/prompts"
@@ -162,7 +161,7 @@ func childResultReference(q historyReader, entry Entry, childID string, resultEn
 	if err := q.QueryRow(`SELECT a.lineage_id=b.lineage_id AND a.workspace_id=b.workspace_id FROM sessions a JOIN sessions b ON b.id=? WHERE a.id=?`, target.SessionID, entry.SessionID).Scan(&sameLineage); err != nil {
 		return 0, err
 	}
-	if !strings.HasPrefix(childID, entry.Actor+"/child_") || strings.Contains(strings.TrimPrefix(childID, entry.Actor+"/"), "/") || !sameLineage || target.Actor != childID || target.Kind != "message" || target.Role != "assistant" || target.Source != 0 || target.ID >= before {
+	if entry.Actor != "main" || !IsChildActor(childID) || !sameLineage || target.Actor != childID || target.Kind != "message" || target.Role != "assistant" || target.Source != 0 || target.ID >= before {
 		return 0, fmt.Errorf("invalid child response reference %d from entry %d", target.ID, entry.ID)
 	}
 	return target.ID, nil

@@ -27,7 +27,7 @@ func TestCompactionIgnoresUIOnlyHistoryWithoutEagerArchives(t *testing.T) {
 	seedCompactionHistory(t, r, strings.Repeat("Old coding facts. ", 500))
 	before := r.Current()
 	hidden := strings.Repeat("UI_ONLY_CHILD_DIAGNOSTIC ", 10000)
-	if _, err := r.Store.Append(before, "", "main/child_fixture", "message", "assistant", false, llm.Message{Type: llm.TypeAssistant, Content: hidden}); err != nil {
+	if _, err := r.Store.Append(before, "", "sub:fixture", "message", "assistant", false, llm.Message{Type: llm.TypeAssistant, Content: hidden}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.Store.Append(before, "", "main", "message", "user", true, llm.Message{Type: llm.TypeUserInput, Content: "Continue."}); err != nil {
@@ -78,7 +78,7 @@ func TestCompactionKeepsRawToolPayloadsForMainAndChild(t *testing.T) {
 			}}
 			var err error
 			if child {
-				actor := "main/child_array"
+				actor := "sub:array"
 				turn, e := r.Store.BeginChildTurn(r.Current(), actor, r.CurrentSelection())
 				if e != nil {
 					t.Fatal(e)
@@ -134,7 +134,10 @@ func TestCompactionPreservesOversizedFreshToolCycle(t *testing.T) {
 					result, err = r.Store.Messages(r.Current())
 				}
 			} else {
-				id := "main/" + actor + "_oversized"
+				id := "sub:oversized"
+				if actor == "btw" {
+					id = "main/btw_oversized"
+				}
 				turn, e := r.Store.BeginChildTurn(r.Current(), id, r.CurrentSelection())
 				if e != nil {
 					t.Fatal(e)
@@ -205,7 +208,7 @@ func TestChildHistoryExportPreservesModelVisibleJobOutput(t *testing.T) {
 	}
 	r, _ := runtimeFixture(t, nil)
 	seedRuntime(t, r, "Parent task")
-	actor := "main/child_export"
+	actor := "sub:export"
 	for _, message := range messages {
 		if _, err := r.Store.Append(r.Current(), "", actor, "message", message.Role(), false, message); err != nil {
 			t.Fatal(err)
@@ -238,7 +241,7 @@ func TestChildHistoryExportPreservesWatchIdentityWithoutLiveInspector(t *testing
 	}
 	r, _ := runtimeFixture(t, nil)
 	seedRuntime(t, r, "Parent task")
-	actor := "main/child_export"
+	actor := "sub:export"
 	for _, message := range messages {
 		if _, err := r.Store.Append(r.Current(), "", actor, "message", message.Role(), false, message); err != nil {
 			t.Fatal(err)
@@ -376,7 +379,7 @@ func TestChildCompactionIsolatedHistoryAndNotification(t *testing.T) {
 				t.Fatal(err)
 			}
 			originalMain, _ := json.Marshal(main)
-			actor := "main/child_fixture"
+			actor := "sub:fixture"
 			if aside {
 				actor = "main/btw_fixture"
 			}
@@ -510,7 +513,7 @@ func TestCanceledChildCompactionPreservesCursorAndPublishesNothing(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	cursor := contextCursor{snapshot: &runtimeContext{Actor: "unchanged"}}
-	result, next, err := r.compactChild(ctx, childTask{actor: "main/child_fixture", input: childModelInput("main/child_fixture", r.selection, r.Tools, nil, false), tools: r.Tools}, nil, cursor, nil)
+	result, next, err := r.compactChild(ctx, childTask{actor: "sub:fixture", input: childModelInput("sub:fixture", r.selection, r.Tools, nil, false), tools: r.Tools}, nil, cursor, nil)
 	if !errors.Is(err, context.Canceled) || result != nil || next.snapshot != cursor.snapshot {
 		t.Fatal("canceled child changed context", result, next, err)
 	}

@@ -81,7 +81,7 @@ func TestJobReadInspectionPreservesRequestedPageWithoutLiveTails(t *testing.T) {
 
 func TestQuietChildShellInspectionIncludesLiveMetadata(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
-	const actor = "main/child_quiet"
+	const actor = "sub:quiet"
 	const command = "sleep 30"
 	id, err := launchID(r.jobs().LaunchShell(actor, jobs.ShellOptions{Command: command, Workdir: r.Workspace.Root, Background: true}))
 	if err != nil {

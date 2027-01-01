@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"ttc/internal/agentid"
 	"ttc/internal/prompts"
 	"ttc/internal/scratch"
 	"ttc/internal/tool"
@@ -103,7 +104,7 @@ func (r *Runtime) writeConversationExport(ctx context.Context, session string, t
 		return nil, err
 	}
 	return ConversationExportResult{
-		Path: filepath.Clean(a.Path), Bytes: written, Actor: actor,
+		Path: filepath.Clean(a.Path), Bytes: written, Actor: agentid.Public(actor),
 		SourceSession: session, SourceTip: tip, Scope: a.Scope, Format: a.Format,
 	}, nil
 }

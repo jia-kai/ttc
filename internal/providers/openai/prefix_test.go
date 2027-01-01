@@ -15,6 +15,62 @@ import (
 	"ttc/internal/llm"
 )
 
+func TestColdPrefixPreservesWireAndAccountingAcrossHistoryRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	first := tokenRequest("inspect")
+	first.Selection.Model.Images = true
+	call := llm.ToolCall{ID: "read-1", Name: "read", Arguments: json.RawMessage(`{ "path": "a&b" }`)}
+	item, err := json.Marshal(map[string]string{"type": "function_call", "call_id": call.ID, "name": call.Name, "arguments": string(call.Arguments)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Messages = append(first.Messages,
+		llm.Message{Type: llm.TypeAssistant, Calls: []llm.ToolCall{call}, State: &llm.ReplayState{Provider: "openai", Model: first.Selection.Model.RequestID(), Version: replayVersion, Items: []json.RawMessage{item}}},
+		llm.Message{Type: llm.TypeToolResult, CallID: call.ID, Content: "attached", Files: []llm.BinaryFile{{Path: "/old.png", MIMEType: "image/png", Bytes: 3}, {Path: "/missing.png", MIMEType: "image/png", Bytes: 3}}})
+	adapter := NewAdapter(Config{ResolveBinary: func(_ context.Context, f llm.BinaryFile) (llm.BinaryPayload, error) {
+		if f.Path == "/missing.png" {
+			return llm.BinaryPayload{}, &llm.UnavailableBinaryFileError{File: f, Err: errors.New("gone")}
+		}
+		return llm.BinaryPayload{MIMEType: "image/png", Data: []byte("abc")}, nil
+	}})
+	_, result, warm, err := (llm.LivePrefix{}).Prepare(ctx, first, adapter.EstimateInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, body := warm.Snapshot()
+	restored := first
+	data, err := json.Marshal(first.Messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored.Messages = nil
+	if err := json.Unmarshal(data, &restored.Messages); err != nil {
+		t.Fatal(err)
+	}
+	restored.Messages = append(restored.Messages, llm.Message{Type: llm.TypeUserInput, Content: "continue"})
+	// Neither extension has a binary resolver; both must use the admitted items.
+	adapter = &Adapter{}
+	if err := adapter.RestoreEstimate(*result.Checkpoint, llm.Usage{InputTokens: 381, OutputTokens: 17}); err != nil {
+		t.Fatal(err)
+	}
+	_, want, _, err := warm.Prepare(ctx, restored, adapter.EstimateInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored.CacheKey, restored.ConversationID = first.ProviderCacheKey(), "writable-fork"
+	cold, err := meta.Restore(restored, func() ([]byte, error) { return body.CloneBytes(), nil })
+	if err != nil || cold.Empty() {
+		t.Fatal("missing cold prefix", err)
+	}
+	_, got, _, err := cold.Prepare(ctx, restored, adapter.EstimateInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Prepared.NativeSequence().CloneBytes(), want.Prepared.NativeSequence().CloneBytes()) || got.Input != want.Input || *got.Checkpoint != *want.Checkpoint {
+		t.Fatal("cold continuation diverged from warm request")
+	}
+}
+
 func TestNativePrefixFreezesPriorWireItems(t *testing.T) {
 	type envelope struct {
 		Input      []json.RawMessage `json:"input"`

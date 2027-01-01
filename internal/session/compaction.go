@@ -389,7 +389,7 @@ func (r *Runtime) compactChild(ctx context.Context, task childTask, messages []l
 	if err = ctx.Err(); err != nil {
 		return nil, cursor, err
 	}
-	err = r.Store.RecordActorCompaction(r.Current(), task.turn, task.actor, sourceSession, sourceTip)
+	err = r.Store.RecordActorCompaction(r.Current(), task.turn, task.actor, sourceSession, sourceTip, result)
 	if err != nil {
 		return nil, cursor, err
 	}

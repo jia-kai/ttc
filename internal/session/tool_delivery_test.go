@@ -148,7 +148,7 @@ func TestToolResultDeliveryKeepsJobListSnapshot(t *testing.T) {
 
 func TestToolResultDeliveryKeepsChildAssignmentAndTrackedCount(t *testing.T) {
 	for _, name := range []string{"subagent", "child_diff"} {
-		original := tool.Record{Name: name, Arguments: json.RawMessage(`{}`), Result: json.RawMessage(`{"ok":true,"child_id":"main/child_test","child_turn_id":"ct_closed","tracked_file_count":0}`)}
+		original := tool.Record{Name: name, Arguments: json.RawMessage(`{}`), Result: json.RawMessage(`{"ok":true,"child_id":"sub:test","child_turn_id":"ct_closed","tracked_file_count":0}`)}
 		budget := toolResultBudget{limit: 1}
 		withheld, _ := testDelivery(t, &budget, original)
 		if !strings.Contains(string(withheld.Result), `"result_too_large"`) ||
@@ -250,10 +250,13 @@ func TestToolNoticeReplayIgnoresMissingScratchForEveryActor(t *testing.T) {
 				call := func(id, name, args string) error {
 					return emit(llm.StreamEvent{Kind: "call", Call: &llm.ToolCall{ID: id, Name: name, Arguments: json.RawMessage(args)}})
 				}
-				if role == "child" && !strings.HasPrefix(req.ConversationID, "main/child_") {
+				if role == "child" && !strings.HasPrefix(req.ConversationID, "agent_") {
 					if !spawned {
 						spawned = true
-						return call("spawn", "subagent", `{"label":"read fixture","prompt":"Review fixture","persistent":false}`)
+						if err := call("spawn", "subagent", `{"action":"new","id":"sub:read","assignment":"Review fixture"}`); err != nil {
+							return err
+						}
+						return call("wait", "await", `{"deadline_seconds":10}`)
 					}
 					return emit(llm.StreamEvent{Kind: "text", Text: "Child returned."})
 				}
@@ -286,6 +289,9 @@ func TestToolNoticeReplayIgnoresMissingScratchForEveryActor(t *testing.T) {
 					return fmt.Errorf("%s replay changed after deleting overflow scratch: %.160q", role, notice)
 				}
 				replayed = true
+				if role == "child" {
+					return emitFinish(emit, "Reviewed fixture.")
+				}
 				return emit(llm.StreamEvent{Kind: "text", Text: "Reviewed fixture."})
 			}}
 			if role == "aside" {

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	"ttc/internal/history"
@@ -19,8 +18,7 @@ import (
 
 var errNeedsCompaction = errors.New("request requires compaction")
 
-// requestAdmission keeps provider preparation transient; history persists only
-// the payload-free checkpoint bound to the durable request.
+// requestAdmission pairs committed metadata with its live provider preparation.
 type requestAdmission struct {
 	history.Admission
 	input  llm.Request
@@ -80,7 +78,7 @@ func (r *Runtime) committedJobs(actor string) []jobs.Snapshot {
 	// Caller owns orderMu, which also guards request admission.
 	out := []jobs.Snapshot{}
 	for _, v := range r.publishedJobs {
-		if v.Owner == actor || strings.HasPrefix(v.Owner, actor+"/") {
+		if actor == "main" || v.Owner == actor {
 			out = append(out, v)
 		}
 	}
@@ -124,7 +122,11 @@ func (r *Runtime) admitMain(ctx context.Context, turn string, selection llm.Sele
 		r.mu.Lock()
 		prefix := r.mainPrefix
 		r.mu.Unlock()
-		input, result, nextPrefix, e := r.prepareContinuation(ctx, r.mainModelInput(selection, messages), prefix)
+		var restoreActor string
+		if r.mainContext.snapshot != nil {
+			restoreActor = "main"
+		}
+		input, result, nextPrefix, e := r.prepareContinuation(ctx, restoreActor, r.mainModelInput(selection, messages), prefix)
 		if e != nil {
 			return fmt.Errorf(prompts.SessionEstimateMainInput, e)
 		}
@@ -132,14 +134,14 @@ func (r *Runtime) admitMain(ctx context.Context, turn string, selection llm.Sele
 		r.usage = usageFromEstimate(selection, result)
 		firstAfterLoad := r.firstAfterLoad
 		r.mu.Unlock()
-		// A fork masks inherited runtime messages, which can invalidate the
-		// measured prefix. Let the provider judge this first request instead.
+		// Current model settings may invalidate the measured prefix. Let the
+		// provider judge this first request after loading instead.
 		if !firstAfterLoad && !codingInputFits(result.Input, selection.Model.Budget, false) {
 			return errNeedsCompaction
 		}
 		admitted.Admission, e = r.Store.AdmitRequest(history.RequestAdmission{
 			SessionID: r.Current(), TurnID: turn, Actor: "main", Selection: selection, EasySelection: next.easy,
-			Checkpoint: result.Checkpoint, Context: cm, Instruction: reminder, Notices: notices, Steers: steers,
+			Checkpoint: result.Checkpoint, NativePrefix: nextPrefix, Context: cm, Instruction: reminder, Notices: notices, Steers: steers,
 		})
 		if e != nil {
 			return e
@@ -241,32 +243,36 @@ func (r *Runtime) enqueueMainNotificationLocked(eventID int64, kind noticeKind) 
 	return nil
 }
 
-func (r *Runtime) publishChild(v tool.ChildView) error {
+// publishAssignment stores one generation and assignment identity before the
+// worker begins. Its matching child_turn_finished is the sole terminal record.
+// Caller holds childMu, so discovery cannot observe an uncommitted launch.
+func (r *Runtime) publishAssignment(child *codingChild) error {
 	r.orderMu.Lock()
 	defer r.orderMu.Unlock()
-	return r.publishChildLocked(v)
-}
-func (r *Runtime) publishChildLocked(v tool.ChildView) error {
-	_, err := r.Store.RecordChildState(r.Current(), history.ChildSnapshot{
-		ChildID: v.ID, Label: v.Label, ContextState: v.ChildState,
-		Outcome: v.AssignmentStatus, TurnID: v.TurnID, JobID: v.JobID,
-	})
+	snapshot := history.ChildSnapshot{
+		ChildID: child.id, Easy: child.easy, Independent: child.independent, ContextState: child.state,
+		Outcome: child.outcome, TurnID: child.turn, JobID: child.job,
+		CacheKey: child.cacheKey, After: child.after,
+	}
+	_, err := r.Store.RecordChildState(r.Current(), snapshot)
 	if err != nil {
 		r.orderError = errors.Join(r.orderError, err)
 		return err
 	}
-	if v.ChildState == "closed" {
-		delete(r.publishedChildren, v.ID)
-		delete(r.lastJobReminder, v.ID)
-	} else {
-		r.publishedChildren[v.ID] = v
-	}
+	r.publishedChildren[child.id] = child.view()
 	return nil
 }
+
+// committedChildren collects the running inventory at the admission cutoff.
+// Idle contexts are discoverable on demand, never copied into model baselines.
 func (r *Runtime) committedChildren(actor string) []tool.ChildView {
 	out := []tool.ChildView{}
+	self := r.publishedChildren[actor]
 	for _, v := range r.publishedChildren {
-		if view, ok := childViewFor(actor, v); ok {
+		if v.ChildState != "running" {
+			continue
+		}
+		if view, ok := childViewFor(actor, self, v); ok {
 			out = append(out, view)
 		}
 	}

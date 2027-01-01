@@ -34,6 +34,9 @@ type TaskOptions struct {
 type TaskResult struct {
 	ExitCode *int
 	Signal   string
+	// SubagentOutcome is the assignment's committed terminal state. A late
+	// stop during publication must not replace it with cancellation.
+	SubagentOutcome string
 }
 
 // StartTask starts an owned worker and returns a handle to its initial result.
@@ -103,12 +106,19 @@ func (m *Manager) startTask(owner string, options TaskOptions, ticket *Ticket, r
 	}
 	// An assignment supervisor closes its resource scope from its deferred
 	// completion path, so it must live outside that scope.
+	var err error
 	if options.Kind != "subagent" && !m.scopeLocked(owner).Register(m.cleanupCancel(j), j.published) {
+		err = errors.New(prompts.RuntimeEnded)
+	} else if err = m.assignIDLocked(j); err != nil && options.Kind != "subagent" {
+		close(j.published)
+		m.scopeLocked(owner).Release(j.published)
+	}
+	if err != nil {
 		j.stdout.Release()
 		j.stderr.Release()
 		cancel()
 		m.mu.Unlock()
-		return Launch{}, errors.New(prompts.RuntimeEnded)
+		return Launch{}, err
 	}
 	m.registerWorkerLocked(j, ticket)
 	recordDir := options.recordDir
@@ -134,12 +144,19 @@ func (m *Manager) startTask(owner string, options TaskOptions, ticket *Ticket, r
 			j.view.ExitCode = &code
 		}
 		j.view.Signal = result.Signal
-		j.view.Status = "completed"
-		if ctx.Err() != nil {
+		switch {
+		case options.Kind == "subagent" && result.SubagentOutcome != "":
+			j.view.Status = result.SubagentOutcome
+		case ctx.Err() != nil:
 			j.view.Status = "cancelled"
+		case err != nil:
+			j.view.Status = "failed"
+		default:
+			j.view.Status = "completed"
+		}
+		if j.view.Status == "cancelled" {
 			j.view.CancellationReason = cancellationReason(ctx, j)
 		} else if err != nil {
-			j.view.Status = "failed"
 			if recordDir != "" {
 				j.view.RecordError = err.Error()
 			} else {

@@ -67,6 +67,7 @@ func (r *Runtime) runCommand(text string) (string, error) {
 		r.stopLiveWork()
 		r.mu.Lock()
 		r.current = history.NewID("session")
+		r.mainCacheKey = ""
 		r.persisted = false
 		r.mainPrefix.Reset()
 		if parts[0] == "/new" {
@@ -85,30 +86,22 @@ func (r *Runtime) runCommand(text string) (string, error) {
 		}
 		return "Loaded · " + v.Name, nil
 	case "/undo", "/redo":
-		r.stopLiveWork()
-		r.resetLiveWork()
-		r.replaceAccounting(preparedAccounting{})
-		var target history.RestorePlan
-		var e error
-		if parts[0] == "/undo" {
-			target, e = r.Store.PlanUndo(r.Current())
-		} else {
-			target, e = r.Store.PlanRedo(r.Current())
+		plan := r.Store.PlanUndo
+		if parts[0] == "/redo" {
+			plan = r.Store.PlanRedo
 		}
-		if e != nil {
-			return "", e
+		if err := r.restoreHistory(plan); err != nil {
+			return "", err
 		}
-		e = r.Workspace.Restore(r.ctx, target)
-		if e == nil {
-			r.resetMainPrefix()
-		}
-		return strings.TrimPrefix(parts[0], "/") + " completed", e
+		return strings.TrimPrefix(parts[0], "/") + " completed", nil
 	case "/branch":
 		id, err := strconv.ParseInt(arg, 10, 64)
 		if err != nil || id < 0 {
 			return "", errors.New("usage: /branch <entry-ID>")
 		}
-		return "", r.restoreBranch(id)
+		return "", r.restoreHistory(func(session string) (history.RestorePlan, error) {
+			return r.Store.PlanBranch(session, id)
+		})
 	case "/export":
 		if arg == "" {
 			return "", errors.New("usage: /export <new-path>")

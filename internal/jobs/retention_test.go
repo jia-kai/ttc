@@ -15,26 +15,14 @@ import (
 // Check IDs in launch order, independently of the order jobs finish.
 func checkJobSequence(t *testing.T) func(string, error) string {
 	t.Helper()
-	var prefix string
-	var next uint64
+	next := uint64(1)
 	return func(id string, err error) string {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
-		sep := strings.LastIndexByte(id, '-')
-		if !strings.HasPrefix(id, "j-") || sep <= len("j-") {
-			t.Fatalf("invalid job ID %q", id)
-		}
-		seq, err := strconv.ParseUint(id[sep+1:], 16, 64)
-		if err != nil {
-			t.Fatalf("invalid job sequence in %q: %v", id, err)
-		}
-		if prefix == "" {
-			prefix, next = id[:sep], seq
-		}
-		if id[:sep] != prefix || seq != next {
-			t.Fatalf("job ID %q: want runtime prefix %q and sequence %x", id, prefix, next)
+		if want := "j-" + strconv.FormatUint(next, 16); id != want {
+			t.Fatalf("job ID %q: want %q", id, want)
 		}
 		next++
 		return id
@@ -222,10 +210,10 @@ func TestFinishedJobRetention(t *testing.T) {
 	}
 }
 
-func TestUnreadOverflowRetainedChildren(t *testing.T) {
+func TestUnreadOverflowOwnedByChild(t *testing.T) {
 	m := New(t.Context(), nil)
 	defer m.Close()
-	const a, b = "main/child_a", "main/child_b"
+	const a, b = "sub:a", "sub:b"
 	finish := func(owner string) string {
 		t.Helper()
 		c, err := m.createVirtual(t.Context(), owner, "fixture", func(context.Context, *job) error { return nil })
@@ -238,23 +226,17 @@ func TestUnreadOverflowRetainedChildren(t *testing.T) {
 	for range recentCompletions + 32 {
 		finish(a)
 	}
-	for range 2 {
-		checks := 0
-		ids := m.UnreadOverflow("main", 1, func(string) bool {
-			checks++
-			return true
-		}, func() []*Receipt {
-			t.Fatal("decoded notices with no eligible overflow")
-			return nil
-		})
-		if len(ids) != 0 || checks > 2 {
-			t.Fatalf("retained children: ids %v, %d retention checks for two owners", ids, checks)
-		}
+	m.StopOwned(b)
+	if ids := m.UnreadOverflow("main", 1, func() []*Receipt {
+		t.Fatal("decoded notices with no eligible overflow")
+		return nil
+	}); len(ids) != 0 {
+		t.Fatalf("child resources leaked to root: %v", ids)
 	}
-	if ids := m.UnreadOverflow("main", 1, func(owner string) bool { return owner == a }, nil); len(ids) != 1 || ids[0] != firstB {
-		t.Fatalf("after closing b: got %v, want [%s]", ids, firstB)
-	}
-	if ids := m.UnreadOverflow(a, 1, nil, nil); len(ids) != 1 || ids[0] != firstA {
+	m.MarkOwnedRead(b)
+	_, err := m.View("main", firstB)
+	checkEvicted(t, firstB, err)
+	if ids := m.UnreadOverflow(a, 1, nil); len(ids) != 1 || ids[0] != firstA {
 		t.Fatalf("child a: got %v, want [%s]", ids, firstA)
 	}
 }
@@ -311,12 +293,7 @@ func TestFinishedJobRetentionDelayedAcknowledgement(t *testing.T) {
 	}
 
 	// Only canonical IDs actually issued in this runtime can be evicted.
-	other := New(t.Context(), nil)
-	defer other.Close()
-	if m.prefix == other.prefix {
-		t.Fatalf("two runtimes share prefix %q", m.prefix)
-	}
-	for _, id := range []string{other.prefix + "3", m.prefix + "03", m.prefix + "0", m.prefix + "ff"} {
+	for _, id := range []string{"j-abcd-3", "j-03", "j-0", "j-ff"} {
 		if _, err := m.View("main", id); !errors.Is(err, ErrNotFound) || strings.Contains(err.Error(), "evicted") {
 			t.Errorf("unissued ID %q: want unknown, got %v", id, err)
 		}

@@ -49,7 +49,7 @@ func TestInspectOwnershipContextAndCallbackOutsideLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := calls.Load()
-	for _, owner := range []string{"main/other", "main/child/nested/descendant", "other"} {
+	for _, owner := range []string{"main/other", "main/child", "main/child/nested/descendant", "other"} {
 		if _, err := m.Inspect(context.Background(), owner, id); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("owner %q: %v", owner, err)
 		}
@@ -65,7 +65,7 @@ func TestInspectOwnershipContextAndCallbackOutsideLocks(t *testing.T) {
 	if calls.Load() != before {
 		t.Fatal("inaccessible or cancelled inspection invoked callback")
 	}
-	for _, owner := range []string{"main", "main/child", "main/child/nested"} {
+	for _, owner := range []string{"main", "main/child/nested"} {
 		if _, err := m.Inspect(context.Background(), owner, id); err != nil {
 			t.Fatalf("owner %q: %v", owner, err)
 		}

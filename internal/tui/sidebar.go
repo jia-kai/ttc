@@ -240,7 +240,11 @@ func (b *sidebar) drawAt(s tcell.Screen, now time.Time) {
 					prefix := sidebarJobPrefix(job, now)
 					put(s, b.left+1, top+n, b.width-2, prefix, style)
 					prefixCells := runewidth.StringWidth(prefix)
-					drawText("job:"+job.ID, b.left+1+prefixCells, top+n, b.width-2-prefixCells, job.Label, style)
+					identity := job.Label
+					if job.Kind == "subagent" {
+						identity = job.Owner
+					}
+					drawText("job:"+job.ID, b.left+1+prefixCells, top+n, b.width-2-prefixCells, identity, style)
 				} else if i == 2 {
 					timer := b.timers[index]
 					suffix := sidebarTimerSuffix(timer, now)

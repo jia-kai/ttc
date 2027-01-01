@@ -226,9 +226,10 @@ func TestHTTPMockOpenAIIntegration(t *testing.T) {
 				Effort string `json:"effort"`
 			} `json:"reasoning"`
 			Input []struct {
-				Type   string          `json:"type"`
-				CallID string          `json:"call_id"`
-				Output json.RawMessage `json:"output"`
+				Type    string          `json:"type"`
+				CallID  string          `json:"call_id"`
+				Output  json.RawMessage `json:"output"`
+				Content json.RawMessage `json:"content"`
 			} `json:"input"`
 		}
 		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
@@ -285,13 +286,7 @@ func TestHTTPMockOpenAIIntegration(t *testing.T) {
 			}
 		}
 		get := func(id, key string) string {
-			// Inspect only the projected metadata preceding a child answer.
-			// Free-form answers may themselves contain field-like lines.
-			header, answer, hasAnswer := strings.Cut(results[id], "\nanswer:\n")
-			if key == "answer" && hasAnswer {
-				return answer
-			}
-			for line := range strings.SplitSeq(header, "\n") {
+			for line := range strings.SplitSeq(results[id], "\n") {
 				if value, ok := strings.CutPrefix(line, key+": "); ok && value != "" {
 					return value
 				}
@@ -306,11 +301,11 @@ func TestHTTPMockOpenAIIntegration(t *testing.T) {
 			case 0:
 				calls = []mockCall{{"write", map[string]any{"path": "child.txt", "content": "one\n"}}, {"read", map[string]any{"path": "fixture.png"}}}
 			case 1:
-				text = "First child assignment complete."
+				calls = []mockCall{{"finish_assignment", map[string]any{"answer": "First child assignment complete."}}}
 			case 2:
 				calls = []mockCall{{"edit", map[string]any{"path": "child.txt", "old_text": "one", "new_text": "two"}}}
 			case 3:
-				text = "Follow-up complete."
+				calls = []mockCall{{"finish_assignment", map[string]any{"answer": "Follow-up complete."}}}
 			default:
 				failure(fmt.Errorf("unexpected child step %d", step))
 				text = "Unexpected child step"
@@ -327,23 +322,25 @@ func TestHTTPMockOpenAIIntegration(t *testing.T) {
 			case 1:
 				calls = []mockCall{
 					{"read", map[string]any{"path": "fixture.png"}},
-					{"write", map[string]any{"path": "result.txt", "content": "alpha\n"}}, {"shell", map[string]any{"command": "exec " + quote(python) + " server.py", "protocol": "lsp", "background": true}}, {"subagent", map[string]any{"persistent": true, "easy": true, "prompt": "Write the isolated fixture result", "label": "fixture child"}},
+					{"write", map[string]any{"path": "result.txt", "content": "alpha\n"}}, {"shell", map[string]any{"command": "exec " + quote(python) + " server.py", "protocol": "lsp", "background": true}},
+					{"subagent", map[string]any{"action": "new", "id": "sub:fixture", "easy": true, "assignment": "Write the isolated fixture result"}}, {"await", map[string]any{"deadline_seconds": 10}},
 				}
 			case 2:
-				if answer := get("m1_subagent", "answer"); answer != "First child assignment complete." {
-					failure(fmt.Errorf("unexpected direct child answer: %q", answer))
+				if raw, _ := json.Marshal(body.Input); !bytes.Contains(raw, []byte("First child assignment complete.")) || strings.Contains(results["m1_subagent"], "answer:") {
+					failure(errors.New("missing asynchronous first child answer"))
 				}
 				calls = []mockCall{
 					{"lsp_query", map[string]any{"job_id": get("m1_shell", "job_id"), "operation": "definition", "path": "sample.py", "line": 1, "column": 3, "limit": 1}}, {"edit", map[string]any{"path": "result.txt", "old_text": "alpha", "new_text": "beta"}}, {"patch", map[string]any{"patch_text": "*** Begin Patch\n*** Update File: result.txt\n@@\n-beta\n+gamma\n*** End Patch"}},
 					{"job_read", map[string]any{"job_id": get("m0_shell", "job_id"), "stream": "stderr", "grep": "fixture"}}, {"job_list", map[string]any{"state": "all"}}, {"wakeup_list", map[string]any{}},
-					{"web_fetch", map[string]any{"document_id": get("m0_web_fetch", "document_id"), "pattern": "fixture", "context_lines": 1}}, {"subagent", map[string]any{"persistent": true, "child_id": get("m1_subagent", "child_id"), "prompt": "Follow up by updating the retained result"}},
+					{"web_fetch", map[string]any{"document_id": get("m0_web_fetch", "document_id"), "pattern": "fixture", "context_lines": 1}},
+					{"subagent", map[string]any{"action": "resume", "id": get("m1_subagent", "child_id"), "assignment": "Follow up by updating the retained result"}}, {"await", map[string]any{"deadline_seconds": 10}},
 				}
 			case 3:
-				if answer := get("m2_subagent", "answer"); answer != "Follow-up complete." {
-					failure(fmt.Errorf("unexpected direct follow-up answer: %q", answer))
+				if raw, _ := json.Marshal(body.Input); !bytes.Contains(raw, []byte("Follow-up complete.")) || strings.Contains(results["m2_subagent"], "answer:") {
+					failure(errors.New("missing asynchronous follow-up answer"))
 				}
 				calls = []mockCall{
-					{"job_stop", map[string]any{"child_id": get("m2_subagent", "child_id")}}, {"wakeup_cancel", map[string]any{"wakeup_id": get("m0_wakeup_schedule", "wakeup_id")}},
+					{"wakeup_cancel", map[string]any{"wakeup_id": get("m0_wakeup_schedule", "wakeup_id")}},
 					{"job_stop", map[string]any{"job_id": get("m1_shell", "job_id")}},
 				}
 			case 4:
@@ -440,7 +437,7 @@ func TestHTTPMockOpenAIIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantNames := []string{
-		"edit", "glob", "grep", "job_list", "job_read", "job_stop", "lsp_query", "patch", "question", "read",
+		"await", "edit", "finish_assignment", "glob", "grep", "job_list", "job_read", "job_stop", "lsp_query", "patch", "question", "read",
 		"shell", "skill", "subagent", "wakeup_cancel", "wakeup_list", "wakeup_schedule", "web_fetch", "web_search", "write",
 	}
 	if !slices.Equal(names, wantNames) {
@@ -463,8 +460,8 @@ func TestHTTPMockOpenAIIntegration(t *testing.T) {
 	if err := historytest.DB(t, r.Store).QueryRow("SELECT count(*) FROM tool_calls WHERE result_json IS NULL OR json_extract(result_json,'$.ok')!=1").Scan(&broken); err != nil || broken != 0 {
 		t.Fatal("tool failure", broken, err)
 	}
-	if len(r.ChildViews("main")) != 0 {
-		t.Fatal("closed child retained")
+	if children := r.ChildViews("main"); len(children) != 1 || children[0].ID != "sub:fixture" || children[0].ChildState != "idle" {
+		t.Fatal("expected retained idle child", children)
 	}
 	if len(r.jobs().Live()) != 0 {
 		t.Fatal("integration left jobs running", r.jobs().Live())

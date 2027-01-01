@@ -196,13 +196,13 @@ func TestSchema7ChildCompletionMigrationThroughSessionAdmission(t *testing.T) {
 				if err := json.Unmarshal([]byte(message.Content), &notice); err != nil {
 					t.Fatal(err)
 				}
-				if message.Type != llm.TypeRuntimeNotification || message.EventSeq != event.EventSeq || notice.Type != "child_turn_finished" || notice.ChildID != actor || notice.TurnID != turn || notice.JobID != "job_historical" || notice.AssignmentStatus != "completed" || !notice.Persistent || notice.Answer == nil || *notice.Answer != answer || notice.ResultEntry == nil || *notice.ResultEntry != result {
+				if message.Type != llm.TypeRuntimeNotification || message.EventSeq != event.EventSeq || notice.Type != "child_turn_finished" || notice.ChildID != actor || notice.TurnID != turn || notice.JobID != "job_historical" || notice.AssignmentStatus != "completed" || notice.Answer == nil || *notice.Answer != answer || notice.ResultEntry == nil || *notice.ResultEntry != result {
 					t.Fatal("API lost completion or routing identity", message)
 				}
 				if string(object["event_seq"]) != strconv.FormatInt(event.EventSeq, 10) || string(object["recovered_from_event_seq"]) != strconv.FormatInt(finish, 10) {
 					t.Fatal("API lost recovery envelope", message.Content)
 				}
-				for _, key := range []string{"outcome", "context_state", "status", "private_extension"} {
+				for _, key := range []string{"outcome", "context_state", "status", "private_extension", "persistent", "label"} {
 					if object[key] != nil {
 						t.Fatalf("storage field %s leaked into API: %s", key, message.Content)
 					}

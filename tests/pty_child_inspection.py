@@ -25,7 +25,7 @@ from scratch import private_scratch
 ROWS, COLUMNS = 52, 172
 PREVIEW = 'CHILD-INSPECTION-PREVIEW'
 TAIL = 'CHILD-INSPECTION-FULL-TAIL'
-LABEL = 'pty-audit'
+CHILD_ID = 'sub:pty-audit'
 PROMPT = 'Inspect saved Markdown evidence; retain this assignment prompt.'
 
 
@@ -50,8 +50,8 @@ def main():
     script.write_text(json.dumps([
         {'prefix': 'user: Start the background inspection', 'calls': [
             {'id': 'audit', 'name': 'subagent', 'arguments': {
-                'prompt': PROMPT, 'label': LABEL, 'persistent': False,
-                'background': True, 'easy': True}},
+                'assignment': PROMPT, 'id': CHILD_ID, 'action': 'new',
+                'independent': True, 'easy': True}},
             {'id': 'parent-gate', 'name': 'shell', 'arguments': {
                 'command': 'while [ ! -e child.ready ]; do sleep 0.02; done; printf parent-gate-ready',
                 'max_fg_wait_seconds': 30, 'timeout_seconds': 45}},
@@ -62,7 +62,8 @@ def main():
                 'max_fg_wait_seconds': 30, 'timeout_seconds': 45}},
         ]},
         {'prefix': 'tool:', 'text': 'Background inspection is waiting.'},
-        {'prefix': 'tool:', 'text': answer},
+        {'prefix': 'tool:', 'calls': [{'id': 'finish', 'name': 'finish_assignment',
+                                       'arguments': {'answer': answer}}]},
         {'text': 'Saved child completion delivered.'},
     ]))
     master, slave = pty.openpty()
@@ -171,8 +172,8 @@ def main():
         expect('Background inspection is waiting.', 'Turn complete', completed=1, terminal_completions=1)
         assert TAIL not in screen.text
         # Inspect the live sidebar job while the assignment is still running.
-        click_line(LABEL, sidebar=True)
-        expect('Assignment prompt', PROMPT)
+        click_line(CHILD_ID, sidebar=True)
+        expect('Assignment', PROMPT)
         save('running-assignment')
         send(b'\x1b')
         expect('Background inspection is waiting.', '\n>\n')
@@ -182,13 +183,14 @@ def main():
         state = history_state()
         assert len(state['finishes']) == 1, state
         finish_entry, finish = state['finishes'][0]
-        assert finish['easy'] is True and finish['persistent'] is False, finish
+        assert finish['easy'] is True and finish['independent'] is True, finish
+        assert finish['child_id'] == CHILD_ID and not {'persistent', 'label'} & finish.keys(), finish
         assert finish['answer_truncated'] is True and answer.startswith(finish['answer']), finish
         assert len(finish['answer'].encode()) <= 6144 and TAIL not in finish['answer']
         with sqlite3.connect(database) as db:
             saved = json.loads(db.execute('SELECT content_json FROM entries WHERE id=?',
                                           (finish['result_entry_id'],)).fetchone()[0])
-        assert saved['content'] == answer, 'Saved Markdown source was changed or clipped'
+        assert saved['calls'][0]['arguments']['answer'] == answer, 'Saved Markdown source was changed or clipped'
         child_turn = next(row for row in state['turns'] if row[0] == finish['child_turn_id'])
         def timestamp(milliseconds):
             seconds = datetime.fromtimestamp(milliseconds // 1000, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
@@ -196,7 +198,7 @@ def main():
             return seconds + fraction + 'Z'
         click_line('final answer ' + PREVIEW)
         expect('Final answer', 'D completion details', 'Agent details', finish['child_id'],
-               finish['child_turn_id'], finish['job_id'], 'Easy: true', 'Started:', 'Finished:', 'Elapsed:',
+               finish['child_turn_id'], finish['job_id'], 'Easy: true', 'Independent: true', 'Started:', 'Finished:', 'Elapsed:',
                timestamp(child_turn[3]), timestamp(child_turn[4]))
         assert 'unavailable' not in screen.text, 'Fresh assignment metadata is incomplete'
         save('mouse-answer-metadata')
@@ -239,7 +241,7 @@ def main():
             read_once()
         assert process.poll() == 0, f'TTC failed to exit cleanly: {process.poll()}'
         save('final')
-        print(f'PASS: live assignment prompt, saved Markdown beyond 8192-byte preview, '
+        print(f'PASS: live assignment prompt, saved Markdown beyond bounded preview, '
               f'IDs/time/easy metadata, mouse/keyboard activation, D details; artifacts: {root}')
     except BaseException:
         save()

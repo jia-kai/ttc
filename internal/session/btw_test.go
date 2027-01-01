@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -148,7 +149,16 @@ func TestBTWParallelFrozenPrefixReadOnlyAndCounters(t *testing.T) {
 	var parentCalls, asideCalls atomic.Int32
 	var parent llm.Request
 	var asidePrior llm.PreparedInput
-	r.Provider = &childProvider{estimate: estimateAssignmentTestPrefix, stream: func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
+	r.Provider = &childProvider{estimate: func(ctx context.Context, req llm.Request) (llm.InputEstimate, error) {
+		if strings.Contains(req.ConversationID, "/btw_") && asidePrior == nil {
+			// The fork restores the parent's native bytes under its own identity.
+			if req.Prefix == nil || !bytes.Equal(req.Prefix.NativeSequence().CloneBytes(), parent.Prepared.NativeSequence().CloneBytes()) {
+				t.Error("aside did not inherit the frozen native prefix")
+			}
+			asidePrior = req.Prefix
+		}
+		return estimateAssignmentTestPrefix(ctx, req)
+	}, stream: func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
 		cached, written, reasoning := 600, 100, 2
 		finish := func() error {
 			return emit(llm.StreamEvent{Kind: "completed", Usage: &llm.Usage{InputTokens: 1000, OutputTokens: 10, CachedInputTokens: &cached, CacheWriteTokens: &written, ReasoningOutputTokens: &reasoning}})
@@ -196,8 +206,8 @@ func TestBTWParallelFrozenPrefixReadOnlyAndCounters(t *testing.T) {
 				{ID: "write", Name: "write", Arguments: []byte(`{"path":"forbidden.txt","content":"bad"}`)},
 				{ID: "shell", Name: "shell", Arguments: []byte(`{"command":"touch forbidden-shell.txt"}`)},
 				{ID: "question", Name: "question", Arguments: []byte(`{"questions":[]}`)},
-				{ID: "spawn", Name: "subagent", Arguments: []byte(`{"persistent":true,"prompt":"bad","label":"bad"}`)},
-				{ID: "diff", Name: "child_diff", Arguments: []byte(`{"child_id":"main/child_test"}`)},
+				{ID: "spawn", Name: "subagent", Arguments: []byte(`{"action":"new","id":"sub:bad","assignment":"bad"}`)},
+				{ID: "diff", Name: "child_diff", Arguments: []byte(`{"child_id":"sub:test"}`)},
 				{ID: "read", Name: "read", Arguments: []byte(`{"path":"fixture.txt"}`)},
 			} {
 				if err := emit(llm.StreamEvent{Kind: "call", Call: &call}); err != nil {

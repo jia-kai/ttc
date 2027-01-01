@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"ttc/internal/llm"
 	"ttc/internal/prompts"
 )
 
@@ -20,19 +21,24 @@ type actorBoundary struct {
 	Tip     int64  `json:"source_tip"`
 }
 
+type actorHandoff struct {
+	actorBoundary
+	Replacement []llm.Message `json:"replacement,omitempty"`
+}
+
 // RecordActorPrefix records an aside's frozen admitted main-history prefix.
 // It does not change model input. The source cut must exist when recorded.
 func (s *Store) RecordActorPrefix(session, turn, actor, sourceSession string, sourceTip int64) error {
-	return s.recordActorBoundary(session, turn, actor, sourceSession, sourceTip, "actor_context_prefix")
+	return s.recordActorBoundary(session, turn, actor, sourceSession, sourceTip, "actor_context_prefix", nil)
 }
 
-// RecordActorCompaction records the frozen cut summarized by an isolated actor.
+// RecordActorCompaction atomically records a frozen cut and its replacement.
 // It leaves main history and undo ownership unchanged.
-func (s *Store) RecordActorCompaction(session, turn, actor, sourceSession string, sourceTip int64) error {
-	return s.recordActorBoundary(session, turn, actor, sourceSession, sourceTip, "actor_compacted")
+func (s *Store) RecordActorCompaction(session, turn, actor, sourceSession string, sourceTip int64, replacement []llm.Message) error {
+	return s.recordActorBoundary(session, turn, actor, sourceSession, sourceTip, "actor_compacted", replacement)
 }
 
-func (s *Store) recordActorBoundary(session, turn, actor, sourceSession string, sourceTip int64, kind string) error {
+func (s *Store) recordActorBoundary(session, turn, actor, sourceSession string, sourceTip int64, kind string, replacement []llm.Message) error {
 	if strings.TrimSpace(actor) == "" || actor == "main" {
 		return errors.New(prompts.HistoryActorBoundary)
 	}
@@ -52,19 +58,19 @@ func (s *Store) recordActorBoundary(session, turn, actor, sourceSession string, 
 			return errors.New(prompts.HistoryTranscriptTip)
 		}
 		if kind == "actor_compacted" {
-			entries, err := selectedActorEntries(context.Background(), tx, sourceSession, actor, sourceTip, false)
-			if err != nil {
+			// Check ownership without materializing the whole transcript (or
+			// previous handoffs) inside the write transaction.
+			var found bool
+			if err := tx.QueryRow(conversationAncestry+`SELECT EXISTS(
+				SELECT 1 FROM ancestry a CROSS JOIN entries e WHERE e.id=a.id
+				AND e.actor_id=? AND e.kind IN ('message','tool_call','tool_result'))`, sourceTip, actor).Scan(&found); err != nil {
 				return err
-			}
-			found := false
-			for _, e := range entries {
-				found = found || (e.Actor == actor && (e.Kind == "message" || e.Kind == "tool_call" || e.Kind == "tool_result"))
 			}
 			if !found {
 				return errors.New(prompts.HistoryTranscriptTip)
 			}
 		}
-		data, err := json.Marshal(actorBoundary{kind, sourceSession, sourceTip})
+		data, err := json.Marshal(actorHandoff{actorBoundary{kind, sourceSession, sourceTip}, replacement})
 		if err != nil {
 			return err
 		}

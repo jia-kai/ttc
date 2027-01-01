@@ -150,10 +150,12 @@ func (s *Store) exportTextWith(ctx context.Context, q historyReader, entry Entry
 		if err != nil {
 			return "", err
 		}
+		// Only legacy foreground launches carried an answer in the tool result.
 		var call struct {
-			Background bool `json:"background"`
+			Background bool   `json:"background"`
+			Action     string `json:"action"`
 		}
-		if json.Unmarshal([]byte(subagentCall), &call) == nil && call.Background {
+		if json.Unmarshal([]byte(subagentCall), &call) == nil && (call.Action != "" || call.Background) {
 			return "", nil
 		}
 	}
@@ -202,6 +204,13 @@ func (s *Store) exportTextWith(ctx context.Context, q historyReader, entry Entry
 				if err := json.Unmarshal([]byte(message.Content), &completion); err != nil {
 					return "", err
 				}
+			}
+			var report sql.NullString
+			if err := q.QueryRow(`SELECT `+finishAnswerSQL+` FROM entries e WHERE id=?`, response).Scan(&report); err != nil {
+				return "", err
+			}
+			if report.Valid {
+				return completion.text(report.String), nil
 			}
 			child, err := entryWith(q, response)
 			if err != nil {

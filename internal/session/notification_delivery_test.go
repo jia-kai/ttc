@@ -42,7 +42,7 @@ func noticeString(t *testing.T, fields map[string]json.RawMessage, key string) s
 func TestNoticeByteLimitPreservesAnswerAndFailureEvidence(t *testing.T) {
 	answer := strings.Repeat("界\"\n<<<ttc-123 ", 2000)
 	_, fields := boundedNoticeFixture(t, map[string]any{
-		"type": "child_turn_finished", "child_id": "main/child_123", "job_id": "job_1",
+		"type": "child_turn_finished", "child_id": "sub:123", "job_id": "job_1",
 		"assignment_status": "failed", "result_entry_id": 9007199254740993,
 		"answer": answer, "answer_truncated": true, "warning": "Partial work; inspect artifacts.",
 		"error": "test failure", "transcript_path": "/tmp/failure.md", "event_seq": 42,
@@ -82,7 +82,7 @@ func TestNoticeStreamsShareOneBudgetAndRedistribute(t *testing.T) {
 
 func TestNoticeProjectionDoesNotChargeJSONEscaping(t *testing.T) {
 	answer := strings.Repeat("\"\\\n", 1400)
-	_, fields := boundedNoticeFixture(t, map[string]any{"type": "child_turn_finished", "answer": answer, "child_id": "main/child_1"})
+	_, fields := boundedNoticeFixture(t, map[string]any{"type": "child_turn_finished", "answer": answer, "child_id": "sub:1"})
 	if noticeString(t, fields, "answer") != answer || fields["delivery_truncated"] != nil {
 		t.Fatal("JSON escaping consumed raw-text delivery allowance")
 	}
@@ -90,7 +90,7 @@ func TestNoticeProjectionDoesNotChargeJSONEscaping(t *testing.T) {
 
 func TestNoticeShortAnswerDoesNotUseHalfTokenBudget(t *testing.T) {
 	answer := strings.Repeat("a", 3500)
-	_, fields := boundedNoticeFixture(t, map[string]any{"type": "child_turn_finished", "answer": answer, "child_id": "main/child_1"})
+	_, fields := boundedNoticeFixture(t, map[string]any{"type": "child_turn_finished", "answer": answer, "child_id": "sub:1"})
 	if noticeString(t, fields, "answer") != answer || fields["output_omitted"] != nil {
 		t.Fatal("modest answer was needlessly omitted")
 	}

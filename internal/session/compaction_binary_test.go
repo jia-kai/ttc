@@ -115,7 +115,10 @@ func TestCompactionPreservesUnreadBinaryCycle(t *testing.T) {
 							result, err = r.Store.Messages(r.Current())
 						}
 					} else {
-						id := "main/" + actor + "_binary"
+						id := "sub:binary"
+						if actor == "btw" {
+							id = "main/btw_binary"
+						}
 						turn, e := r.Store.BeginChildTurn(before, id, r.CurrentSelection())
 						if e != nil {
 							t.Fatal(e)

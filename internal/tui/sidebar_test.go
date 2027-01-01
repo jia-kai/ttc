@@ -76,7 +76,7 @@ func TestSidebarJobMarqueeRefreshPrefixAndClickIdentity(t *testing.T) {
 	b := newSidebar()
 	js := []jobs.Snapshot{
 		{ID: "shell-id", Kind: "shell", Label: "abcdefghijklmnopqrstuvwxyz-tail"},
-		{ID: "agent-id", Kind: "subagent", Easy: true, Label: "ABCDEFGHIJKLMNOPQRSTUVWXYZ-tail"},
+		{ID: "agent-id", Kind: "subagent", Easy: true, Owner: "sub:ABCDEFGHIJKLMNOPQRSTUVWXYZ-tail"},
 		{ID: "short-id", Kind: "shell", Label: "short"},
 	}
 	b.update(session.ContextUsage{}, js, nil)
@@ -84,9 +84,10 @@ func TestSidebarJobMarqueeRefreshPrefixAndClickIdentity(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	b.drawAt(s, at)
 	section := &b.sections[1]
+	identities := []string{js[0].Label, js[1].Owner}
 	for i, prefix := range []string{"shell (?) · ", "agent* (?) · "} {
 		got := sidebarScreenText(s, b.left+1, section.top+1+i, b.width-2)
-		want := prefix + js[i].Label[:b.width-2-len([]rune(prefix))]
+		want := prefix + identities[i][:b.width-2-len([]rune(prefix))]
 		if got != want {
 			t.Fatalf("initial row %d: %q, want %q", i, got, want)
 		}
@@ -100,7 +101,7 @@ func TestSidebarJobMarqueeRefreshPrefixAndClickIdentity(t *testing.T) {
 	}
 	for i, prefix := range []string{"shell (?) · ", "agent* (?) · "} {
 		got := sidebarScreenText(s, b.left+1, section.top+1+i, b.width-2)
-		want := prefix + js[i].Label[1:1+b.width-2-len([]rune(prefix))]
+		want := prefix + identities[i][1:1+b.width-2-len([]rune(prefix))]
 		if got != want {
 			t.Fatalf("moving row %d: %q, want %q", i, got, want)
 		}

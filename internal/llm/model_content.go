@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+	"ttc/internal/agentid"
 	"ttc/internal/prompts"
 )
 
@@ -33,25 +35,7 @@ func (m Message) projectContent(forModel bool) (string, error) {
 			return modelText("steer", m.Content), nil
 		}
 	case TypeChildGuidance:
-		var guidance struct {
-			Message       *string  `json:"message"`
-			JobReadGrants []string `json:"job_read_grants"`
-		}
-		if err := json.Unmarshal([]byte(m.Content), &guidance); err != nil {
-			return "", fmt.Errorf(prompts.LLMInvalidChildSteer, err)
-		}
-		if guidance.Message == nil {
-			return "", fmt.Errorf(prompts.LLMChildSteerMissingMessage)
-		}
-		text := modelText("steer", *guidance.Message)
-		if len(guidance.JobReadGrants) != 0 {
-			notice, err := NewJobReadGrantNotice(guidance.JobReadGrants).ModelContent()
-			if err != nil {
-				return "", err
-			}
-			text += "\n\n" + notice
-		}
-		return text, nil
+		return m.agentMessageContent()
 	case TypeRuntimeContext:
 		fields, err := modelObject(m.Content)
 		if err != nil {
@@ -80,6 +64,9 @@ func (m Message) projectContent(forModel bool) (string, error) {
 			// event object. It remains data inside a structured notification.
 			return FormatModelPayload(ModelPayload{Metadata: PayloadMetadata{Kind: "runtime_notification", Field: "event"}, Text: m.Content})
 		}
+		if string(fields["type"]) == `"child_message"` {
+			return m.agentMessageContent()
+		}
 		delete(fields, "message_type")
 		var outputOmitted bool
 		_ = json.Unmarshal(fields["output_omitted"], &outputOmitted)
@@ -95,6 +82,54 @@ func (m Message) projectContent(forModel bool) (string, error) {
 		return modelText("runtime_instruction", m.Content), nil
 	}
 	return m.Content, nil
+}
+
+// Escape authored delimiters, not the trusted envelope or read-grant notice.
+// An untrusted sibling must not be able to end its own block and open a root
+// block. Messages without a sender are historical parent steering records.
+func (m Message) agentMessageContent() (string, error) {
+	var payload struct {
+		From          string   `json:"from"`
+		Message       *string  `json:"message"`
+		JobReadGrants []string `json:"job_read_grants"`
+	}
+	if err := json.Unmarshal([]byte(m.Content), &payload); err != nil {
+		return "", fmt.Errorf(prompts.LLMInvalidAgentMessage, err)
+	}
+	if payload.Message == nil {
+		return "", fmt.Errorf(prompts.LLMAgentMessageMissingText)
+	}
+	if agentid.Valid(payload.From) && len(payload.JobReadGrants) == 0 {
+		marker := "sibling_message"
+		if m.Type == TypeRuntimeNotification {
+			marker = "child_message"
+		}
+		return modelText(marker, "From: "+payload.From+"\n\n"+escapeAgentText(*payload.Message)), nil
+	}
+	if m.Type != TypeChildGuidance || (payload.From != "root" && payload.From != "") {
+		return "", fmt.Errorf(prompts.LLMInvalidMessageSender)
+	}
+	marker, body := "steer", *payload.Message
+	if payload.From == "root" {
+		marker, body = "root_message", escapeAgentText(body)
+	}
+	text := modelText(marker, body)
+	if len(payload.JobReadGrants) > 0 {
+		notice, err := NewJobReadGrantNotice(payload.JobReadGrants).ModelContent()
+		if err != nil {
+			return "", err
+		}
+		text += "\n\n" + notice
+	}
+	return text, nil
+}
+
+// Escape only tag openers. Each two-byte match grows to five bytes, so even
+// a full 2 KiB child report fits the 6 KiB notification budget with its header.
+var agentTagOpener = regexp.MustCompile(`<([a-zA-Z_!/?])`)
+
+func escapeAgentText(body string) string {
+	return agentTagOpener.ReplaceAllString(body, `&lt;$1`)
 }
 
 // NewJobReadGrantNotice records read-access metadata separately from task prose.

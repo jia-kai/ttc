@@ -1,6 +1,6 @@
 # Job data model
 
-A job ID names work in one runtime. It supports two independent lookups:
+A job ID names work in a session. It supports two runtime-local lookups:
 
 - **Metadata:** What ran, who owns it, and has its result been acknowledged?
   Listing, control and new waits use this lookup.
@@ -13,17 +13,16 @@ when capture pressure has already discarded some or all of its output.
 
 ## Identity and execution
 
-One manager serves main and all children. It assigns `j-<runtime>-<counter>` IDs
-at successful registration. The runtime prefix is random and the local hex
-counter has no gaps. Main can distinguish an expired metadata ID from one never
-issued here without storing tombstones. Children receive the same error for
-missing and inaccessible IDs.
+All actors share a durable session-wide sequence. IDs use `j-` followed by the
+counter in lowercase hexadecimal, for example `j-1a`. Loading history continues
+the sequence, not the work. Children receive the same error for missing and
+inaccessible IDs.
 
-| Work                                 | Admission                                        | Completion                  |
-| ------------------------------------ | ------------------------------------------------ | --------------------------- |
-| Shell, language server, tmux watcher | 32 running slots shared across actors            | Exit or end of observation  |
-| Coding child, aside                  | 16 shared session slots, including idle children | End of assignment or aside  |
-| Grep, frozen listing                 | Synchronous tool; no worker slot                 | Registered already complete |
+| Work                                 | Admission                                 | Completion                  |
+| ------------------------------------ | ----------------------------------------- | --------------------------- |
+| Shell, language server, tmux watcher | 32 running slots shared across actors     | Exit or end of observation  |
+| Coding child, aside                  | 16 active assignments and asides combined | End of assignment or aside  |
+| Grep, frozen listing                 | Synchronous tool; no worker slot          | Registered already complete |
 
 `shell` (including LSP), `tmux_run` and `tmux_run_reattach` reserve worker slots
 through one FIFO queue across all actors, before any external launch.
@@ -73,7 +72,9 @@ either lookup. Acknowledgement can come from:
   controls. Paging the snapshot reads only the snapshot.
 - `job_mark_read` for results the controller chooses to skip. Explicit IDs must
   all be valid, controlled and finished. `ids="*"` acknowledges finished jobs
-  owned by the caller or its idle or closed descendants.
+  owned by the caller or its inactive descendants.
+- Successful `finish_assignment` acknowledges the child's remaining unread
+  results rather than transferring reminders to root.
 
 Tool execution supplies a receipt for the output it prepared. The session
 applies that receipt only after committing the delivery. A size-limit notice
@@ -82,11 +83,10 @@ when admitted to a request. Queuing, UI inspection, listing and waiting do not
 acknowledge results.
 
 When older unread results exist, the next ordinary model request can include a
-developer reminder with up to 16 of the oldest IDs for that recipient. A
-retained child handles its own work. Main handles assignment results, asides and
-jobs left by closed children. Reminders do not wake an agent and are limited to
-one per recipient per five minutes of runtime, counted from successful request
-admission.
+developer reminder with up to 16 of the oldest IDs for that recipient. A running
+child handles its own work. Root handles assignment results and asides.
+Reminders do not wake an agent and are limited to one per recipient per five
+minutes of runtime, counted from successful request admission.
 
 ## Content and resource lifetime
 

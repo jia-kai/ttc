@@ -11,15 +11,33 @@ import (
 	"ttc/internal/prompts"
 )
 
-// ChildView is copied live metadata for one reusable coding context.
+// ChildView describes one durable coding context. Peers see only ID.
 type ChildView struct {
 	ID               string `json:"child_id"`
-	Label            string `json:"label,omitempty"`
+	Independent      bool   `json:"independent,omitempty"`
 	Easy             bool   `json:"easy,omitempty"`    // Creation-time routing request, including fallback.
-	ChildState       string `json:"child_state"`       // Context lifecycle: running, idle or closed at observation.
-	AssignmentStatus string `json:"assignment_status"` // Current or latest assignment: running, completed, failed or cancelled.
+	ChildState       string `json:"child_state"`       // Running or idle, regardless of cache residency.
+	AssignmentStatus string `json:"assignment_status"` // Current or latest assignment outcome.
 	TurnID           string `json:"child_turn_id"`
 	JobID            string `json:"job_id"`
+}
+
+// SplitChildViews separates visible peer IDs from the caller's full inventory.
+// The caller supplies an already permission-filtered snapshot.
+func SplitChildViews(actor string, views []ChildView) (children []ChildView, siblings []string) {
+	siblings = []string{}
+	if actor == "main" {
+		return views, siblings
+	}
+	children = []ChildView{}
+	for _, v := range views {
+		if v.ID == actor {
+			children = append(children, v)
+		} else {
+			siblings = append(siblings, v.ID)
+		}
+	}
+	return children, siblings
 }
 
 // ChildController supplies optional coding-child ownership to job tools.
@@ -80,8 +98,12 @@ func addJobList(r *Registry, m *jobs.Manager, children ChildController) {
 			result["list_job_id"] = listed.ListJobID
 		}
 		if children != nil && (a.Kind == "" || a.Kind == "subagent") {
+			inventory, siblings := SplitChildViews(x.Actor, children.ChildViews(x.Actor))
+			if x.Actor != "main" && opts.IDs == nil && opts.EffectiveState() != "unread" {
+				result["siblings"] = siblings
+			}
 			views := []ChildView{}
-			for _, child := range children.ChildViews(x.Actor) {
+			for _, child := range inventory {
 				if _, selected := opts.IDs[child.JobID]; opts.IDs != nil && !selected {
 					continue
 				}

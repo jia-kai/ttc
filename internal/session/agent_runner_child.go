@@ -2,12 +2,14 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"io"
+	"fmt"
 	"strings"
 
 	"ttc/internal/llm"
 	"ttc/internal/prompts"
+	"ttc/internal/tool"
 )
 
 // assignmentAgentContext owns a private transcript, request-context cursor and
@@ -75,28 +77,23 @@ func (*assignmentAgentContext) observe(int64, llm.Selection, *llm.Usage, bool) {
 type assignmentAgentPolicy struct {
 	runtime *Runtime
 	context *assignmentAgentContext
+	entry   int64 // Assistant entry containing the current tool intents.
 }
 
 func (p *assignmentAgentPolicy) stage(reply llm.Message) {
 	task, r := p.context.task, p.runtime
-	if task.child == nil {
-		return
-	}
 	r.coordinator.childMu.Lock()
 	defer r.coordinator.childMu.Unlock()
 	if strings.TrimSpace(reply.Content) != "" {
 		task.assignment.answer, task.assignment.truncated = childAnswer(reply.Content)
 		task.assignment.result = 0
-		task.assignment.inheritedAnswer = false
 	}
 	task.assignment.pending = &reply
 }
 
 func (p *assignmentAgentPolicy) committed(reply llm.Message, entry int64) {
+	p.entry = entry
 	task, r := p.context.task, p.runtime
-	if task.child == nil {
-		return
-	}
 	r.coordinator.childMu.Lock()
 	defer r.coordinator.childMu.Unlock()
 	if strings.TrimSpace(reply.Content) != "" {
@@ -105,47 +102,86 @@ func (p *assignmentAgentPolicy) committed(reply llm.Message, entry int64) {
 	task.assignment.pending = nil
 }
 
-func (p *assignmentAgentPolicy) complete(_ llm.Selection, reply llm.Message) (bool, error) {
+func (p *assignmentAgentPolicy) complete(_ llm.Selection, reply llm.Message) (agentDecision, error) {
 	task, r := p.context.task, p.runtime
-	if len(reply.Calls) != 0 {
-		return false, nil
+	if len(reply.Calls) == 0 {
+		return agentDecision{correction: prompts.ChildFinishRequired}, nil
 	}
-	if task.child != nil {
-		// Final output and parent guidance arbitrate on the same admission gate.
-		// Resource scopes remain open until finishChild joins them, before notice.
-		r.orderMu.Lock()
-		pending := len(task.assignment.queued) != 0 || task.assignment.runtimeNotices.len() != 0
-		if !pending {
-			task.assignment.accepting = false
+	if len(reply.Calls) != 1 || reply.Calls[0].Name != "finish_assignment" {
+		return agentDecision{}, nil
+	}
+	// Only successful finish_assignment closes the gate while the runner is live.
+	r.orderMu.Lock()
+	accepted := !task.assignment.accepting
+	r.orderMu.Unlock()
+	if !accepted {
+		return agentDecision{}, nil
+	}
+	// Reuse the committed call for the unabridged job output. Only the
+	// bounded handoff needs to live on the assignment.
+	var args finishAssignmentArgs
+	if err := json.Unmarshal(reply.Calls[0].Arguments, &args); err != nil {
+		return agentDecision{}, err
+	}
+	r.coordinator.childMu.Lock()
+	task.assignment.answer, task.assignment.truncated = childAnswer(args.Answer)
+	task.assignment.result = p.entry
+	task.child.messages, task.child.cursor, task.child.prefix = p.context.messages, p.context.cursor, p.context.prefix
+	p.context.prefix.Reset()
+	r.coordinator.childMu.Unlock()
+	return agentDecision{done: true, output: args.Answer}, nil
+}
+
+type finishAssignmentArgs struct {
+	Answer string `json:"answer"`
+}
+
+func (r *Runtime) addFinishAssignmentTool(registry *tool.Registry, actor string) {
+	tool.Register(registry, "finish_assignment", prompts.ToolDescription("finish_assignment"), map[string]any{
+		"answer": tool.Property("string"),
+	}, []string{"answer"}, func(a finishAssignmentArgs) error {
+		return tool.Required("answer", a.Answer)
+	}, func(ctx context.Context, x tool.Execution, _ finishAssignmentArgs) (any, error) {
+		if x.Actor != actor || actor == "main" {
+			return nil, tool.Fail("ownership", prompts.ChildFinishInactive)
 		}
-		r.orderMu.Unlock()
-		if pending {
-			return false, nil
-		}
-		if strings.TrimSpace(reply.Content) == "" {
-			return false, errors.New(prompts.ChildCompletedWithoutText)
+		// A sole call cannot race another launch by this assignment. Jobs may
+		// finish during the check, but cannot become running again.
+		if id := r.jobs().RunningFinite(actor); id != "" {
+			return nil, tool.Fail("running_jobs", fmt.Sprintf(prompts.ChildFinishRunning, id))
 		}
 		r.coordinator.childMu.Lock()
-		task.child.messages, task.child.cursor = p.context.messages, p.context.cursor
-		if task.assignment.persistent {
-			task.child.prefix = p.context.prefix
-			p.context.prefix.Reset()
+		defer r.coordinator.childMu.Unlock()
+		r.orderMu.Lock()
+		defer r.orderMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		r.coordinator.childMu.Unlock()
-	}
-	return true, nil
+		child := r.messageChildLocked(actor)
+		if child == nil {
+			return nil, tool.Fail("assignment_inactive", prompts.ChildFinishInactive)
+		}
+		assignment := child.assignment
+		// Send and finish arbitrate on the same gate: messages queued first
+		// get a new admission; later sends see the assignment as inactive.
+		if len(assignment.queued) != 0 || assignment.runtimeNotices.messageFailures != 0 {
+			return nil, tool.Fail("pending_messages", prompts.ChildFinishPending)
+		}
+		assignment.accepting = false
+		return nil, nil
+	})
+	registry.SetProjector("finish_assignment", func(p tool.Projection) string { return p.FieldsText("ok") })
 }
 
 // Aside output stays private until its final successful response; tool-cycle
 // text and interrupted attempts must not leak into the answer buffer.
-type asideAgentPolicy struct{ stdout io.Writer }
+type asideAgentPolicy struct{}
 
 func (*asideAgentPolicy) stage(llm.Message)            {}
 func (*asideAgentPolicy) committed(llm.Message, int64) {}
-func (p *asideAgentPolicy) complete(_ llm.Selection, reply llm.Message) (bool, error) {
+func (p *asideAgentPolicy) complete(_ llm.Selection, reply llm.Message) (agentDecision, error) {
 	if len(reply.Calls) != 0 {
-		return false, nil
+		return agentDecision{}, nil
 	}
-	_, err := io.WriteString(p.stdout, reply.Content)
-	return true, err
+	return agentDecision{done: true, output: reply.Content}, nil
 }

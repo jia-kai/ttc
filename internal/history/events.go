@@ -28,9 +28,6 @@ type Admission struct {
 	SteerEntries  []CommittedMessage
 	AsideEntry    *CommittedMessage // First /btw question, committed after the aside baseline.
 	Messages      []llm.Message
-	// Notifications are committed parent delivery reports, ready for in-memory
-	// publication after admission succeeds. Failure returns no committed reports.
-	Notifications []llm.Message
 }
 
 // requestInputMetadata describes an admitted input without duplicating its
@@ -53,6 +50,8 @@ type RequestAdmission struct {
 	// Checkpoint is optional main-only input accounting, committed atomically
 	// with the request after validation.
 	Checkpoint *llm.TokenCheckpoint
+	// NativePrefix is the admitted preparation, if the provider encodes native input.
+	NativePrefix llm.LivePrefix
 	// Context is an optional nonempty runtime-context message. Admission copies
 	// it and assigns the committed request ID without changing the caller's value.
 	Context *llm.Message
@@ -105,7 +104,17 @@ func (s *Store) AdmitRequest(input RequestAdmission) (v Admission, err error) {
 	if err != nil {
 		return v, err
 	}
+	// Stage large artifacts before opening the history write transaction.
+	// A failed transaction leaves only unreachable, collectable objects.
+	generation := s.gcGeneration.Load()
+	marker, err := s.prepareAdmissionMarker(input.NativePrefix)
+	if err != nil {
+		return v, err
+	}
 	err = s.transact(func(tx *sql.Tx) error {
+		if marker.Prefix != nil && generation != s.gcGeneration.Load() {
+			return ErrBoundaryBaseChanged
+		}
 		// Only compaction continues live event ownership. Manual loads have no
 		// predecessor and must never acknowledge their source runtime's events.
 		const ancestors = `WITH RECURSIVE ancestors(id,predecessor_id) AS (
@@ -214,7 +223,12 @@ func (s *Store) AdmitRequest(input RequestAdmission) (v Admission, err error) {
 			question.InputTimeMS = committed.CreatedMS
 			v.Messages = append(v.Messages, question)
 		}
-		v.EntryTip, err = appendTx(tx, session, turn, actor, "status", "", false, json.RawMessage(fmt.Sprintf(`{"type":"request_admitted","request_id":%d,"event_cutoff":%d}`, v.RequestID, v.Cutoff)), 0)
+		marker.Request, marker.Cutoff = v.RequestID, v.Cutoff
+		entry, err := json.Marshal(marker)
+		if err != nil {
+			return err
+		}
+		v.EntryTip, err = appendTx(tx, session, turn, actor, "status", "", false, entry, 0)
 		if err != nil {
 			return err
 		}
@@ -289,25 +303,6 @@ func (s *Store) AdmitRequest(input RequestAdmission) (v Admission, err error) {
 				if source.ChildID != actor || source.TurnID != turn || source.JobID == "" {
 					return errors.New(prompts.ChildMessageEvidenceTarget)
 				}
-				body := map[string]any{"type": "child_steer_delivered", "child_id": actor, "child_turn_id": turn, "job_id": source.JobID, "message_event_seq": notice.EventSeq, "request_id": v.RequestID}
-				content, err := json.Marshal(body)
-				if err != nil {
-					return err
-				}
-				record, err := json.Marshal(map[string]any{"type": "runtime_event", "body": json.RawMessage(content)})
-				if err != nil {
-					return err
-				}
-				id, err := appendTx(tx, session, "", "main", "status", "", false, record, 0)
-				if err != nil {
-					return err
-				}
-				body["event_seq"] = id
-				content, err = json.Marshal(body)
-				if err != nil {
-					return err
-				}
-				v.Notifications = append(v.Notifications, llm.Message{Type: llm.TypeRuntimeNotification, EventSeq: id, Content: string(content)})
 			}
 		}
 		return tx.QueryRow("SELECT coalesce(active_entry_id,0) FROM sessions WHERE id=?", session).Scan(&v.EntryTip)

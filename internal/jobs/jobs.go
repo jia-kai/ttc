@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os/exec"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -80,18 +79,21 @@ type Manager struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 	jobs          map[string]*job
-	prefix        string          // Random namespace for this runtime's handles.
-	sequence      uint64          // Highest successfully registered ID; guarded by mu.
+	sequence      uint64          // Highest registered ID in this generation, guarded by mu.
+	issued        []sequenceRange // Contiguous runs, excluding IDs issued by other forks.
 	reserved      int             // Granted tickets not yet transferred to workers.
 	waiters       list.List       // FIFO of *reservation, protected by mu.
 	active        map[string]*job // Running subset of jobs; independent of unread history size.
 	recent        [recentCompletions]*job
 	nextRecent    int
-	overflow      list.List      // Older unread jobs in completion order; never includes running jobs.
-	unreadByOwner map[string]int // Overflow counts by result owner, before child closure routing.
+	unreadByOwner map[string]*list.List // Older unread jobs in completion order per result owner.
 	content       contentCache
 	scopes        map[string]*managed.Scope
 	closed        bool
+	// NextSequence durably allocates the next session-wide job number. Set
+	// before launching jobs; nil uses a private sequence. Called under mu,
+	// so it must not acquire runtime locks or call back into the manager.
+	NextSequence func() (uint64, error)
 	// Notify delivers background completions outside the manager lock. Set before
 	// launching jobs; it must not synchronously stop or join the job being notified.
 	Notify func(Snapshot)
@@ -106,9 +108,9 @@ type Manager struct {
 func New(ctx context.Context, notify func(Snapshot)) *Manager {
 	ctx, cancel := context.WithCancel(ctx)
 	return &Manager{
-		ctx: ctx, cancel: cancel, Notify: notify, prefix: runtimePrefix(),
+		ctx: ctx, cancel: cancel, Notify: notify,
 		jobs: make(map[string]*job), active: make(map[string]*job),
-		unreadByOwner: make(map[string]int),
+		unreadByOwner: make(map[string]*list.List),
 		content:       contentCache{grants: make(map[string]map[string]struct{})}, scopes: make(map[string]*managed.Scope),
 		pool: capture.NewPool(capture.SharedLimit), grepScans: make(chan struct{}, 2),
 	}
@@ -160,7 +162,7 @@ func (m *Manager) canReadLocked(actor string, j *job) bool {
 }
 
 func allowed(owner, jobOwner string) bool {
-	return owner == "main" || owner == jobOwner || strings.HasPrefix(jobOwner, owner+"/")
+	return owner == "main" || owner == jobOwner
 }
 
 // View rejects stale or unrelated handles and returns a copy.
@@ -265,7 +267,6 @@ func (m *Manager) Close() {
 	clear(m.content.grants)
 	m.content.mu.Unlock()
 	clear(m.recent[:])
-	m.overflow.Init()
 	clear(m.unreadByOwner)
 	m.pool.Clear()
 	m.mu.Unlock()

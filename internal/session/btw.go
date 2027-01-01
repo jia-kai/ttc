@@ -94,7 +94,7 @@ func (r *Runtime) startBTW(question string) (string, error) {
 	task := childTask{actor: actor, turn: turn, prompt: question, input: input, tools: tools, aside: true}
 	manager := r.jobs()
 	if r.childSlotsFullLocked() {
-		return "", fmt.Errorf("all %d child slots are occupied; close an idle child with job_stop or wait for a running aside to finish", maxChildSlots)
+		return "", fmt.Errorf("all %d execution slots are occupied; wait for an assignment or aside to finish", maxChildSlots)
 	}
 	if err := r.Store.RecordActorPrefix(sessionID, turn, actor, prefixSession, prefixTip); err != nil {
 		return "", err

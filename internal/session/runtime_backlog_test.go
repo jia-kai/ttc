@@ -31,12 +31,12 @@ func TestChildRuntimeBacklogBatchesAndAcknowledgesEverySource(t *testing.T) {
 					event["signal"] = "SIGTERM"
 				}
 				body, _ := json.Marshal(event)
-				if err := r.queueActorNotificationLocked(request.ConversationID, string(body)); err != nil {
+				if err := r.queueActorNotificationLocked("sub:backlog", string(body)); err != nil {
 					r.orderMu.Unlock()
 					return err
 				}
 			}
-			assignment := r.actorAssignments[request.ConversationID]
+			assignment := r.actorAssignments["sub:backlog"]
 			if len(assignment.queued) != 0 || assignment.queuedTokens != 0 {
 				t.Error("runtime activity consumed parent guidance budget")
 			}
@@ -65,12 +65,15 @@ func TestChildRuntimeBacklogBatchesAndAcknowledgesEverySource(t *testing.T) {
 				t.Error("oversized source did not become a compact reference")
 			}
 		}
-		return emit(llm.StreamEvent{Kind: "text", Text: "Batch received"})
+		if len(noticeSequences(request.Messages)) < 40 {
+			return emit(llm.StreamEvent{Kind: "call", Call: &llm.ToolCall{ID: fmt.Sprintf("drain_%d", step), Name: "await", Arguments: []byte(`{"deadline_seconds":1}`)}})
+		}
+		return emitFinish(emit, "Batch received")
 	}}
-	_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"persistent":false,"prompt":"drain events","label":"backlog child"}`)}})
-	result := childInvocation(t, r, ids[0], `{"persistent":false,"prompt":"drain events","label":"backlog child"}`)
-	if result["ok"] != true || result["assignment_status"] != "completed" {
-		t.Fatal(result)
+	_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"action":"new","id":"sub:backlog","assignment":"drain events"}`)}})
+	result := childInvocation(t, r, ids[0], `{"action":"new","id":"sub:backlog","assignment":"drain events"}`)
+	if done := waitChild(t, r, result); done["assignment_status"] != "completed" {
+		t.Fatal(done)
 	}
 	if step < 3 {
 		t.Fatal("backlog was not admitted in bounded batches", step)

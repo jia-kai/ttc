@@ -35,13 +35,12 @@ pending input survive either handoff.
   or automatic compaction. Try `/compact [focus]` or a larger-context model.
   `/btw` bypasses capacity checks and automatic compaction; provider rejection
   appears in its result.
-- Loading a writable session can invalidate measured prefixes because inherited
-  runtime messages are omitted. If a user message starts the first turn after
-  load, its first request still prepares and estimates input but skips the local
-  capacity check. Automatic recovery keeps normal checks. Committing admission
-  consumes this exception even if the provider rejects the request. Later
-  requests, including tool follow-ups, use normal checks. A history reset or
-  successful compaction also clears the exception.
+- If a user message starts the first turn after load, its first request still
+  prepares and estimates input but skips the local capacity check. Automatic
+  recovery keeps normal checks. Committing admission consumes this exception
+  even if the provider rejects the request. Later requests, including tool
+  follow-ups, use normal checks. A history reset or successful compaction also
+  clears the exception.
 - `/force-compact [focus]` is an explicit idle main-actor command that bypasses
   only the estimated summary input-size check. It uses the same structured
   request and cache identity as `/compact`; automatic and child compaction keep
@@ -176,8 +175,8 @@ pending input survive either handoff.
 - Other summary/invariant/persistence failures invalidate affected context.
   Persist main failure and block the live process even if that write fails;
   cancel jobs/timers/interactions. History remains inspectable/exportable. Start
-  or load another usable session; reloading does not clear failure. Failed
-  children close without invalidating main.
+  or load another usable session; reloading does not clear failure. Failed child
+  assignments end without invalidating main.
 - Failed handoff never switches/freezes main history. Child failure/cancellation
   still captures eager immutable diagnostic transcripts; these are not
   compaction archives. Startup leaves execution records untouched; manual
@@ -201,14 +200,14 @@ pending input survive either handoff.
 - Recovery creates fresh notification events in the loaded session in commit
   order, with `recovered_from_event_seq` identifying historical notifications.
   History returns pending-event data; session applies the same model-facing
-  projection as live notifications, without restoring live child handles.
-  Recovery only delivers supported notification types. It does not acknowledge
-  or modify the source session, include sibling branches, replay delivered
-  events, or duplicate child answers carried by retained main tool results.
-  Repeated undelivered timer firings coalesce to the latest firing. Recovered
-  messages survive another load before delivery.
+  projection as live notifications, without restarting assignments. Recovery
+  only delivers supported notification types. It does not acknowledge or modify
+  the source session, include sibling branches, replay delivered events, or
+  duplicate child answers carried by retained main tool results. Repeated
+  undelivered timer firings coalesce to the latest firing. Recovered messages
+  survive another load before delivery.
 - Delivered means admitted to a coding request, even if that request later fails
   or is interrupted; recovery does not replay those messages.
-- Loading does not restore files, jobs, children, timers or pending
-  interactions. Unadmitted human input cannot be recovered from a killed
-  process.
+- Loading restores resumable child conversations, not files, jobs, active
+  assignments, timers or pending interactions. Unadmitted human input cannot be
+  recovered from a killed process.

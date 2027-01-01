@@ -7,7 +7,9 @@ import (
 	"fmt"
 
 	"ttc/internal/cas"
+	"ttc/internal/history/capture"
 	"ttc/internal/llm"
+	"ttc/internal/messagestream"
 	"ttc/internal/render"
 )
 
@@ -48,6 +50,25 @@ func (s *Store) PrepareBoundary(session string, request int64, event llm.Boundar
 	if err := s.db.QueryRow(boundaryOwner, session, request, session).Scan(&p.actor, &p.purpose, new(string), new(int64), &tip); err != nil {
 		return p, fmt.Errorf("check boundary request ownership: %w", err)
 	}
+	if event.Direction == "request" && p.purpose == "coding" {
+		// The raw request normally matches admission exactly. Verify this before
+		// sharing its manifest: retries and other providers may change the body.
+		var id string
+		err := s.db.QueryRow(`SELECT coalesce(json_extract(e.content_json,'$.native_manifest'),'')
+ FROM model_requests r LEFT JOIN entries e ON e.id=r.admission_entry_id WHERE r.id=?`, request).Scan(&id)
+		if err != nil {
+			return p, err
+		}
+		if id != "" {
+			manifest, err := capture.LoadManifest(s.cas, id)
+			if err != nil {
+				return p, err
+			}
+			if manifest.Bytes == len(event.Payload) && manifest.Hash == messagestream.Hash(event.Payload) {
+				p.raw = id
+			}
+		}
+	}
 	text := "Readable inspection unavailable; see exact raw capture."
 	var document llm.InspectionDocument
 	if event.Inspection != nil {
@@ -86,9 +107,11 @@ func (s *Store) prepareDocument(event llm.BoundaryEvent, document llm.Inspection
 	}
 	return s.cas.Batch(func(w cas.Writer) error {
 		var err error
-		p.raw, err = boundaryArtifact(w, event.Payload)
-		if err != nil {
-			return err
+		if p.raw == "" {
+			p.raw, err = boundaryArtifact(w, event.Payload)
+			if err != nil {
+				return err
+			}
 		}
 		p.readable, err = boundaryArtifact(w, []byte(text))
 		if err != nil {

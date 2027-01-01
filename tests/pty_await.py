@@ -180,17 +180,18 @@ def main():
 
         instance = Instance(root, binary, 'child-timer', [
             {'prefix': 'user: Run the timer child', 'calls': [call(
-                'launch-timer-child', 'subagent', prompt='CHILD-TIMER-TASK', label='timer', persistent=False)]},
+                'launch-timer-child', 'subagent', assignment='CHILD-TIMER-TASK', id='sub:timer', action='new'),
+                call('wait-timer', 'await', deadline_seconds=20)]},
             {'prefix': 'user: CHILD-TIMER-TASK', 'calls': [
                 call('child-wake', 'wakeup_schedule', name='child-wake', message='CHILD-TIMER-EVENT', delay_seconds=3),
                 call('child-timer-await', 'await', deadline_seconds=20)]},
-            {'text': 'CHILD-TIMER-FINISHED'},
+            {'calls': [call('finish-timer', 'finish_assignment', answer='CHILD-TIMER-FINISHED')]},
             {'text': 'PARENT-TIMER-FINISHED'},
         ])
         instance.send('Run the timer child')
         instance.expect('Awaiting events')
+        instance.until(lambda: instance.rows("SELECT name FROM tool_calls WHERE actor_id='sub:timer' AND result_json IS NULL") == [('await',)], 'child timer await')
         assert b'Turn complete' not in instance.output
-        assert instance.rows("SELECT name FROM tool_calls WHERE actor_id!='main' AND result_json IS NULL") == [('await',)]
         assert not instance.rows("SELECT id FROM entries WHERE actor_id!='main' AND role='assistant' AND json_extract(content_json,'$.content')!=''")
         instance.finish('PARENT-TIMER-FINISHED')
         actor = instance.rows("SELECT DISTINCT actor_id FROM model_requests WHERE actor_id!='main'")[0][0]
@@ -199,22 +200,24 @@ def main():
         instance.stop(success=True)
         instance = None
 
-        # Foreground launch fixes scripted-provider request order while the child
+        # Awaiting the assignment fixes scripted request order while the child
         # itself owns asynchronous work. No network, credentials, or timed sleep.
         instance = Instance(root, binary, 'child-shell', [
-            {'prefix': 'user: Run the persistent child', 'calls': [call(
-                'launch-child', 'subagent', prompt='CHILD-AWAIT-TASK', label='waiter', persistent=True)]},
+            {'prefix': 'user: Run the shell child', 'calls': [call(
+                'launch-child', 'subagent', assignment='CHILD-AWAIT-TASK', id='sub:waiter', action='new'),
+                call('wait-shell', 'await', deadline_seconds=20)]},
             {'prefix': 'user: CHILD-AWAIT-TASK', 'calls': [
                 call('child-timer', 'wakeup_schedule', name='child-leftover', message='MUST-NOT-FIRE', delay_seconds=60, repeat_seconds=60),
                 call('child-shell', 'shell', command='printf ready > started; read release < release.fifo; printf CHILD-SHELL-EVENT', background=True),
                 call('child-await', 'await', deadline_seconds=20)]},
-            {'text': 'CHILD-AWAIT-FINISHED'},
+            {'calls': [call('finish-shell', 'finish_assignment', answer='CHILD-AWAIT-FINISHED')]},
             {'calls': [call('inspect-cleanup', 'wakeup_list', details=True)]},
             {'text': 'PARENT-CHILD-FINISHED'},
         ])
         os.mkfifo(instance.project / 'release.fifo')
-        instance.send('Run the persistent child')
+        instance.send('Run the shell child')
         instance.expect('Awaiting events')
+        instance.until(lambda: instance.rows("SELECT name FROM tool_calls WHERE actor_id='sub:waiter' AND result_json IS NULL") == [('await',)], 'child shell await')
         child = instance.rows("SELECT DISTINCT actor_id FROM model_requests WHERE actor_id!='main'")
         assert len(child) == 1, child
         actor = child[0][0]
@@ -247,10 +250,10 @@ def main():
         finishes = instance.rows("SELECT content_json FROM entries WHERE json_extract(content_json,'$.type')='child_turn_finished'")
         assert len(finishes) == 1, finishes
         finish = json.loads(finishes[0][0])
-        assert finish['persistent'] is True and finish['context_state'] == 'idle', finish
+        assert finish['child_id'] == 'sub:waiter' and finish['context_state'] == 'idle', finish
         instance.stop(success=True)
         instance = None
-        print('PASS: main timer/input await, child timer/shell wakeups, persistent child timer cleanup')
+        print('PASS: main timer/input await, child timer/shell wakeups, assignment timer cleanup')
     except BaseException:
         (root / 'failure.txt').write_text(traceback.format_exc())
         raise

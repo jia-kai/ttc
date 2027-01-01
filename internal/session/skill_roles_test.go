@@ -56,7 +56,11 @@ func assertRoleCatalog(t *testing.T, role string, messages []llm.Message) {
 			continue
 		}
 		catalogs++
-		actorRole, err := skills.RoleForActor(v.Actor)
+		actor := v.Actor
+		if actor == "root" {
+			actor = "main"
+		}
+		actorRole, err := skills.RoleForActor(actor)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,6 +122,9 @@ func TestSkillRolesAtActualReceivingAndToolBoundaries(t *testing.T) {
 				if !found {
 					t.Error("no explicit denial result at model boundary")
 				}
+				if role == "child" {
+					return emitFinish(emit, "Used only skills available to this role.")
+				}
 				return emit(llm.StreamEvent{Kind: "text", Text: "Used only skills available to this role."})
 			}}
 			switch role {
@@ -127,9 +134,9 @@ func TestSkillRolesAtActualReceivingAndToolBoundaries(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "child":
-				args := `{"prompt":"Review role skills","label":"role audit","persistent":false}`
+				args := `{"action":"new","id":"sub:audit","assignment":"Review role skills"}`
 				turn, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "assign", Name: "subagent", Arguments: []byte(args)}})
-				if result := childInvocation(t, r, ids[0], args); result["ok"] != true {
+				if result := waitChild(t, r, childInvocation(t, r, ids[0], args)); result["assignment_status"] != "completed" {
 					t.Fatal(result)
 				}
 				if err := r.Store.FinishTurn(turn, "completed"); err != nil {
@@ -263,7 +270,7 @@ func TestSkillRolesAsideInheritsRealMainAdmission(t *testing.T) {
 						if err := json.Unmarshal([]byte(message.Content), &runtime); err != nil {
 							t.Fatal(err)
 						}
-						inheritedCatalog = inheritedCatalog || runtime.Actor == "main" && runtime.Project != nil
+						inheritedCatalog = inheritedCatalog || runtime.Actor == "root" && runtime.Project != nil
 					}
 					historicalLoad = historicalLoad || message.CallID == "historical-load" && strings.Contains(message.Content, "PRIVATE role-main instructions")
 					userEvidence = userEvidence || message.Content == "Main question evidence"
@@ -289,7 +296,7 @@ func TestSkillRolesAsideInheritsRealMainAdmission(t *testing.T) {
 }
 
 func TestSkillRolesReannouncedAfterCompaction(t *testing.T) {
-	for _, actor := range []string{"main", "main/child_skills", "main/btw_skills"} {
+	for _, actor := range []string{"main", "sub:skills", "main/btw_skills"} {
 		t.Run(actor, func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
 			setupRoleSkills(t, r)

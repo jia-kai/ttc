@@ -37,7 +37,7 @@ func TestChildChangesSpanContinuationAndPreserveEarlierAssignments(t *testing.T)
 	}
 	finish := func(session, turn string, count int) {
 		t.Helper()
-		record := ChildFinish{ChildID: child, TurnID: turn, JobID: "job", Outcome: "completed", Persistent: true, ContextState: "idle"}
+		record := ChildFinish{ChildID: child, TurnID: turn, JobID: "job", Outcome: "completed", ContextState: "idle"}
 		if _, err := s.FinishChildTurn(session, &record); err != nil || record.TrackedFileCount == nil || *record.TrackedFileCount != count {
 			t.Fatalf("expected %d tracked files; got %+v, %v", count, record, err)
 		}

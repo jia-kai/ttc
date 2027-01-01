@@ -160,7 +160,7 @@ func (s *Store) continueAt(session string, handoff llm.Message, sourceTip, retai
 			return e
 		}
 		m, _ := json.Marshal(old.Model)
-		_, e = tx.Exec(`INSERT INTO sessions(id,workspace_id,lineage_id,predecessor_id,name,name_source,model_json,last_activity_ms,metadata_json) SELECT ?,workspace_id,lineage_id,id,?,'continuation',?,last_activity_ms,metadata_json FROM sessions WHERE id=?`, id, fmt.Sprintf("%s-cont-%d", rootName, ordinal), string(m), session)
+		_, e = tx.Exec(`INSERT INTO sessions(id,workspace_id,lineage_id,predecessor_id,name,name_source,model_json,last_activity_ms,metadata_json) SELECT ?,workspace_id,lineage_id,id,?,'continuation',?,last_activity_ms,json_remove(metadata_json,'$.job_sequence') FROM sessions WHERE id=?`, id, fmt.Sprintf("%s-cont-%d", rootName, ordinal), string(m), session)
 		if e != nil {
 			return e
 		}

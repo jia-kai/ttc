@@ -15,7 +15,10 @@ func TestInventoryProjectionsOwnMetadata(t *testing.T) {
 		TimeoutSeconds: new(10.0), ForegroundWaitSeconds: new(2.0),
 	}
 	view := cloneSnapshot(s)
-	row := s.Metadata("child")
+	row := s.Metadata()
+	if got := (Snapshot{Owner: "main"}).Metadata().Owner; got != "root" || row.Owner != s.Owner {
+		t.Fatal("incorrect public owner", got, row.Owner)
+	}
 	if row.Label != "" || view.Label != "review" {
 		t.Fatal("incorrect assignment labels", row.Label, view.Label)
 	}

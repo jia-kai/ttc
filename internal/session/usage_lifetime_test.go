@@ -36,16 +36,20 @@ func TestUsageLifetimeAcrossSessionChangesWithChild(t *testing.T) {
 	r.Emit = nil
 	parentCalls := 0
 	r.Provider = &childProvider{stream: func(_ context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
-		if !strings.HasPrefix(req.ConversationID, "main/child_") {
+		if !strings.HasPrefix(req.ConversationID, "agent_") {
 			parentCalls++
 			if parentCalls == 1 {
-				call := llm.ToolCall{ID: "child", Name: "subagent", Arguments: []byte(`{"prompt":"audit","label":"audit","persistent":false}`)}
+				call := llm.ToolCall{ID: "child", Name: "subagent", Arguments: []byte(`{"action":"new","id":"sub:audit","assignment":"audit"}`)}
 				if err := emit(llm.StreamEvent{Kind: "call", Call: &call}); err != nil {
 					return err
 				}
+				if err := emit(llm.StreamEvent{Kind: "call", Call: &llm.ToolCall{ID: "wait", Name: "await", Arguments: []byte(`{"deadline_seconds":10}`)}}); err != nil {
+					return err
+				}
+			} else if err := emit(llm.StreamEvent{Kind: "text", Text: "Audit complete."}); err != nil {
+				return err
 			}
-		}
-		if err := emit(llm.StreamEvent{Kind: "text", Text: "Audit complete."}); err != nil {
+		} else if err := emitFinish(emit, "Audit complete."); err != nil {
 			return err
 		}
 		u := lifetimeUsage()

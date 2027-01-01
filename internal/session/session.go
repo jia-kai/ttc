@@ -108,6 +108,7 @@ type Runtime struct {
 	activityStop      func()
 	routeMu           sync.RWMutex // Keeps child commits/file mutations within the current continuation.
 	current           string
+	mainCacheKey      string // Under mu. Empty uses current; writable loads inherit source affinity.
 	persisted         bool   // False until the first user turn/message is committed atomically.
 	generation        uint64 // Advances on explicit transient resets, never compaction.
 	activeCancel      context.CancelCauseFunc
@@ -333,12 +334,11 @@ func (r *Runtime) run(message *llm.Message, admitted func()) (completion *TurnCo
 		if e != nil {
 			return fmt.Errorf("save first message: %w", e)
 		}
-		if e == nil {
-			r.mu.Lock()
-			r.persisted = true
-			r.mu.Unlock()
-		}
-		return e
+		r.bindJobSequence(r.jobs(), id)
+		r.mu.Lock()
+		r.persisted = true
+		r.mu.Unlock()
+		return nil
 	})
 	if e != nil {
 		return nil, e

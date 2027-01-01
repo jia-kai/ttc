@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disposable subagent in a PTY: mock HTTP background, or socket-free foreground."""
+"""Asynchronous subagent in a PTY: mock HTTP, or socket-free offline provider."""
 import argparse
 import json
 import os
@@ -25,7 +25,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', default='./ttc')
     parser.add_argument('--offline', action='store_true',
-                        help='Use the scripted provider: foreground disposal and bounded answer, no sockets')
+                        help='Use the scripted provider: await a bounded answer without sockets')
     parser.add_argument('--failure', action='store_true',
                         help='Exhaust upstream retries after partial child text; verify warning and transcripts')
     args = parser.parse_args()
@@ -78,8 +78,8 @@ def main():
                 # A continuation adds developer recovery instructions after
                 # runtime context; select the context rather than the last text.
                 context = runtime_context(body)
-                actor = context['actor']
-                child = actor != 'main'
+                actor = context['your_id']
+                child = actor != 'root'
                 with lock:
                     step = counts.get(actor, 0)
                     counts[actor] = step + 1
@@ -99,6 +99,8 @@ def main():
                     assert step < (max_attempts + 1 if args.failure else 2), 'unexpected child request'
                     assert all('PARENT-ONLY-MARKER' not in text for text in texts(body))
                     assert 'subagent' not in [tool['name'] for tool in body['tools']]
+                    assert 'finish_assignment' in [tool['name'] for tool in body['tools']]
+                    assert actor == 'sub:audit'
                     if step == 0:
                         assert texts(body, 'user') == ['Audit evidence.txt and report the measurement.']
                         calls = [('read-evidence', 'read', {'path': 'evidence.txt'})]
@@ -106,22 +108,26 @@ def main():
                         evidence = 'Measured value: 42 µm.\n'
                         output = results['read-evidence']
                         assert output.endswith(f'\ncontent ({len(evidence.encode())} bytes):\n{evidence}'), output
-                        text = answer if step == 1 else ''
+                        if args.failure:
+                            text = answer if step == 1 else ''
+                        else:
+                            calls = [('finish-audit', 'finish_assignment', {'answer': answer})]
                 elif step == 0:
                     assert texts(body, 'user')[0] == prompt
                     definition = next(tool for tool in body['tools'] if tool['name'] == 'subagent')
-                    assert 'persistent' in definition['parameters']['required']
+                    assert set(definition['parameters']['required']) == {'action', 'assignment', 'id'}
                     calls = [('audit-child', 'subagent', {
-                        'prompt': 'Audit evidence.txt and report the measurement.',
-                        'label': 'audit', 'persistent': False, 'background': True, 'easy': True})]
+                        'assignment': 'Audit evidence.txt and report the measurement.',
+                        'id': 'sub:audit', 'action': 'new', 'independent': True, 'easy': True})]
                 else:
                     assert step < 3, 'unexpected parent request'
                     launch = results['audit-child']
-                    assert scalar_field(launch, 'persistent') is False
+                    assert scalar_field(launch, 'child_id') == 'sub:audit'
+                    assert scalar_field(launch, 'independent') is True
                     assert scalar_field(launch, 'assignment_status') in ('running', 'completed', 'failed')
-                    assert scalar_field(launch, 'child_state') in ('running', 'closed')
+                    assert scalar_field(launch, 'child_state') in ('running', 'idle')
                     labels = {line.split(':', 1)[0].split(' (', 1)[0] for line in launch.splitlines()}
-                    assert not {'status', 'state', 'stdout', 'answer', 'result_entry_id', 'finish_event_seq'} & labels, launch
+                    assert not {'status', 'state', 'stdout', 'answer', 'result_entry_id', 'finish_event_seq', 'persistent', 'label'} & labels, launch
                     notices = []
                     for message in texts(body, 'user'):
                         if message.startswith('<runtime_notification>\n'):
@@ -130,12 +136,12 @@ def main():
                             if scalar_field(data, 'type') == 'child_turn_finished':
                                 fields = ('type', 'answer', 'child_state', 'status', 'assignment_status',
                                           'warning', 'error', 'transcript_path', 'transcript_jsonl_path',
-                                          'answer_truncated', 'result_entry_id', 'persistent')
+                                          'answer_truncated', 'result_entry_id', 'child_id')
                                 notices.append({key: scalar_field(data, key) for key in fields
                                                 if any(line.startswith(key + ':') for line in data.splitlines())})
                     if notices:
                         assert len(notices) == 1 and notices[0]['answer'] == answer
-                        assert notices[0]['child_state'] == 'closed'
+                        assert notices[0]['child_state'] == 'idle'
                         assert 'status' not in notices[0]
                         if args.failure:
                             notice = notices[0]
@@ -150,7 +156,7 @@ def main():
                             assert 'evidence.txt' in exact.read_text()
                         assert not notices[0].get('answer_truncated', False)
                         assert notices[0]['result_entry_id'] > 0
-                        assert notices[0]['persistent'] is False
+                        assert notices[0]['child_id'] == 'sub:audit'
                         with lock:
                             notice_requests.append(body['prompt_cache_key'])
                         text = 'Parent received the Unicode audit answer directly.'
@@ -208,10 +214,12 @@ def main():
             script = root / 'script.json'
             script.write_text(json.dumps([
                 {'prefix': 'user: ' + prompt, 'calls': [{'id': 'audit-child', 'name': 'subagent',
-                    'arguments': {'prompt': 'Audit evidence.txt and report the measurement.',
-                                  'label': 'audit', 'persistent': False, 'easy': True}}]},
-                {'prefix': 'user: Audit evidence.txt', 'text': answer},
-                {'prefix': 'tool: ', 'text': 'Parent received the Unicode audit answer directly.'},
+                    'arguments': {'assignment': 'Audit evidence.txt and report the measurement.',
+                                  'id': 'sub:audit', 'action': 'new', 'independent': True, 'easy': True}},
+                    {'id': 'wait-audit', 'name': 'await', 'arguments': {}}]},
+                {'prefix': 'user: Audit evidence.txt', 'calls': [{'id': 'finish-audit', 'name': 'finish_assignment',
+                                                                 'arguments': {'answer': answer}}]},
+                {'text': 'Parent received the Unicode audit answer directly.'},
             ]))
             command += ['--offline-script', str(script)]
         else:
@@ -256,10 +264,10 @@ def main():
         assert b'Error:' not in output
         if not args.offline:
             assert len(notice_requests) == 1, notice_requests
-            assert len(counts) == 2 and counts['main'] in (2, 3), counts
-            child_actor = next(actor for actor in counts if actor != 'main')
+            assert len(counts) == 2 and counts['root'] in (2, 3), counts
+            child_actor = 'sub:audit'
             assert counts[child_actor] == (max_attempts + 1 if args.failure else 2)
-            main_key = next(r['body']['prompt_cache_key'] for r in requests if r['actor'] == 'main')
+            main_key = next(r['body']['prompt_cache_key'] for r in requests if r['actor'] == 'root')
             child_keys = {r['body']['prompt_cache_key'] for r in requests if r['actor'] == child_actor}
             assert len(child_keys) == 1 and main_key not in child_keys
         with sqlite3.connect(root / 'data/history.sqlite') as db:
@@ -268,36 +276,43 @@ def main():
             event_id, finish_json = finishes[0]
             finish = json.loads(finish_json)
             assert finish['outcome'] == ('failed' if args.failure else 'completed')
-            assert finish['context_state'] == 'closed'
+            assert finish['context_state'] == 'idle'
             assert not {'status', 'assignment_status', 'child_state'} & finish.keys()
-            assert finish['persistent'] is False
+            assert finish['independent'] is True and finish['child_id'] == 'sub:audit'
             if args.offline:
                 assert finish['answer_truncated'] is True
                 assert answer.startswith(finish['answer']) and len(finish['answer'].encode()) <= 6144
                 result = json.loads(db.execute("SELECT result_json FROM tool_calls WHERE name='subagent'").fetchone()[0])
-                assert result['answer'] == finish['answer'] and result['answer_truncated'] is True
-                assert result['persistent'] is False and 'stdout' not in result
+                assert result['child_id'] == finish['child_id'] and result['independent'] is True
+                assert not {'persistent', 'label', 'answer', 'stdout'} & result.keys()
             else:
                 assert finish['answer'] == answer
             exact = json.loads(db.execute('SELECT content_json FROM entries WHERE id=?', (finish['result_entry_id'],)).fetchone()[0])
-            assert exact['type'] == 'assistant' and exact['content'] == answer
+            assert exact['type'] == 'assistant'
+            if args.failure:
+                assert exact['content'] == answer
+            else:
+                assert exact['calls'][0]['name'] == 'finish_assignment'
+                assert exact['calls'][0]['arguments']['answer'] == answer
             assert 'role' not in exact and 'runtime' not in exact
             states = db.execute("SELECT content_json FROM entries WHERE json_extract(content_json,'$.type')='child_state' ORDER BY id").fetchall()
-            assert json.loads(states[-1][0])['child']['context_state'] == 'closed'
+            # The admission snapshot records routing and provider identity;
+            # terminal state belongs to the completion checked above.
+            snapshot = json.loads(states[-1][0])['child']
+            assert snapshot['child_id'] == finish['child_id'] and snapshot['cache_key']
+            assert snapshot['independent'] is True and snapshot['easy'] is True
             assert db.execute("SELECT count(*) FROM tool_calls WHERE name IN ('job_read','job_stop')").fetchone()[0] == 0
             assert db.execute("SELECT count(*) FROM model_requests,json_each(delivered_events_json) WHERE value=?", (event_id,)).fetchone()[0] == 1
-            if not args.offline:
-                # Foreground offline completion is carried by the tool result above.
-                delivered = [json.loads(row[0]) for row in db.execute(
-                    "SELECT json_extract(content_json,'$.content') FROM entries "
-                    "WHERE kind='message' AND json_extract(content_json,'$.type')='runtime_notification'")]
-                completion = next(notice for notice in delivered if notice.get('event_seq') == event_id)
-                assert completion['answer'] and finish['answer'].startswith(completion['answer'])
-                if completion.get('output_omitted'):
-                    # Omitted output retains a bounded answer prefix, not only a history reference.
-                    assert completion['answer_delivery_truncated'] is True
-                else:
-                    assert completion['answer'] == finish['answer']
+            delivered = [json.loads(row[0]) for row in db.execute(
+                "SELECT json_extract(content_json,'$.content') FROM entries "
+                "WHERE kind='message' AND json_extract(content_json,'$.type')='runtime_notification'")]
+            completion = next(notice for notice in delivered if notice.get('event_seq') == event_id)
+            assert completion['answer'] and finish['answer'].startswith(completion['answer'])
+            if completion.get('output_omitted'):
+                # Omitted output retains a bounded answer prefix, not only a history reference.
+                assert completion['answer_delivery_truncated'] is True
+            else:
+                assert completion['answer'] == finish['answer']
             meters = db.execute("""SELECT r.status,(SELECT json_extract(e.content_json,'$.attempts')
                 FROM request_observations o JOIN entries e ON e.id=o.completion_entry_id
                 WHERE o.request_id=r.id ORDER BY o.completion_entry_id DESC LIMIT 1)
@@ -326,11 +341,11 @@ def main():
                 usage = [attempt['usage'] for attempt in completed]
                 assert sum(u['input_tokens'] for u in usage) == 100 * completed_requests
                 assert sum(u['cached_input_tokens'] for u in usage) == 32 * completed_requests
-        coverage = ('offline foreground disposal, UTF-8 bounded answer, exact durable reply, three completed requests without usage'
+        coverage = ('offline await, UTF-8 bounded answer, exact durable reply, three completed requests without usage'
                     if args.offline else 'HTTP easy fallback child, isolated read, background answer delivered once, metering')
         if args.failure:
             coverage = 'bounded child retry exhaustion, partial answer, caller warning, durable full transcripts'
-        print(f'PASS: {coverage}, closed context; artifacts: {root}')
+        print(f'PASS: {coverage}, idle context; artifacts: {root}')
     except BaseException:
         (root / 'failure.txt').write_text(traceback.format_exc())
         raise

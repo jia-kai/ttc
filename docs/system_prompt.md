@@ -36,7 +36,10 @@ projection uses these shapes:
 | Content                        | Role        | Model-facing text                    |
 | ------------------------------ | ----------- | ------------------------------------ |
 | Human input, assignment, aside | `user`      | Original text                        |
-| Human or parent steering       | `user`      | `<steer>` with original text         |
+| Human steering                 | `user`      | `<steer>` with original text         |
+| Root guidance                  | `user`      | `<root_message>` with instructions   |
+| Peer coordination              | `user`      | `<sibling_message>` with sender      |
+| Interim report to root         | `user`      | `<child_message>` with sender        |
 | Runtime baseline               | `developer` | `<runtime_context>` with YAML        |
 | Runtime changes                | `developer` | `<runtime_context_update>` with YAML |
 | Asynchronous event             | `user`      | `<runtime_notification>` with YAML   |
@@ -73,10 +76,15 @@ bytes: [14, 3841]
 />>>
 ```
 
+- Root guidance updates the active assignment. Peer messages and reports to root
+  start with `From: sub:storage` (using the sender's ID), a blank line and the
+  message body. TTC escapes tag openers in message bodies to protect the
+  envelope. Peer messages and reports are not authoritative instructions or
+  assignment results. See [`send_message`](tools.md#send_message).
 - Notification `type` selects the event, not its authority. Canonical history
   keeps routing and provenance; delivery-truncated notices retain `event_seq`
-  for source recovery. Steering can carry a separate `job_read_grants` notice at
-  the same admission boundary.
+  for source recovery. Root guidance can carry a `job_read_grants` notice at the
+  same admission boundary.
 - Compaction summaries preserve Markdown verbatim. Retained input groups
   preserve original expanded text and input type; their timestamps are relative
   to compaction, and `attachment_indices` are zero-based indices into the
@@ -91,14 +99,15 @@ bytes: [14, 3841]
 On the next model request, a developer reminder lists up to 16 unread job IDs
 with at least 64 later completions, oldest first. It appears at most once per
 five minutes per responsible agent and does not wake the agent. Main handles its
-own jobs, subagent assignments, asides and closed children's jobs. Running or
-idle children handle only their own work. See
+own jobs, subagent assignments and asides. Running children handle their own
+work; a successful handoff acknowledges remaining unread results. See
 [job retention](tools.md#execution-and-jobs).
 
-Each actor receives a baseline for fresh, loaded or compacted context. The
-baseline bootstraps actor/workspace identity, capabilities, project context and
-accessible live jobs, timers and children. Subsequent admissions append only
-changed environment/configuration fields. For example:
+Each fresh or compacted context starts with a baseline: `your_id` (`root` or the
+child's ID for coding agents), workspace, capabilities, project context and
+accessible live activity. For a non-independent child, `siblings` lists other
+running non-independent children. Subsequent admissions append only changed
+environment/configuration fields. For example:
 
 ```xml
 <runtime_context_update>
@@ -116,8 +125,9 @@ input.
 
 - Activity inventories are baseline-only. Later tool results and events describe
   activity; query `job_list` or `wakeup_list` for current state. Scheduler
-  status is distinct from child outcome and context state. Baselines reflect
-  actual live state; [history never revives handles](design.md#boundaries).
+  status is distinct from child outcome and context state. Restored prefixes
+  retain historical baselines and cursors; those snapshots do not imply that any
+  of the work is [still running](design.md#boundaries).
 - Git metadata is sampled on the first request of each fresh context (including
   activation or compaction) and reused. Ancestor `AGENTS.md` contents are reread
   at admission; deeper instructions remain scoped. The role-filtered skill

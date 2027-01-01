@@ -91,12 +91,13 @@ func TestJobReminderMainAdmission(t *testing.T) {
 func TestJobReminderChildAdmission(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	seedRuntime(t, r, "Check child results")
-	const actor = "main/child_a"
+	const actor = "sub:a"
 	turn, err := r.Store.BeginChildTurn(r.Current(), actor, r.selection)
 	if err != nil {
 		t.Fatal(err)
 	}
 	task := childTask{actor: actor, turn: turn, input: childModelInput(actor, r.selection, r.Tools, nil, false), tools: r.Tools}
+	task.child = &codingChild{id: actor, cacheKey: task.input.ConversationID}
 	r.orderMu.Lock()
 	r.publishedChildren[actor] = tool.ChildView{ID: actor, ChildState: "running"}
 	r.orderMu.Unlock()
@@ -118,16 +119,15 @@ func TestJobReminderChildAdmission(t *testing.T) {
 func TestJobReminderRoutingAndCooldown(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	seedRuntime(t, r, "Route reminders")
-	const active, idle = "main/child_active", "main/child_idle"
-	// Closed children no longer appear in publishedChildren. Assignment and
-	// aside results belong to main even though their jobs run under child IDs.
+	const active, idle = "sub:active", "sub:idle"
+	// Assignment and aside results belong to main; child resources never do.
 	recipients := map[string]string{
-		finishUnreadJob(t, r, "main", "shell"):              "main",
-		finishUnreadJob(t, r, active, "subagent"):           "main",
-		finishUnreadJob(t, r, "main/btw_a", "btw"):          "main",
-		finishUnreadJob(t, r, "main/child_closed", "shell"): "main",
-		finishUnreadJob(t, r, active, "shell"):              active,
-		finishUnreadJob(t, r, idle, "shell"):                idle,
+		finishUnreadJob(t, r, "main", "shell"):       "main",
+		finishUnreadJob(t, r, active, "subagent"):    "main",
+		finishUnreadJob(t, r, "main/btw_a", "btw"):   "main",
+		finishUnreadJob(t, r, "sub:closed", "shell"): "sub:closed",
+		finishUnreadJob(t, r, active, "shell"):       active,
+		finishUnreadJob(t, r, idle, "shell"):         idle,
 	}
 	ageFinishedJobs(t, r)
 	r.orderMu.Lock()

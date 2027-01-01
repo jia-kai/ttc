@@ -3,6 +3,7 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 
 	"ttc/internal/capture"
@@ -105,7 +106,9 @@ func projectJobList(p Projection) string {
 		text.section(p.FieldsText("omitted_count", "list_job_id"))
 		for _, job := range list {
 			fmt.Fprintf(&text, "\njob_id: %s  kind: %s  status: %s", job.ID, job.Kind, job.Status)
-			if !(job.Kind == "shell" && job.Label == prompts.JobLabelShell || job.Kind == "lsp" && job.Label == prompts.JobLabelLSP) {
+			if job.Kind == "subagent" {
+				text.rowString("child_id", job.Owner)
+			} else if !(job.Kind == "shell" && job.Label == prompts.JobLabelShell || job.Kind == "lsp" && job.Label == prompts.JobLabelLSP) {
 				text.rowString("label", job.Label)
 			}
 			text.rowFlag("unread", job.Unread)
@@ -128,8 +131,14 @@ func projectJobList(p Projection) string {
 		text.section(fmt.Sprintf("children: %d", len(children)))
 		for _, child := range children {
 			fmt.Fprintf(&text, "\nchild_id: %s  child_turn_id: %s  job_id: %s  child_state: %s  assignment_status: %s", child.ID, child.TurnID, child.JobID, child.ChildState, child.AssignmentStatus)
-			text.rowString("label", child.Label)
+			text.rowFlag("independent", child.Independent)
 			text.rowFlag("easy", child.Easy)
+		}
+	}
+	if siblings, ok := projectionField[[]string](p, "siblings"); ok {
+		text.section(fmt.Sprintf("siblings: %d", len(siblings)))
+		if len(siblings) > 0 {
+			text.WriteString("  " + strings.Join(siblings, ", "))
 		}
 	}
 	return text.String()
@@ -214,7 +223,7 @@ func projectJobRead(p Projection) string {
 
 func projectJobStop(p Projection) string {
 	var text resultText
-	text.section(p.FieldsText("job_id", "kind", "label", "status", "child_id", "child_turn_id", "child_state", "assignment_status", "easy"))
+	text.section(p.FieldsText("job_id", "kind", "label", "status", "child_id", "child_turn_id", "child_state", "assignment_status", "easy", "independent"))
 	if kind, _ := projectionField[string](p, "kind"); kind == "watch" {
 		text.section(prompts.BuiltinProjectionWatchStop)
 	}

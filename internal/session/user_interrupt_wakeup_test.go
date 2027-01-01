@@ -119,8 +119,8 @@ func TestUserInterruptNoticePrecedesNextNotificationRun(t *testing.T) {
 				}
 			case "child":
 				kind, key = "child_turn_finished", "child_id"
-				r.Provider = &llm.Script{Responses: []llm.ScriptResponse{{Text: "Child completed after interruption."}}}
-				calls := []llm.ToolCall{{ID: "spawn-after-interrupt", Name: "subagent", Arguments: []byte(`{"persistent":false,"background":true,"prompt":"Finish the independent work","label":"interrupt completion"}`)}}
+				r.Provider = &llm.Script{Responses: []llm.ScriptResponse{{Calls: []llm.ToolCall{finishCall("Child completed after interruption.")}}}}
+				calls := []llm.ToolCall{{ID: "spawn-after-interrupt", Name: "subagent", Arguments: []byte(`{"action":"new","id":"sub:interrupt","assignment":"Finish the independent work"}`)}}
 				turn, ids := batchIntents(t, r, "main", calls)
 				records, err := r.runToolBatch(ctx, turn, "main", r.Tools, calls, ids, nil)
 				if err != nil || len(records) != 1 {

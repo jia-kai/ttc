@@ -17,16 +17,16 @@ class ChildFixtureTests(unittest.TestCase):
         self.assertNotIn(CHILD_BODY, CHILD_ANSWER[:256])
 
     def test_compact_rows(self):
-        rows = ('header\n[Fixture check] assistant ' + CHILD_PREFIX + ' ...\n'
-                'subagent · done · [Fixture check] final answer ' + CHILD_PREFIX + '…')
+        rows = ('header\n[sub:fixture] assistant ' + CHILD_PREFIX + ' ...\n'
+                '[sub:fixture] final answer ' + CHILD_PREFIX + '…')
         self.assertEqual(compact_rows(rows), (2, 3))
 
-        boundary = '[Fixture check] Request #7 · coding · attempt 1 · Inspect ' + CHILD_PREFIX
+        boundary = '[sub:fixture] Request #7 · coding · attempt 1 · Inspect ' + CHILD_PREFIX
         self.assertEqual(compact_rows(rows + '\n' + boundary), (2, 3))
 
     def test_reject_expanded_or_missing_rows(self):
-        valid = ('[Fixture check] assistant ' + CHILD_PREFIX + ' ...\n'
-                 'subagent · done · Sub Fixture check final answer ' + CHILD_PREFIX + ' ...')
+        valid = ('[sub:fixture] assistant ' + CHILD_PREFIX + ' ...\n'
+                 '[sub:fixture] final answer ' + CHILD_PREFIX + ' ...')
         for invalid in (valid + '\n' + CHILD_BODY, valid + '\n' + CHILD_TAIL,
                         valid + '\n{"answer": "long"}', valid.splitlines()[0],
                         valid.replace('...', '')):
@@ -34,8 +34,8 @@ class ChildFixtureTests(unittest.TestCase):
                 compact_rows(invalid)
 
     def test_narrow_requires_both_clipped_rows(self):
-        response = '[Fixture check] assistant CHILD…'
-        completion = 'subagent · done · Sub Fixture check final…'
+        response = '[sub:fixture] assistant CHILD…'
+        completion = '[sub:fixture] final answer CHILD…'
         self.assertEqual(compact_rows(response + '\n' + completion, narrow=True), (1, 2))
         for text in (response, completion, response + '\n' + completion + '\n' + CHILD_BODY):
             with self.subTest(text=text), self.assertRaises(AssertionError):
@@ -49,15 +49,15 @@ class ChildFixtureTests(unittest.TestCase):
                 child_response_target(db)
             for identifier, actor, direction, suffix in (
                     (1, 'main', 'response', 'assistant message'),
-                    (2, 'main/child_fixture', 'request', 'assistant message'),
-                    (3, 'main/child_fixture', 'response', 'Tool call · read'),
-                    (4, 'main/child_fixture', 'response', 'assistant message')):
+                    (2, 'sub:fixture', 'request', 'assistant message'),
+                    (3, 'sub:fixture', 'response', 'Tool call · read'),
+                    (4, 'sub:fixture', 'response', 'assistant message')):
                 db.execute('INSERT INTO entries VALUES(?,?,?,?)', (identifier, actor, 'status', json.dumps({
                     'type': 'presentation_stream', 'direction': direction, 'purpose': 'coding',
                     'item': {'title': title},
                 })))
             self.assertEqual(child_response_target(db), (4, title))
-        clipped = '[Fixture check] Request #7 · coding · attempt 1 · com…'
+        clipped = '[sub:fixture] Request #7 · coding · attempt 1 · com…'
         self.assertEqual(child_response_row('header\n' + clipped, title), 2)
         for text in (clipped.replace('coding', 'naming'), clipped + '\n' + clipped):
             with self.subTest(text=text), self.assertRaises(AssertionError):
@@ -83,7 +83,8 @@ class ChildFixtureTests(unittest.TestCase):
         with sqlite3.connect(':memory:') as db:
             db.execute('CREATE TABLE entries(id,actor_id,content_json)')
             db.execute('INSERT INTO entries VALUES(1,?,?)',
-                       ('main/child_fixture', json.dumps({'type': 'assistant', 'content': CHILD_ANSWER})))
+                       ('sub:fixture', json.dumps({'type': 'assistant', 'calls': [
+                           {'name': 'finish_assignment', 'arguments': {'answer': CHILD_ANSWER}}]})))
             result = {'answer': CHILD_ANSWER[:CHILD_ANSWER_CAP],
                       'answer_truncated': True, 'result_entry_id': 1}
             verify_child_answers(db, [result])

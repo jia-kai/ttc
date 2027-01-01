@@ -21,7 +21,7 @@ import (
 // or as the terminal request error, even when a later attempt succeeds.
 func TestHTTPMockUnknownErrorsPersistAcrossBoundedRetries(t *testing.T) {
 	for _, shape := range []string{"nested", "bare"} {
-		for _, actor := range []string{"main", "main/child_retry_http"} {
+		for _, actor := range []string{"main", "sub:retry_http"} {
 			for _, recover := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/recover=%t", shape, actor, recover), func(t *testing.T) {
 					r, _ := runtimeFixture(t, nil)
@@ -30,6 +30,10 @@ func TestHTTPMockUnknownErrorsPersistAcrossBoundedRetries(t *testing.T) {
 						attempt := int(attempts.Add(1))
 						w.Header().Set("Retry-After", "0")
 						if recover && attempt == llm.DefaultMaxAttempts {
+							if actor != "main" {
+								streamMockResponse(w, "retry", attempt, []mockCall{{"finish_assignment", map[string]any{"answer": "Recovered answer"}}}, "")
+								return
+							}
 							streamMockResponse(w, "retry", attempt, nil, "Recovered answer")
 							return
 						}

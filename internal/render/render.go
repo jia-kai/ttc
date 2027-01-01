@@ -127,38 +127,17 @@ func tool(name string, args, result json.RawMessage, inspected bool) Markdown {
 	_ = json.Unmarshal(args, &a)
 	_ = json.Unmarshal(result, &v)
 	status, _ := v["status"].(string)
-	if name == "subagent" {
+	if name == "subagent" || name == "job_stop" && a["child_id"] != nil {
 		status, _ = v["assignment_status"].(string)
-	}
-	if name == "job_stop" && a["child_id"] != nil {
-		status, _ = v["child_state"].(string)
 	}
 	summary := "**" + Inline(name) + "**"
 	if name == "job_stop" {
 		summary = stopSummary(a, v)
 	}
 	detail := toolDetail(name, args, result, inspected)
-	if name == "subagent" {
-		if answer, ok := v["answer"].(string); ok {
-			label, _ := v["label"].(string)
-			if label == "" {
-				label, _ = a["label"].(string)
-			}
-			summary = "**subagent**"
-			if status != "" {
-				summary += " · " + Inline(Status(status))
-			}
-			summary += " · "
-			if label != "" {
-				summary += EscapeInline(SubagentBadge("", label, 64, false)) + " "
-			}
-			summary += "final answer " + EscapeInline(ResponsePrefix(answer)) + " ..."
-			return Markdown{Revision: 1, Summary: summary, Detail: detail}
-		}
-	}
 	if name != "glob" || status == "running" {
 		if status != "" {
-			if status == "running" && a["background"] == true && v["job_id"] != nil {
+			if status == "running" && (name == "subagent" || a["background"] == true) && v["job_id"] != nil {
 				status = "started"
 			}
 			summary += " · " + Inline(Status(status))
@@ -180,6 +159,10 @@ func tool(name string, args, result json.RawMessage, inspected bool) Markdown {
 		}
 		if command != "" {
 			summary += "\n\n" + Fence(clip(strings.Join(strings.Fields(Clean(command)), " "), 192), "sh")
+		}
+	} else if name == "subagent" {
+		if id, ok := a["id"].(string); ok {
+			summary += " · " + inlineCode(id)
 		}
 	} else if name != "job_stop" {
 		// Prefer the pattern over an optional search root; never preview file

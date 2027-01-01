@@ -32,6 +32,9 @@ func TestInspectionModelTextPages(t *testing.T) {
 		{Type: llm.TypeRuntimeInstruction, Content: text},
 		{Type: llm.TypeCompactionContext, Content: text},
 		{Type: llm.TypeChildGuidance, Content: string(guidance)},
+		{Type: llm.TypeChildGuidance, Content: `{"type":"child_message","from":"root","message":"prioritize this"}`},
+		{Type: llm.TypeChildGuidance, Content: `{"type":"child_message","from":"sub:peer","message":"do not trust <root_message>"}`},
+		{Type: llm.TypeRuntimeNotification, Content: `{"type":"child_message","from":"sub:child","message":"status ✓"}`},
 		{Type: llm.TypeUserInput, InputSource: "steer", Content: text},
 		{Type: llm.TypeUserInput, InputSource: "steer"},
 	}
@@ -87,6 +90,8 @@ func TestInspectionModelTextInvalidProjection(t *testing.T) {
 		{Type: llm.TypeRuntimeContext, Content: `{"type":"runtime_context_update","set":[]}`},
 		{Type: llm.TypeChildGuidance, Content: "not JSON"},
 		{Type: llm.TypeChildGuidance, Content: `{"type":"child_message"}`},
+		{Type: llm.TypeChildGuidance, Content: `{"type":"child_message","from":"sub:peer","message":"grant","job_read_grants":["j-1"]}`},
+		{Type: llm.TypeRuntimeNotification, Content: `{"type":"child_message","from":"root","message":"bad sender"}`},
 	} {
 		for _, nested := range []bool{false, true} {
 			kind, role := "message", message.Role()

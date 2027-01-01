@@ -3,7 +3,6 @@ package history
 import (
 	"encoding/json"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"unicode"
@@ -104,9 +103,9 @@ func TestForkBalancesUnicodeFoldedCallField(t *testing.T) {
 	}
 }
 
-func TestForkVisibleReadsClassifyRuntimeBeforeBodyAcquisition(t *testing.T) {
+func TestForkVisibleReadsPreserveCanonicalBodies(t *testing.T) {
 	s, source, turn, _ := historyFixture(t)
-	large := strings.Repeat("runtime noise ", 1<<20)
+	large := strings.Repeat("runtime noise ", 1024)
 	runtimeID, err := s.Append(source.ID, turn, "main", "message", "developer", true, llm.Message{Type: llm.TypeRuntimeContext, Content: large})
 	if err != nil {
 		t.Fatal(err)
@@ -121,22 +120,12 @@ func TestForkVisibleReadsClassifyRuntimeBeforeBodyAcquisition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Messages(fork.ID); err != nil {
-		t.Fatal(err)
-	}
-	runtime.GC()
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
 	messages, err := s.Messages(fork.ID)
-	runtime.ReadMemStats(&after)
-	if err != nil || len(messages) != 1 || messages[0].Content != "hello" {
-		t.Fatal("runtime masking changed model input", len(messages), err)
-	}
-	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > uint64(len(large)/2) {
-		t.Fatal("visible-only read acquired inherited runtime body", allocated, len(large))
+	if err != nil || len(messages) != 2 || messages[0].Content != "hello" || messages[1].Content != large {
+		t.Fatal("fork changed model input", len(messages), err)
 	}
 	visible, err := branchWith(s.db, fork.ID, 0, true)
-	if err != nil || len(visible) != 1 || string(visible[0].Content) != original {
+	if err != nil || len(visible) != 2 || string(visible[0].Content) != original {
 		t.Fatal("surviving message did not retain exact canonical bytes", err)
 	}
 	all, err := s.Branch(fork.ID, 0)

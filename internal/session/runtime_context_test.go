@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -169,6 +170,9 @@ func TestRuntimeContextProjectChangesAndFinishedJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	initial := runtimeFields(t, m, "runtime_context")
+	if string(initial["your_id"]) != `"root"` || initial["actor"] != nil || string(initial["siblings"]) != "[]" {
+		t.Fatal("incorrect public identity", m.Content)
+	}
 	for _, key := range []string{"project", "live_jobs", "live_timers", "children", "binary_files"} {
 		if _, ok := initial[key]; !ok {
 			t.Fatal("incomplete baseline", key)
@@ -220,11 +224,11 @@ func TestRuntimeContextProjectChangesAndFinishedJobs(t *testing.T) {
 func TestFreshRuntimeBaselineIncludesOnlyAccessibleActiveInventories(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	seedRuntime(t, r, "Inspect fresh inventories")
-	actor := "main/child_fixture"
+	actor := "sub:fixture"
 	for _, job := range []jobs.Snapshot{
 		{ID: "own", Owner: actor, Status: "running"},
 		{ID: "descendant", Owner: actor + "/child_nested", Status: "running"},
-		{ID: "sibling", Owner: "main/child_other", Status: "running"},
+		{ID: "sibling", Owner: "sub:other", Status: "running"},
 		{ID: "finished", Owner: actor, Status: "completed"},
 	} {
 		r.publishJob(job)
@@ -232,14 +236,12 @@ func TestFreshRuntimeBaselineIncludesOnlyAccessibleActiveInventories(t *testing.
 	for _, timer := range []wakeup{
 		{ID: "own", actor: actor, Status: "scheduled"},
 		{ID: "descendant", actor: actor + "/child_nested", Status: "scheduled"},
-		{ID: "sibling", actor: "main/child_other", Status: "scheduled"},
+		{ID: "sibling", actor: "sub:other", Status: "scheduled"},
 		{ID: "cancelled", actor: actor, Status: "cancelled"},
 	} {
 		r.publishTimer(timer)
 	}
-	if err := r.publishChild(tool.ChildView{ID: actor, ChildState: "running", AssignmentStatus: "running"}); err != nil {
-		t.Fatal(err)
-	}
+	r.publishedChildren[actor] = tool.ChildView{ID: actor, ChildState: "running", AssignmentStatus: "running"}
 	message, _, err := r.runtimeContext(context.Background(), actor, r.selection, contextCursor{})
 	if err != nil {
 		t.Fatal(err)
@@ -249,11 +251,75 @@ func TestFreshRuntimeBaselineIncludesOnlyAccessibleActiveInventories(t *testing.
 	if err := json.Unmarshal([]byte(message.Content), &view); err != nil {
 		t.Fatal(err)
 	}
-	if len(view.Jobs) != 2 || view.Jobs[0].ID != "descendant" || view.Jobs[1].ID != "own" || len(view.Timers) != 2 || view.Timers[0].ID != "descendant" || view.Timers[1].ID != "own" || len(view.Children) != 1 || view.Children[0].ID != actor {
+	if len(view.Jobs) != 1 || view.Jobs[0].ID != "own" || len(view.Timers) != 1 || view.Timers[0].ID != "own" || fields["children"] != nil {
 		t.Fatal("baseline did not reflect accessible active inventories", view)
 	}
 	if fields["changes_since_previous_request"] != nil {
 		t.Fatal("fresh actor inherited terminal transitions", message.Content)
+	}
+}
+
+func TestSiblingDiscoveryBaselineAndJobList(t *testing.T) {
+	r, _ := runtimeFixture(t, nil)
+	seedRuntime(t, r, "Discover peers")
+	add := func(child *codingChild) {
+		t.Helper()
+		r.coordinator.childMu.Lock()
+		r.coordinator.children[child.id] = child
+		view := child.view()
+		r.coordinator.childMu.Unlock()
+		r.publishedChildren[view.ID] = view
+	}
+	add(&codingChild{id: "sub:self", state: "running", job: "self-job"})
+	add(&codingChild{id: "sub:peer", state: "running", job: "peer-job"})
+	add(&codingChild{id: "sub:solo", state: "running", job: "solo-job", independent: true})
+	add(&codingChild{id: "sub:cold", state: "idle", job: "expired-job"})
+	r.publishJob(jobs.Snapshot{ID: "root-job", Owner: "main", Status: "running"})
+	r.publishJob(jobs.Snapshot{ID: "peer-job", Owner: "sub:peer", Status: "running"})
+	baseline := func(actor string) (runtimeContext, contextCursor) {
+		t.Helper()
+		msg, cursor, err := r.runtimeContext(t.Context(), actor, r.selection, contextCursor{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got runtimeContext
+		if err := json.Unmarshal([]byte(msg.Content), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got, cursor
+	}
+	root, _ := baseline("main")
+	if len(root.Children) != 3 || !root.Children[2].Independent || len(root.Jobs) != 2 || root.Jobs[1].Owner != "root" {
+		t.Fatal(root)
+	}
+	self, cursor := baseline("sub:self")
+	if self.Actor != "sub:self" || !slices.Equal(self.Siblings, []string{"sub:peer"}) || self.Children != nil || len(self.Jobs) != 0 {
+		t.Fatal(self)
+	}
+	solo, _ := baseline("sub:solo")
+	if len(solo.Siblings) != 0 || solo.Children != nil {
+		t.Fatal(solo)
+	}
+	add(&codingChild{id: "sub:another", state: "running", job: "another-job"})
+	if msg, _, err := r.runtimeContext(t.Context(), self.Actor, r.selection, cursor); err != nil || msg != nil {
+		t.Fatal("sibling changes must not trigger a context update", msg, err)
+	}
+	list := func(actor, args string) string {
+		t.Helper()
+		record := r.Tools.Invoke(t.Context(), tool.Execution{Actor: actor}, "job_list", []byte(args))
+		return record.ProjectedText()
+	}
+	if got := list("main", `{"kind":"subagent","state":"all"}`); !strings.Contains(got, "sub:cold") || !strings.Contains(got, "*independent*") {
+		t.Fatal(got)
+	}
+	if got := list("main", `{}`); strings.Contains(got, "sub:cold") {
+		t.Fatal(got)
+	}
+	if got := list(self.Actor, `{"kind":"subagent"}`); !strings.Contains(got, "siblings: 2  sub:another, sub:peer") || strings.Contains(got, "peer-job") || strings.Contains(got, "sub:solo") {
+		t.Fatal(got)
+	}
+	if got := list(solo.Actor, `{"state":"all"}`); !strings.Contains(got, "siblings: 0") || strings.Count(got, "sub:") != 1 {
+		t.Fatal(got)
 	}
 }
 

@@ -30,12 +30,10 @@ func TestChildAwaitReceivesOnlyItsTimerAndMarksDelivery(t *testing.T) {
 				if !found {
 					t.Error("child did not receive its timer notification")
 				}
-				return emit(llm.StreamEvent{Kind: "text", Text: "Timer received"})
+				return emitFinish(emit, "Timer received")
 			}}
-			_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"persistent":false,"prompt":"timer","label":"timer child"}`)}})
-			result := childInvocation(t, r, ids[0], `{"persistent":false,"prompt":"timer","label":"timer child"}`)
-			if result["ok"] != true || result["assignment_status"] != "completed" {
-				t.Fatal(result)
+			if done := waitChild(t, r, launchAudit(t, r)); done["assignment_status"] != "completed" {
+				t.Fatal(done)
 			}
 			timers := r.timers.list()
 			if len(timers) != 1 || timers[0].Last != "delivered" {

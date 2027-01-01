@@ -4,12 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
-	"ttc/internal/historytest"
 	"unicode/utf8"
 
 	"ttc/internal/history"
@@ -17,81 +14,40 @@ import (
 	"ttc/internal/llm"
 )
 
-func TestDisposableChildDeliversBoundedFinalAnswerAndStopsOwnedJobs(t *testing.T) {
+func TestChildDeliversBoundedFinalAnswerWithoutCommentary(t *testing.T) {
 	answer := "Final answer:\n" + strings.Repeat("界", history.MaxChildAnswerBytes/3+100)
 	r, _ := runtimeFixture(t, []llm.ScriptResponse{
-		{Calls: []llm.ToolCall{{ID: "child", Name: "subagent", Arguments: []byte(`{"prompt":"answer with evidence","label":"audit","persistent":false}`)}}},
-		{Text: "Intermediate commentary must not become the answer.", Calls: []llm.ToolCall{{ID: "shell", Name: "shell", Arguments: []byte(`{"command":"sleep 30","background":true}`)}}},
-		{Text: answer},
-		{Text: "Parent used the delivered answer."},
+		{Text: "Intermediate commentary must not become the answer.", Calls: []llm.ToolCall{{ID: "list", Name: "job_list", Arguments: []byte(`{}`)}}},
+		{Calls: []llm.ToolCall{finishCall(answer)}},
 	})
 	r.Emit = nil
-	m := llm.Message{Type: llm.TypeUserInput, Content: "Run a disposable audit"}
-	if _, err := r.Run(&m); err != nil {
-		t.Fatal(err)
+	launch := launchAudit(t, r)
+	result := waitChild(t, r, launch)
+	requireChildLifecycle(t, result, "completed", "idle")
+	delivered, ok := result["answer"].(string)
+	if !ok || delivered == "" || len(delivered) > history.MaxChildAnswerBytes || !utf8.ValidString(delivered) || !strings.HasPrefix(answer, delivered) || result["answer_truncated"] != true {
+		t.Fatal("invalid delivered answer", result)
 	}
-	if len(r.ChildViews("main")) != 0 || len(r.jobs().Live()) != 0 || r.HasNotifications() {
-		t.Fatal("disposable child or owned job still active")
+	if result["stdout"] != nil || launch["answer"] != nil || len(pendingMainNotices(t, r)) != 1 {
+		t.Fatal("duplicated answer", launch, result)
 	}
-	if totals := r.UsageSnapshot().Totals; totals.Requests != 4 || totals.ReportedRequests != 0 {
-		t.Fatal("offline child requests not counted exactly once", totals)
-	}
-	messages, err := r.Store.Messages(r.Current())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var entryID int64
-	for _, message := range messages {
-		if message.Type == llm.TypeToolResult && message.CallID == "child" {
-			head, delivered, hasAnswer := strings.Cut(message.Content, "\nanswer:\n")
-			if !hasAnswer || delivered == "" || len(delivered) > history.MaxChildAnswerBytes || !utf8.ValidString(delivered) || !strings.HasPrefix(answer, delivered) {
-				t.Fatal("invalid delivered answer", message.Content)
-			}
-			fields := strings.Split(head, "\n")
-			for _, key := range []string{"answer_truncated: true", "persistent: false"} {
-				if !slices.Contains(fields, key) {
-					t.Fatal("missing completion field", key, head)
-				}
-			}
-			for _, field := range fields {
-				if id, ok := strings.CutPrefix(field, "result_entry_id: "); ok {
-					entryID, err = strconv.ParseInt(id, 10, 64)
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
-				if strings.HasPrefix(field, "stdout:") {
-					t.Fatal("repeated stdout", head)
-				}
-			}
-		}
-		if strings.Contains(message.Content, "Intermediate commentary") {
-			t.Fatal("intermediate child transcript leaked")
-		}
-	}
-	if entryID <= 0 {
-		t.Fatal("missing original answer reference")
-	}
-	entry, err := r.Store.Entry(entryID)
+	entry, err := r.Store.Entry(int64(result["result_entry_id"].(float64)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var original llm.Message
-	if err := json.Unmarshal(entry.Content, &original); err != nil || original.Content != answer {
+	if err := json.Unmarshal(entry.Content, &original); err != nil || len(original.Calls) != 1 || original.Calls[0].Name != "finish_assignment" {
+		t.Fatal("immutable terminal tool call lost", err)
+	}
+	var full struct {
+		Answer string `json:"answer"`
+	}
+	if err := json.Unmarshal(original.Calls[0].Arguments, &full); err != nil || full.Answer != answer {
 		t.Fatal("full immutable answer lost", err)
-	}
-	var shellStopped bool
-	for _, job := range r.JobMetadata() {
-		if job.Kind == "shell" {
-			shellStopped = job.Status == "cancelled"
-		}
-	}
-	if !shellStopped {
-		t.Fatal("child-owned shell was not stopped")
 	}
 }
 
-func TestBackgroundChildAnswerDeliveredOnceAcrossCompaction(t *testing.T) {
+func TestChildAnswerDeliveredOnceAcrossCompaction(t *testing.T) {
 	for _, command := range []string{"/compact", "/force-compact"} {
 		t.Run(command, func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
@@ -101,23 +57,27 @@ func TestBackgroundChildAnswerDeliveredOnceAcrossCompaction(t *testing.T) {
 			seedCompactionHistory(t, r, strings.Repeat("Earlier research context. ", 100))
 			started, release := make(chan struct{}), make(chan struct{})
 			const answer = "The audit found one actionable issue."
+			const summary = "An audit is running; consume its completion answer."
 			mainCalls, delivered := 0, 0
 			r.Provider = &childProvider{stream: func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
 				text := "Parent is waiting for the child."
 				if req.NoTools {
-					text = "A disposable audit is running; consume its completion answer."
-				} else if strings.HasPrefix(req.ConversationID, "main/child_") {
+					text = summary
+				} else if strings.HasPrefix(req.ConversationID, "agent_") {
 					close(started)
 					select {
 					case <-release:
 					case <-ctx.Done():
 						return ctx.Err()
 					}
-					text = answer
+					if err := emitFinish(emit, answer); err != nil {
+						return err
+					}
+					text = ""
 				} else {
 					mainCalls++
 					if mainCalls == 1 {
-						call := llm.ToolCall{ID: "background", Name: "subagent", Arguments: []byte(`{"prompt":"audit","label":"audit","persistent":false,"background":true}`)}
+						call := llm.ToolCall{ID: "background", Name: "subagent", Arguments: []byte(`{"assignment":"audit","id":"sub:audit","action":"new"}`)}
 						if err := emit(llm.StreamEvent{Kind: "call", Call: &call}); err != nil {
 							return err
 						}
@@ -129,7 +89,7 @@ func TestBackgroundChildAnswerDeliveredOnceAcrossCompaction(t *testing.T) {
 						}
 						var finish childNotification
 						if json.Unmarshal([]byte(m.Content), &finish) == nil && finish.Type == "child_turn_finished" {
-							if finish.Answer == nil || *finish.Answer != answer || finish.Persistent || finish.Truncated || m.EventSeq == 0 {
+							if finish.Answer == nil || *finish.Answer != answer || finish.Truncated || m.EventSeq == 0 {
 								t.Error("invalid child completion", finish, m.EventSeq)
 							}
 							delivered++
@@ -157,22 +117,22 @@ func TestBackgroundChildAnswerDeliveredOnceAcrossCompaction(t *testing.T) {
 				t.Fatal(err)
 			}
 			messages, err := r.Store.Messages(r.Current())
-			if err != nil || len(messages) == 0 || !reflect.DeepEqual(messages[0], llm.NewCompactionContext("A disposable audit is running; consume its completion answer.")) {
+			if err != nil || len(messages) == 0 || !reflect.DeepEqual(messages[0], llm.NewCompactionContext(summary)) {
 				t.Fatal("normal/forced handoff did not persist the exact typed context", messages, err)
 			}
 			close(release)
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			if _, err := r.jobs().Wait(ctx, "main", views[0].JobID, nil); err != nil {
 				t.Fatal(err)
 			}
 			if !r.HasNotifications() {
-				t.Fatal("missing background completion")
+				t.Fatal("missing completion")
 			}
 			if _, err := r.Run(nil); err != nil {
 				t.Fatal(err)
 			}
-			if delivered != 1 || mainCalls != 3 || r.HasNotifications() || len(r.ChildViews("main")) != 0 {
+			if delivered != 1 || mainCalls != 3 || r.HasNotifications() || len(r.ChildViews("main")) != 1 {
 				t.Fatal("completion duplicated or required retrieval", delivered, mainCalls)
 			}
 			if totals := r.UsageSnapshot().Totals; totals.Requests != 5 || totals.ReportedRequests != 5 || totals.Tokens.InputTokens != 500 {
@@ -184,43 +144,14 @@ func TestBackgroundChildAnswerDeliveredOnceAcrossCompaction(t *testing.T) {
 
 func TestChildResultUsesCommittedCompletionBeforeJobSnapshot(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
-	child := &codingChild{id: "main/child_fixture", state: "running"} // A later assignment may already be running.
-	for _, answer := range []string{"Final answer", ""} {
-		assignment := &childAssignment{turn: "ct", finish: 1, completion: history.ChildFinish{Outcome: "completed", ContextState: "idle", Persistent: true, ResultEntry: 2, Answer: answer}}
-		result := r.childResult(child, assignment, jobs.Snapshot{Status: "running", Stdout: "Intermediate commentary"})
+	child := &codingChild{id: "sub:fixture", state: "running"} // A later assignment may already be running.
+	assignment := &childAssignment{turn: "ct", completion: history.ChildFinish{Outcome: "completed", ContextState: "idle", ResultEntry: 2, Answer: "final answer"}}
+	for _, status := range []string{"running", "completed"} {
+		result := r.childResult(child, assignment, jobs.Snapshot{Status: status, Stdout: "Intermediate commentary or final answer", Stderr: "PRIVATE_STDERR_SENTINEL"})
 		requireChildLifecycle(t, result, "completed", "idle")
-		if result.AssignmentStatus != "completed" || result.Answer == nil || *result.Answer != answer || result.Stdout != nil {
-			t.Fatal("fast completion lost its answer or exposed commentary", result)
+		object := requireNoChildDiagnostics(t, result)
+		if object["answer"] != nil || object["stdout"] != nil || object["finish_event_seq"] != nil {
+			t.Fatal("launch duplicates completion", result)
 		}
-		assignment.background = true
-		for _, status := range []string{"running", "completed"} {
-			result = r.childResult(child, assignment, jobs.Snapshot{Status: status, Stdout: "Intermediate commentary or final answer"})
-			requireChildLifecycle(t, result, "completed", "idle")
-			if result.Answer != nil || result.Stdout != nil || result.FinishEventSeq != 0 {
-				t.Fatal("background launch duplicates completion", result)
-			}
-		}
-	}
-}
-
-func TestChildCommitFailureStopsPersistentOwnedJobs(t *testing.T) {
-	r, _ := runtimeFixture(t, []llm.ScriptResponse{
-		{Calls: []llm.ToolCall{{ID: "child", Name: "subagent", Arguments: []byte(`{"prompt":"audit","label":"audit","persistent":true}`)}}},
-		{Calls: []llm.ToolCall{{ID: "shell", Name: "shell", Arguments: []byte(`{"command":"sleep 30","background":true}`)}}},
-		{Text: "Final audit answer"},
-	})
-	r.Emit = nil
-	if _, err := historytest.DB(t, r.Store).Exec(`CREATE TRIGGER reject_child_finish BEFORE INSERT ON entries
-WHEN json_extract(NEW.content_json,'$.type')='child_turn_finished'
-BEGIN SELECT RAISE(ABORT,'injected child commit failure'); END`); err != nil {
-		t.Fatal(err)
-	}
-	m := llm.Message{Type: llm.TypeUserInput, Content: "Audit"}
-	_, err := r.Run(&m)
-	if err == nil || !strings.Contains(err.Error(), "injected child commit failure") {
-		t.Fatal("commit failure was not reported", err)
-	}
-	if len(r.ChildViews("main")) != 0 || len(r.jobs().Live()) != 0 {
-		t.Fatal("failed child commit leaked context or owned job")
 	}
 }

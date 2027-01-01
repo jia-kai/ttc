@@ -51,7 +51,7 @@ func recoveryBody(body json.RawMessage) (map[string]json.RawMessage, error) {
 		return nil, errors.New("recovery body requires a nonempty type")
 	}
 	switch kind {
-	case "job_exit", "await_deadline", "child_notification", "child_compacted", "child_steer_delivered", "child_steer_undelivered":
+	case "job_exit", "await_deadline", "child_message", "message_undelivered", "child_notification", "child_compacted", "child_steer_delivered", "child_steer_undelivered":
 	case "wakeup":
 		var id string
 		if json.Unmarshal(object["wakeup_id"], &id) != nil || id == "" {

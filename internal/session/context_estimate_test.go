@@ -233,6 +233,9 @@ func TestActorStreamUsesExactPreparedAdmission(t *testing.T) {
 					if req.Prepared != prepared || !reflect.DeepEqual(req, estimated) {
 						t.Fatal("stream reconstructed or lost prepared admission input")
 					}
+					if role == "child" {
+						return emitFinish(emit, "Done.")
+					}
 					return emit(llm.StreamEvent{Kind: "text", Text: "Done."})
 				},
 			}
@@ -242,16 +245,18 @@ func TestActorStreamUsesExactPreparedAdmission(t *testing.T) {
 				}
 			} else {
 				seedRuntime(t, r, "Parent task.")
-				actor := "main/child_prepared"
+				var task childTask
 				if role == "aside" {
-					actor = "main/btw_prepared"
+					actor := "main/btw_prepared"
+					turn, err := r.Store.BeginChildTurn(r.Current(), actor, r.selection)
+					if err != nil {
+						t.Fatal(err)
+					}
+					task = childTask{actor: actor, turn: turn, prompt: "Research.", input: childModelInput(actor, r.selection, r.Tools, nil, true), tools: r.Tools, aside: true}
+				} else {
+					task = directAssignment(t, r, "sub:prepared", "Research.")
 				}
-				turn, err := r.Store.BeginChildTurn(r.Current(), actor, r.selection)
-				if err != nil {
-					t.Fatal(err)
-				}
-				input := childModelInput(actor, r.selection, r.Tools, nil, role == "aside")
-				if err := r.runChild(context.Background(), childTask{actor: actor, turn: turn, prompt: "Research.", input: input, tools: r.Tools, aside: role == "aside"}, io.Discard, io.Discard); err != nil {
+				if err := runDirectAssignment(t.Context(), r, task, io.Discard); err != nil {
 					t.Fatal(err)
 				}
 			}

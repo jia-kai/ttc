@@ -67,9 +67,11 @@ func (s *Store) prepareRequestItems(tip int64, payload []byte, items []llm.Inspe
 	cache := &s.boundaryItems
 	return cache.batch(s.cas, func(w cas.Writer) error {
 		var err error
-		p.raw, err = boundaryArtifact(w, payload)
-		if err != nil {
-			return err
+		if p.raw == "" {
+			p.raw, err = boundaryArtifact(w, payload)
+			if err != nil {
+				return err
+			}
 		}
 		prefix, err := boundaryChunks(w, []byte(header))
 		if err != nil {

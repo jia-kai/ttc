@@ -34,10 +34,10 @@ JobMarkRunning:
 JobRetentionReminder: >-
   Resolve these older unread jobs promptly: ids=%s. If you have already reviewed
   all needed results, call job_mark_read(ids="*") to mark your finished jobs and
-  those of idle or closed descendants as read, including unlisted jobs.
-  Otherwise, check status with job_list(job_ids=[...]). Use job_read for results
-  you need and job_mark_read(ids=[...]) for results you want to skip. Both
-  actions immediately remove metadata for the listed jobs they acknowledge.
+  those of inactive descendants as read, including unlisted jobs. Otherwise,
+  check status with job_list(job_ids=[...]). Use job_read for results you need
+  and job_mark_read(ids=[...]) for results you want to skip. Both actions
+  immediately remove metadata for the listed jobs they acknowledge.
 JobCapacity: >-
   No slot available among %d shared non-agent jobs. Use job_list and job_stop to
   release unneeded jobs you control, or retry with a longer
@@ -61,7 +61,9 @@ JobLSPExited:
   language server exited; inspect job_read(stream=stderr), then use job_list to
   find an accessible server or start a new server with shell if available;
   otherwise report the missing server
-JobCannotStopOwnTask: a child cannot stop its own task
+JobCannotStopOwnTask: >-
+  You cannot cancel your own assignment with job_stop. If you are done or
+  blocked, call finish_assignment and tell root what remains.
 JobLSPProtocolStdout:
   LSP stdout belongs to the protocol client; set stream=stderr for server
   diagnostics

@@ -124,7 +124,6 @@ func TestManualLoadsSnapshotBalancedHistoryAndRemainIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want = want[:len(want)-1] // The new runtime supplies its own environment.
 	call.ID = "unfinished"
 	if _, _, err := s.Assistant(source.ID, turn, "main", request, llm.Message{Type: llm.TypeAssistant, Content: "incomplete", Calls: []llm.ToolCall{call}}); err != nil {
 		t.Fatal(err)

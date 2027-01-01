@@ -1,5 +1,6 @@
 """Deterministic long child answer and compact transcript assertions."""
 import json
+import re
 import sqlite3
 
 CHILD_PREFIX = 'CHILD-PREVIEW 4.0'
@@ -18,8 +19,12 @@ CHILD_ANSWER = '\n'.join([
 ])
 
 
-def verify_child_answers(db, results):
+def verify_child_answers(db, results=None):
     """Check capped parent answers reference complete durable child messages."""
+    if results is None:
+        results = [json.loads(row[0]) for row in db.execute(
+            "SELECT content_json FROM entries WHERE json_extract(content_json,'$.type')='child_turn_finished' ORDER BY id")]
+        assert len(results) == 2 and results[0]['child_turn_id'] != results[1]['child_turn_id'], results
     assert results, 'missing child results'
     expected = CHILD_ANSWER.encode()[:CHILD_ANSWER_CAP].decode()
     for result in results:
@@ -27,9 +32,11 @@ def verify_child_answers(db, results):
         assert result['answer_truncated'] is True, result
         row = db.execute('SELECT actor_id,content_json FROM entries WHERE id=?',
                          (result['result_entry_id'],)).fetchone()
-        assert row is not None and row[0] != 'main', result
+        assert row is not None and row[0] == 'sub:fixture', result
         message = json.loads(row[1])
-        assert message.get('type') == 'assistant' and message['content'] == CHILD_ANSWER, result
+        assert message.get('type') == 'assistant' and len(message.get('calls', [])) == 1, result
+        call = message['calls'][0]
+        assert call['name'] == 'finish_assignment' and call['arguments']['answer'] == CHILD_ANSWER, result
         assert 'role' not in message and 'runtime' not in message, message
 
 
@@ -43,8 +50,8 @@ def compact_rows(text, narrow=False):
     assert '"answer"' not in text and '"answer_truncated"' not in text, text
     responses, completions = [], []
     for number, row in enumerate(text.splitlines(), 1):
-        response = '[Fixture check] assistant ' in row and 'CHILD' in row
-        completion = 'subagent' in row and 'done' in row and 'Fixture check' in row
+        response = '[sub:fixture] assistant ' in row and 'CHILD' in row
+        completion = '[sub:fixture] final answer ' in row
         if narrow and not (response or completion):
             continue
         if not narrow and CHILD_PREFIX not in row:
@@ -60,6 +67,12 @@ def compact_rows(text, narrow=False):
             raise AssertionError('child prefix outside compact response/completion row: ' + row)
     assert responses and completions, text
     return responses[0], completions[0]
+
+
+def inspector_has_tail(text):
+    """Raw JSON can split finish_assignment's string across screen rows."""
+    body = ''.join(re.split('[│█]', line)[1] for line in text.splitlines() if '│' in line)
+    return CHILD_TAIL in text or ''.join(CHILD_TAIL.split()) in ''.join(body.split())
 
 
 def child_response_target(db):
@@ -78,7 +91,7 @@ def child_response_row(text, title):
     """Find the target boundary even when the terminal clips its semantic suffix."""
     marker = title.split(' · attempt ', 1)[0]
     matches = [number for number, row in enumerate(text.splitlines(), 1)
-               if '[Fixture check]' in row and marker in row]
+               if '[sub:fixture]' in row and marker in row]
     assert len(matches) == 1, (marker, text)
     return matches[0]
 

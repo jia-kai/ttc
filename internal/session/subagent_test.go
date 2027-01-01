@@ -38,13 +38,13 @@ func (p *childProvider) RestoreEstimate(checkpoint llm.TokenCheckpoint, usage ll
 	return checkpoint.Validate()
 }
 
-func TestSubagentRequiresConciseTitle(t *testing.T) {
+func TestSubagentRequiresValidID(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
-	for _, label := range []string{"", "   ", strings.Repeat("界", 65), "two\nlines", "two\u2028lines", "tab\ttitle", "bad\x1btitle", "one two three four five"} {
-		args, _ := json.Marshal(map[string]any{"persistent": true, "prompt": "task", "label": label})
+	for _, id := range []string{"", "root", "main", "sub:", "Sub:name", "sub:界", "sub:two words", "sub:bad\n", "sub:path/name", "sub:" + strings.Repeat("a", 61)} {
+		args, _ := json.Marshal(map[string]any{"action": "new", "assignment": "task", "id": id})
 		record := r.Tools.Invoke(context.Background(), tool.Execution{SessionID: r.Current(), Actor: "main", CallID: "invalid"}, "subagent", args)
 		if !strings.Contains(string(record.Result), "invalid_arguments") {
-			t.Fatal(label, string(record.Result))
+			t.Fatal(id, string(record.Result))
 		}
 	}
 }
@@ -63,11 +63,7 @@ func TestInitialRequestDescribesSubagentCapacity(t *testing.T) {
 			}
 			seen = true
 			for _, want := range []string{
-				fmt.Sprintf("share a limit of %d slots", maxChildSlots),
-				"including idle retained children",
-				"running /btw asides",
-				"job_stop(child_id=...)",
-				"follow-ups reuse the existing slot",
+				fmt.Sprint(maxChildSlots), "idle", "/btw", "resume", "clear",
 			} {
 				if !strings.Contains(definition.Description, want) {
 					t.Errorf("subagent description missing %q: %s", want, definition.Description)
@@ -88,32 +84,36 @@ func TestInitialRequestDescribesSubagentCapacity(t *testing.T) {
 	}
 }
 
-func TestForegroundChildSharedUndoAndInspectableTools(t *testing.T) {
+func TestChildSharedUndoAndInspectableTools(t *testing.T) {
 	r, events := runtimeFixture(t, []llm.ScriptResponse{
-		{Calls: []llm.ToolCall{{ID: "child", Name: "subagent", Arguments: []byte(`{"persistent":true,"prompt":"write the result","label":"writer"}`)}}},
 		{Calls: []llm.ToolCall{{ID: "write", Name: "write", Arguments: []byte(`{"path":"child.txt","content":"result\n"}`)}}},
-		{Text: "Child finished."}, {Text: "Parent finished."},
+		{Calls: []llm.ToolCall{finishCall("Child finished.")}}, {Text: "Parent finished."},
 	})
-	m := llm.Message{Type: llm.TypeUserInput, Content: "Private parent context"}
-	if _, err := r.Run(&m); err != nil {
+	const args = `{"id":"sub:writer","action":"new","assignment":"write the result"}`
+	turn, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "child", Name: "subagent", Arguments: []byte(args)}})
+	requireChildLifecycle(t, waitChild(t, r, childInvocation(t, r, ids[0], args)), "completed", "idle")
+	if err := r.Store.FinishTurn(turn, "completed"); err != nil {
 		t.Fatal(err)
 	}
-	if totals := r.UsageSnapshot().Totals; totals.Requests != 4 || totals.ReportedRequests != 0 {
+	if _, err := r.Run(nil); err != nil {
+		t.Fatal(err)
+	}
+	if totals := r.UsageSnapshot().Totals; totals.Requests != 3 || totals.ReportedRequests != 0 {
 		t.Fatal("offline child responses missing from parent totals", totals)
 	}
 	var childTool bool
 	for len(events) > 0 {
 		e := <-events
-		if e.Kind == "tool" && strings.HasPrefix(e.Actor, "main/child") {
+		if e.Kind == "tool" && e.Actor == "sub:writer" {
 			entry, err := r.Store.Entry(e.EntryID)
 			if err != nil || entry.Kind != "tool_result" || entry.Visible || entry.Actor == "main" {
 				t.Fatal(entry, err)
 			}
 			text, err := r.Store.ReadInspection(context.Background(), entry.ID)
-			if err != nil || !strings.Contains(text.Text, "child.txt") {
+			if err != nil {
 				t.Fatal(text.Text, err)
 			}
-			childTool = true
+			childTool = childTool || strings.Contains(text.Text, "child.txt")
 		}
 	}
 	if !childTool {
@@ -152,7 +152,7 @@ func TestBackgroundChildFrozenSelectionAcrossCompaction(t *testing.T) {
 	var childPrior llm.PreparedInput
 	p := &childProvider{estimate: estimateAssignmentTestPrefix}
 	p.stream = func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
-		if strings.HasPrefix(req.ConversationID, "main/child_") {
+		if strings.HasPrefix(req.ConversationID, "agent_") {
 			checkAssignmentTestPrefix(t, req, childPrior)
 			childPrior = req.Prepared
 			var latest runtimeContext
@@ -183,7 +183,7 @@ func TestBackgroundChildFrozenSelectionAcrossCompaction(t *testing.T) {
 				call := llm.ToolCall{ID: "write", Name: "write", Arguments: []byte(`{"path":"child-after-compact.txt","content":"safe\n"}`)}
 				return emit(llm.StreamEvent{Kind: "call", Call: &call})
 			}
-			return emit(llm.StreamEvent{Kind: "text", Text: "Done after compaction."})
+			return emitFinish(emit, "Done after compaction.")
 		}
 		if req.NoTools {
 			if err := emit(llm.StreamEvent{Kind: "retry", Retry: &llm.Retry{Attempt: 2, MaxAttempts: llm.DefaultMaxAttempts, Reason: "HTTP 429"}}); err != nil {
@@ -193,7 +193,7 @@ func TestBackgroundChildFrozenSelectionAcrossCompaction(t *testing.T) {
 		}
 		last := req.Messages[len(req.Messages)-2]
 		if last.Role() == "user" && strings.HasPrefix(last.Content, "Private parent") {
-			call := llm.ToolCall{ID: "child", Name: "subagent", Arguments: []byte(`{"persistent":true,"prompt":"write after gate","label":"background writer","background":true}`)}
+			call := llm.ToolCall{ID: "child", Name: "subagent", Arguments: []byte(`{"action":"new","assignment":"write after gate","id":"sub:writer"}`)}
 			return emit(llm.StreamEvent{Kind: "call", Call: &call})
 		}
 		return emit(llm.StreamEvent{Kind: "text", Text: "Parent done."})

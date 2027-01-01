@@ -2,7 +2,6 @@ package jobs
 
 import (
 	"container/list"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"sort"
@@ -14,11 +13,7 @@ import (
 
 const recentCompletions = 64
 
-func runtimePrefix() string {
-	var nonce [4]byte
-	rand.Read(nonce[:])
-	return fmt.Sprintf("j-%x-", nonce)
-}
+type sequenceRange struct{ first, last uint64 }
 
 // RunningAsides counts the live /btw jobs sharing the session's child slots.
 func (m *Manager) RunningAsides() int {
@@ -33,11 +28,31 @@ func (m *Manager) RunningAsides() int {
 	return n
 }
 
-// Allocate only at successful registration. Absence of an issued ID then
-// proves eviction without retaining a tombstone for every prior job.
+// Only this manager's own allocations imply eviction on a later miss.
+// Concurrent forks can interleave allocations from the same counter.
+func (m *Manager) assignIDLocked(j *job) error {
+	n := m.sequence + 1
+	if m.NextSequence != nil {
+		var err error
+		n, err = m.NextSequence()
+		if err != nil {
+			return err
+		}
+	}
+	if n <= m.sequence {
+		return errors.New("job sequence did not advance")
+	}
+	if len(m.issued) == 0 || n != m.sequence+1 {
+		m.issued = append(m.issued, sequenceRange{first: n, last: n})
+	} else {
+		m.issued[len(m.issued)-1].last = n
+	}
+	m.sequence = n
+	j.view.ID = "j-" + strconv.FormatUint(n, 16)
+	return nil
+}
+
 func (m *Manager) registerLocked(j *job) {
-	m.sequence++
-	j.view.ID = m.prefix + strconv.FormatUint(m.sequence, 16)
 	m.jobs[j.view.ID] = j
 	if j.view.Status == "running" {
 		m.active[j.view.ID] = j
@@ -47,12 +62,16 @@ func (m *Manager) registerLocked(j *job) {
 }
 
 func (m *Manager) evictedLocked(actor, id string) bool {
-	if actor != "main" || m.jobs[id] != nil || !strings.HasPrefix(id, m.prefix) {
+	suffix, ok := strings.CutPrefix(id, "j-")
+	if actor != "main" || m.jobs[id] != nil || !ok {
 		return false
 	}
-	suffix := id[len(m.prefix):]
 	n, err := strconv.ParseUint(suffix, 16, 64)
-	return err == nil && n > 0 && n <= m.sequence && strconv.FormatUint(n, 16) == suffix
+	if err != nil || strconv.FormatUint(n, 16) != suffix {
+		return false
+	}
+	i := sort.Search(len(m.issued), func(i int) bool { return m.issued[i].last >= n })
+	return i < len(m.issued) && m.issued[i].first <= n
 }
 
 func (m *Manager) unavailableLocked(actor, id string) error {
@@ -181,6 +200,24 @@ func (m *Manager) MarkAllRead(actor string) int {
 	return count
 }
 
+// MarkOwnedRead acknowledges a child's finished resources after StopOwned
+// joins their publications and before the child goes idle. Assignment and
+// aside results are consumed independently by the root.
+func (m *Manager) MarkOwnedRead(actor string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, j := range m.recent {
+		if j != nil && j.resultOwner() == actor && !j.result.read {
+			m.markReadLocked(j)
+		}
+	}
+	if overflow := m.unreadByOwner[actor]; overflow != nil {
+		for overflow.Len() != 0 {
+			m.markReadLocked(overflow.Front().Value.(*job))
+		}
+	}
+}
+
 func (m *Manager) markReadLocked(j *job) {
 	j.result.read = true
 	m.evictIfReadyLocked(j)
@@ -213,8 +250,11 @@ func (m *Manager) finishLocked(j *job) {
 		if old.result.read {
 			m.evictLocked(old)
 		} else {
-			old.result.overflow = m.overflow.PushBack(old)
-			m.unreadByOwner[old.resultOwner()]++
+			owner := old.resultOwner()
+			if m.unreadByOwner[owner] == nil {
+				m.unreadByOwner[owner] = list.New()
+			}
+			old.result.overflow = m.unreadByOwner[owner].PushBack(old)
 		}
 	}
 }
@@ -226,29 +266,13 @@ func (j *job) resultOwner() string {
 	return j.view.Owner
 }
 
-// Check distinct owners before walking a potentially long list of retained
-// children's jobs on every main request without a reminder.
-func (m *Manager) hasUnreadOverflowLocked(actor string, retained func(string) bool) bool {
-	if m.unreadByOwner[actor] > 0 {
-		return true
-	}
-	if actor == "main" {
-		for owner := range m.unreadByOwner {
-			if !retained(owner) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // UnreadOverflow returns the oldest unread IDs routed to actor outside the
-// recent window. Main inherits closed actors' results. retained must be pure.
+// recent window. Child resources are never routed to the root.
 // If supplied, pending lazily projects completion notices for this admission;
 // results they would acknowledge are skipped without changing retention.
-func (m *Manager) UnreadOverflow(actor string, limit int, retained func(string) bool, pending func() []*Receipt) []string {
+func (m *Manager) UnreadOverflow(actor string, limit int, pending func() []*Receipt) []string {
 	m.mu.Lock()
-	if limit <= 0 || !m.hasUnreadOverflowLocked(actor, retained) {
+	if limit <= 0 || m.unreadByOwner[actor] == nil {
 		m.mu.Unlock()
 		return nil
 	}
@@ -271,11 +295,14 @@ func (m *Manager) UnreadOverflow(actor string, limit int, retained func(string) 
 		}
 	}
 	defer m.mu.Unlock()
+	overflow := m.unreadByOwner[actor] // May have drained during notice decoding.
+	if overflow == nil {
+		return nil
+	}
 	var ids []string
-	for e := m.overflow.Front(); e != nil && len(ids) < limit; e = e.Next() {
+	for e := overflow.Front(); e != nil && len(ids) < limit; e = e.Next() {
 		j := e.Value.(*job)
-		owner := j.resultOwner()
-		if !skip[j] && (owner == actor || actor == "main" && !retained(owner)) {
+		if !skip[j] {
 			ids = append(ids, j.view.ID)
 		}
 	}
@@ -284,10 +311,10 @@ func (m *Manager) UnreadOverflow(actor string, limit int, retained func(string) 
 
 func (m *Manager) evictIfReadyLocked(j *job) {
 	if e := j.result.overflow; e != nil && j.result.read {
-		m.overflow.Remove(e)
 		owner := j.resultOwner()
-		m.unreadByOwner[owner]--
-		if m.unreadByOwner[owner] == 0 {
+		overflow := m.unreadByOwner[owner]
+		overflow.Remove(e)
+		if overflow.Len() == 0 {
 			delete(m.unreadByOwner, owner)
 		}
 		j.result.overflow = nil

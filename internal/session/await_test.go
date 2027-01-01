@@ -249,17 +249,18 @@ func TestChildAwaitCancellationSettlesResultAndCleansTimer(t *testing.T) {
 		}
 		return emit(llm.StreamEvent{Kind: "call", Call: &llm.ToolCall{ID: "park", Name: "await", Arguments: []byte(`{}`)}})
 	}}
-	_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"persistent":true,"background":true,"prompt":"wait","label":"cancel await"}`)}})
-	result := childInvocation(t, r, ids[0], `{"persistent":true,"background":true,"prompt":"wait","label":"cancel await"}`)
+	result := launchAudit(t, r)
 	actor := result["child_id"].(string)
 	waitForAwait(t, events, actor)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	closed, err := r.StopChild(ctx, "main", actor)
+	_, err := r.StopChild(ctx, "main", actor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireChildLifecycle(t, closed, "cancelled", "closed")
+	if done := waitChild(t, r, result); done["assignment_status"] != "cancelled" || done["child_state"] != "idle" {
+		t.Fatal(done)
+	}
 	var saved string
 	if err := historytest.DB(t, r.Store).QueryRow(`SELECT result_json FROM tool_calls WHERE name='await' AND actor_id=?`, actor).Scan(&saved); err != nil {
 		t.Fatal(err)
@@ -475,7 +476,8 @@ func TestChildAwaitResumesOnParentGuidanceAndCleansTimer(t *testing.T) {
 		found := false
 		foundResult := false
 		for _, m := range request.Messages {
-			found = found || m.Type == llm.TypeChildGuidance && strings.Contains(m.Content, "resume child")
+			content, err := m.ModelContent()
+			found = found || err == nil && strings.Contains(content, "<root_message>") && strings.Contains(content, "resume child")
 			if m.Type == llm.TypeToolResult && m.CallID == "park" {
 				assertAwaitProjection(t, m.Content)
 				foundResult = true
@@ -487,24 +489,16 @@ func TestChildAwaitResumesOnParentGuidanceAndCleansTimer(t *testing.T) {
 		if !foundResult {
 			t.Error("child did not receive final await result")
 		}
-		return emit(llm.StreamEvent{Kind: "text", Text: "Finished after guidance"})
+		return emitFinish(emit, "Finished after guidance")
 	}}
-	_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"persistent":true,"background":true,"prompt":"wait","label":"await child"}`)}})
-	result := childInvocation(t, r, ids[0], `{"persistent":true,"background":true,"prompt":"wait","label":"await child"}`)
+	result := launchAudit(t, r)
 	actor := result["child_id"].(string)
 	waitForAwait(t, events, actor)
-	wrong, _ := json.Marshal(map[string]any{"job_id": result["job_id"], "child_id": "main/another", "message": "must not route"})
-	rejected := r.Tools.Invoke(context.Background(), tool.Execution{Actor: "main", CallID: ids[0]}, "child_steer", wrong)
-	if strings.Contains(string(rejected.Result), `"ok":true`) {
-		t.Fatal("conflicting selector routed guidance")
+	if recipient := sendRootMessage(t, r, actor, "resume child"); recipient["state"] != "queued" {
+		t.Fatal(recipient)
 	}
-	args, _ := json.Marshal(map[string]any{"job_id": result["job_id"], "child_id": actor, "child_turn_id": result["child_turn_id"], "message": "resume child"})
-	record := r.Tools.Invoke(context.Background(), tool.Execution{Actor: "main", CallID: ids[0]}, "child_steer", args)
-	if !strings.Contains(string(record.Result), `"ok":true`) {
-		t.Fatal(string(record.Result))
-	}
-	if _, err := r.jobs().Wait(context.Background(), "main", result["job_id"].(string), nil); err != nil {
-		t.Fatal(err)
+	if done := waitChild(t, r, result); done["answer"] != "Finished after guidance" {
+		t.Fatal(done)
 	}
 	views := r.ChildViews("main")
 	if len(views) != 1 || views[0].ChildState != "idle" {
@@ -512,10 +506,10 @@ func TestChildAwaitResumesOnParentGuidanceAndCleansTimer(t *testing.T) {
 	}
 	timers := r.timers.list()
 	if len(timers) != 1 || timers[0].Status != "cancelled" {
-		t.Fatal("persistent child retained assignment timer", timers)
+		t.Fatal("idle child retained assignment timer", timers)
 	}
 	// Registration stays closed while the retained conversation is idle.
-	record = r.Tools.Invoke(context.Background(), tool.Execution{Actor: actor}, "wakeup_schedule", []byte(`{"name":"late","message":"no","delay_seconds":3600}`))
+	record := r.Tools.Invoke(context.Background(), tool.Execution{Actor: actor}, "wakeup_schedule", []byte(`{"name":"late","message":"no","delay_seconds":3600}`))
 	if strings.Contains(string(record.Result), `"ok":true`) {
 		t.Fatal("idle child admitted timer")
 	}

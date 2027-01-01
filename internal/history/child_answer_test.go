@@ -28,7 +28,7 @@ func TestReadChildAnswerUsesImmutableAssignmentMetadata(t *testing.T) {
 				t.Fatal(err)
 			}
 			easy := true
-			finish := ChildFinish{ChildID: child, Label: "Original label", Easy: &easy, TurnID: turn, JobID: "job_old", Outcome: "completed", ContextState: "idle", Persistent: true, ResultEntry: response, Answer: "preview"}
+			finish := ChildFinish{ChildID: child, Label: "Original label", Easy: &easy, Independent: &easy, TurnID: turn, JobID: "job_old", Outcome: "completed", ContextState: "idle", ResultEntry: response, Answer: "preview"}
 			seq, err := s.FinishChildTurn(session.ID, &finish)
 			if err != nil {
 				t.Fatal(err)
@@ -85,7 +85,7 @@ func TestReadChildAnswerUsesImmutableAssignmentMetadata(t *testing.T) {
 				if err != nil || answer.ResponseID != response || answer.ChildID != child || answer.Label != "Original label" || answer.TurnID != turn || answer.JobID != "job_old" || answer.Outcome != "completed" || answer.Model != "saved-child-model" {
 					t.Fatalf("wrong immutable metadata: %+v, %v", answer, err)
 				}
-				if answer.Easy == nil || !*answer.Easy || answer.Persistent == nil || !*answer.Persistent || answer.ElapsedMS == nil || *answer.ElapsedMS != 3345 || answer.StartedMS == nil || *answer.StartedMS != 1000 || answer.FinishedMS == nil || *answer.FinishedMS != 4345 {
+				if answer.Easy == nil || !*answer.Easy || answer.Independent == nil || !*answer.Independent || answer.ElapsedMS == nil || *answer.ElapsedMS != 3345 || answer.StartedMS == nil || *answer.StartedMS != 1000 || answer.FinishedMS == nil || *answer.FinishedMS != 4345 {
 					t.Fatalf("missing saved assignment fields: %+v", answer)
 				}
 			}
@@ -114,7 +114,7 @@ func TestReadChildAnswerMissingHistoricalMetadataIsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer, err := s.ReadChildAnswer(context.Background(), id)
-	if err != nil || answer.ResponseID != response || answer.Easy != nil || answer.Persistent != nil || answer.ElapsedMS != nil || answer.StartedMS != nil || answer.FinishedMS != nil || answer.Model != "" || answer.TurnID != "" || answer.JobID != "" {
+	if err != nil || answer.ResponseID != response || answer.Easy != nil || answer.Independent != nil || answer.ElapsedMS != nil || answer.StartedMS != nil || answer.FinishedMS != nil || answer.Model != "" || answer.TurnID != "" || answer.JobID != "" {
 		t.Fatalf("invented old metadata: %+v, %v", answer, err)
 	}
 	// Authored JSON cannot grant runtime provenance or access a saved child.
@@ -175,6 +175,66 @@ func TestReadChildAnswerDoesNotAllocateNativeEnvelopeAndPagesFullMarkdown(t *tes
 	}
 }
 
+func TestFinishAssignmentAnswerPagesAndExport(t *testing.T) {
+	for _, outcome := range []string{"completed", "failed"} {
+		t.Run(outcome, func(t *testing.T) {
+			s, session, mainTurn, _ := historyFixture(t)
+			const child = "sub:report"
+			turn, err := s.BeginChildTurn(session.ID, child, session.Model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := "## Report\n\n" + strings.Repeat("Evidence αβ\n", 2000) + "Final line."
+			args, _ := json.Marshal(map[string]string{"answer": report})
+			message := llm.Message{Type: llm.TypeAssistant, Content: "Partial work", Calls: []llm.ToolCall{{ID: "finish", Name: "finish_assignment", Arguments: args}}}
+			response, err := s.Append(session.ID, turn, child, "message", "assistant", false, message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finish := ChildFinish{Type: "child_turn_finished", ChildID: child, TurnID: turn, JobID: "j-1", Outcome: outcome, ContextState: "idle", ResultEntry: response}
+			seq, err := s.FinishChildTurn(session.ID, &finish)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(finish)
+			id, err := s.Append(session.ID, mainTurn, "main", "message", "user", true, llm.Message{Type: llm.TypeRuntimeNotification, EventSeq: seq, Content: string(raw)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer, err := s.ReadChildAnswer(t.Context(), id)
+			if err != nil || answer.ResponseID != response {
+				t.Fatal(answer, err)
+			}
+			want := report
+			if outcome == "failed" {
+				want = message.Content
+			}
+			var text strings.Builder
+			for offset := 0; ; offset += InspectionPageChars {
+				page, err := s.InspectPage(t.Context(), response, offset, InspectionPageChars)
+				if err != nil {
+					t.Fatal(err)
+				}
+				text.WriteString(page.Text)
+				if offset+page.Limit >= page.Total {
+					break
+				}
+			}
+			if text.String() != want {
+				t.Fatal("inspector selected wrong answer source")
+			}
+			entry, err := s.Entry(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			exported, err := s.ExportText(entry)
+			if err != nil || !strings.HasSuffix(exported, "Subagent final answer:\n\n"+want) {
+				t.Fatal("export selected wrong answer source", err)
+			}
+		})
+	}
+}
+
 func TestReadChildAnswerDoesNotSearchHistoricalJobOrLabelRecords(t *testing.T) {
 	s, session, turn, _ := historyFixture(t)
 	child := "main/child_historical"
@@ -190,7 +250,7 @@ func TestReadChildAnswerDoesNotSearchHistoricalJobOrLabelRecords(t *testing.T) {
 		}
 		return id
 	}
-	appendRecord(child, "status", "", false, map[string]any{"type": "child_state", "child": ChildSnapshot{ChildID: child, Label: "Historical label", TurnID: "missing-turn", JobID: "saved-job"}})
+	appendRecord(child, "status", "", false, map[string]any{"type": "child_state", "child": map[string]string{"child_id": child, "label": "Historical label", "child_turn_id": "missing-turn", "job_id": "saved-job"}})
 	// Snapshot's omitempty encoding represents the saved false easy flag.
 	appendRecord(child, "status", "", false, map[string]any{"type": "job_completion", "job": map[string]any{"job_id": "saved-job", "kind": "subagent", "started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:00:04.5Z"}})
 	finish := ChildFinish{Type: "child_turn_finished", ChildID: child, TurnID: "missing-turn", JobID: "saved-job", ResultEntry: response, Outcome: "failed", ContextState: "closed"}
@@ -250,7 +310,7 @@ func TestReadChildAnswerCanonicalMetadataAndImmediateBackgroundCompletion(t *tes
 					t.Fatal(err)
 				}
 				answer, err := s.ReadChildAnswer(context.Background(), id)
-				if err != nil || answer.ResponseID != response || answer.TurnID != turn || answer.JobID != "saved-job" || answer.Label != "Saved label" || answer.Easy == nil || *answer.Easy != easy || answer.Persistent == nil || !*answer.Persistent || answer.Model != session.Model.Model.ID {
+				if err != nil || answer.ResponseID != response || answer.TurnID != turn || answer.JobID != "saved-job" || answer.Label != "Saved label" || answer.Easy == nil || *answer.Easy != easy || answer.Independent != nil || answer.Model != session.Model.Model.ID {
 					t.Fatalf("canonical immediate metadata missing/misattributed: %+v, %v", answer, err)
 				}
 			})

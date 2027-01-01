@@ -7,9 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"ttc/internal/capture"
 	"ttc/internal/history"
-	"ttc/internal/jobs"
 	"ttc/internal/llm"
 )
 
@@ -41,63 +39,13 @@ func requireNoChildDiagnostics(t *testing.T, value any) map[string]json.RawMessa
 	return object
 }
 
-func TestChildToolResultSuppressesDiagnosticsAcrossLifecycle(t *testing.T) {
-	r, _ := runtimeFixture(t, nil)
-	for _, background := range []bool{false, true} {
-		for _, status := range []string{"running", "completed", "failed", "cancelled"} {
-			for _, stdoutTruncated := range []bool{false, true} {
-				name := status + "/background=" + strconv.FormatBool(background) + "/stdout_truncated=" + strconv.FormatBool(stdoutTruncated)
-				t.Run(name, func(t *testing.T) {
-					child := &codingChild{id: "main/child_test", state: "running"}
-					assignment := &childAssignment{turn: "turn", background: background}
-					view := jobs.Snapshot{
-						ID: "job", Kind: "subagent", Status: status, Stdout: "preview",
-						Stderr: "PRIVATE_STDERR_SENTINEL", Truncated: true, StdoutTruncated: stdoutTruncated,
-						StdoutSelection: &capture.Selection{TotalBytes: 7, HeadBytes: 7},
-						StderrSelection: &capture.Selection{TotalBytes: 9999, OmittedBytes: 9000, CleaningError: "PRIVATE_STDERR_SENTINEL"},
-					}
-					if stdoutTruncated {
-						view.StdoutSelection.OmittedBytes = 1
-					}
-					if status != "running" {
-						assignment.completion = history.ChildFinish{
-							ChildID: child.id, TurnID: "turn", JobID: "job", Outcome: status, ContextState: "closed",
-							Answer: "partial answer", Truncated: true, Error: "actual cause", Warning: "actual warning",
-							TranscriptPath: "evidence.md", TranscriptJSONLPath: "evidence.jsonl", TranscriptExportError: "actual export failure",
-						}
-					}
-					object := requireNoChildDiagnostics(t, r.childResult(child, assignment, view))
-					preview := !background && status == "running"
-					if (object["stdout"] != nil) != preview || (object["stdout_selection"] != nil) != preview {
-						t.Fatal("stdout selection did not follow delivered preview", object)
-					}
-					if string(object["truncated"]) != strconv.FormatBool(preview && stdoutTruncated) {
-						t.Fatal("truncation included suppressed capture", object)
-					}
-					if status != "running" {
-						notice := requireNoChildDiagnostics(t, childCompletionNotification(assignment.completion))
-						if !background {
-							notice = object
-						}
-						for _, key := range []string{"answer", "answer_truncated", "error", "warning", "transcript_path", "transcript_jsonl_path", "transcript_export_error"} {
-							if notice[key] == nil {
-								t.Fatalf("lost completion evidence %s: %v", key, notice)
-							}
-						}
-					}
-				})
-			}
-		}
-	}
-}
-
 func TestChildCompletionStorageAndAPIContractsAreSeparate(t *testing.T) {
 	const largeID int64 = 9007199254740993
 	for _, state := range []string{"idle", "closed", "unknown"} {
 		t.Run(state, func(t *testing.T) {
 			record := history.ChildFinish{
-				Type: "child_turn_finished", ChildID: "main/child_test", TurnID: "turn", JobID: "job",
-				Outcome: "completed", ContextState: state, Persistent: true,
+				Type: "child_turn_finished", ChildID: "sub:test", TurnID: "turn", JobID: "job",
+				Outcome: "completed", ContextState: state,
 				ResultEntry: largeID, Answer: "Observed evidence", Truncated: true,
 				Error: "cause", Warning: "warning", TranscriptPath: "transcript.md",
 				TranscriptJSONLPath: "transcript.md.jsonl", TranscriptExportError: "export failure",
@@ -131,6 +79,11 @@ func TestChildCompletionStorageAndAPIContractsAreSeparate(t *testing.T) {
 			delete(recovered, "event_seq")
 			delete(recovered, "recovered_from_event_seq")
 			live := requireNoChildDiagnostics(t, childCompletionNotification(record))
+			for _, key := range []string{"answer", "answer_truncated", "error", "warning", "transcript_path", "transcript_jsonl_path", "transcript_export_error"} {
+				if live[key] == nil {
+					t.Fatalf("lost completion evidence %s: %v", key, live)
+				}
+			}
 			requireNoChildDiagnostics(t, recovered)
 			if !reflect.DeepEqual(live, recovered) {
 				t.Fatal("live/recovered completion projections differ", live, recovered)
@@ -150,29 +103,19 @@ func TestChildCompletionStorageAndAPIContractsAreSeparate(t *testing.T) {
 }
 
 func TestChildToolResultUsesExplicitExecutionFields(t *testing.T) {
-	r, _ := runtimeFixture(t, nil)
-	child := &codingChild{id: "main/child_test", state: "running"}
-	assignment := &childAssignment{turn: "turn", persistent: true}
-	view := jobs.Snapshot{ID: "job", Kind: "subagent", Owner: child.id, Label: "audit", Status: "running", RecordDir: "must-not-leak", Stdout: "preview", Stderr: "diagnostic"}
-	preview := childAPIObject(t, r.childResult(child, assignment, view))
-	if string(preview["stdout"]) != `"preview"` || preview["record_dir"] != nil || preview["status"] != nil || preview["wake_on_exit"] != nil {
-		t.Fatal("generic snapshot changed the child API", preview)
-	}
-	assignment.completion = history.ChildFinish{ChildID: child.id, TurnID: assignment.turn, JobID: view.ID, Outcome: "failed", ContextState: "closed", Answer: "partial", Error: "cause", Warning: "inspect evidence", ResultEntry: 42}
-	assignment.finish = 43
-	foreground := childAPIObject(t, r.childResult(child, assignment, view))
-	if string(foreground["answer"]) != `"partial"` || string(foreground["finish_event_seq"]) != "43" || foreground["stdout"] != nil {
-		t.Fatal("foreground completion lost handoff", foreground)
-	}
-	assignment.background = true
-	background := childAPIObject(t, r.childResult(child, assignment, view))
-	for _, key := range []string{"answer", "result_entry_id", "finish_event_seq", "error", "warning", "stdout", "transcript_path", "outcome", "context_state", "status"} {
-		if background[key] != nil {
-			t.Fatalf("background launch leaked %s: %s", key, background[key])
+	r, _ := runtimeFixture(t, []llm.ScriptResponse{{Calls: []llm.ToolCall{finishCall("done")}}})
+	const args = `{"id":"sub:audit","action":"new","assignment":"audit","independent":true}`
+	_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(args)}})
+	launch := childInvocation(t, r, ids[0], args)
+	completion := waitChild(t, r, launch)
+	requireNoChildDiagnostics(t, launch)
+	for _, key := range []string{"answer", "result_entry_id", "finish_event_seq", "error", "warning", "stdout", "transcript_path", "outcome", "context_state", "status", "persistent", "background", "label", "record_dir", "stdout_selection", "wake_on_exit"} {
+		if launch[key] != nil {
+			t.Fatalf("launch leaked %s: %v", key, launch[key])
 		}
 	}
-	if string(background["assignment_status"]) != `"failed"` || string(background["child_state"]) != `"closed"` {
-		t.Fatal("fast background completion lost lifecycle", background)
+	if launch["easy"] != false || launch["independent"] != true || completion["answer"] != "done" {
+		t.Fatal(launch, completion)
 	}
 }
 
@@ -210,8 +153,8 @@ func TestChildNoticeOmissionPathsPreserveDeliveryMetadata(t *testing.T) {
 				r, _ := runtimeFixture(t, nil)
 				seedRuntime(t, r, "Observe bounded completion")
 				finish := history.ChildFinish{
-					Type: "child_turn_finished", ChildID: "main/child_bounded", TurnID: "child_turn", JobID: "child_job",
-					Outcome: "failed", ContextState: "closed", Persistent: true,
+					Type: "child_turn_finished", ChildID: "sub:bounded", TurnID: "child_turn", JobID: "child_job",
+					Outcome: "failed", ContextState: "idle",
 					ResultEntry: preciseID, Answer: strings.Repeat("x", path.answerBytes),
 					Warning: "source-only warning", TranscriptPath: "source-only transcript",
 				}
@@ -239,9 +182,9 @@ func TestChildNoticeOmissionPathsPreserveDeliveryMetadata(t *testing.T) {
 					t.Fatal(err)
 				}
 				want := map[string]string{
-					"type": `"child_turn_finished"`, "child_id": `"main/child_bounded"`,
+					"type": `"child_turn_finished"`, "child_id": `"sub:bounded"`,
 					"child_turn_id": `"child_turn"`, "job_id": `"child_job"`,
-					"assignment_status": `"failed"`, "child_state": `"closed"`,
+					"assignment_status": `"failed"`, "child_state": `"idle"`,
 					"result_entry_id": strconv.FormatInt(preciseID, 10), "event_seq": strconv.FormatInt(seq, 10),
 					"output_omitted": "true",
 				}

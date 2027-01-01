@@ -35,7 +35,13 @@ type agentRequest struct {
 type agentPolicy interface {
 	stage(llm.Message)
 	committed(llm.Message, int64)
-	complete(llm.Selection, llm.Message) (bool, error)
+	complete(llm.Selection, llm.Message) (agentDecision, error)
+}
+
+type agentDecision struct {
+	done       bool
+	output     string // Final job output not already streamed as assistant text.
+	correction string // Runtime instruction to preserve through the next admission.
 }
 
 // agentOutput describes presentation, not capabilities. Tool capabilities are
@@ -188,13 +194,14 @@ func (a *AgentRunner) run(ctx context.Context) (result agentResult, err error) {
 			return result, err
 		}
 		for i, record := range records {
-			if a.output.stderr != nil {
+			// The terminal report is the job's stdout, not additional tool
+			// diagnostics that would keep an otherwise fully read job unread.
+			if a.output.stderr != nil && record.Name != "finish_assignment" {
 				if _, err := fmt.Fprintln(a.output.stderr, record.Markdown.Summary); err != nil {
 					return result, err
 				}
 			}
-			a.context.append(llm.Message{Type: llm.TypeToolResult, CallID: reply.Calls[i].ID, Content: record.ProjectedText(), Files: record.Files,
-				ToolFinishEventSeq: history.ToolFinishEventSeq(record.Name, record.Result)})
+			a.context.append(llm.Message{Type: llm.TypeToolResult, CallID: reply.Calls[i].ID, Content: record.ProjectedText(), Files: record.Files})
 		}
 		if a.output.showUsage {
 			r.emit(Event{Kind: "usage"})
@@ -214,9 +221,26 @@ func (a *AgentRunner) run(ctx context.Context) (result agentResult, err error) {
 			continue
 		}
 		priorAttempts, recovery = 0, nil
-		done, err := a.policy.complete(request.Selection, reply)
-		if err != nil || done {
+		decision, err := a.policy.complete(request.Selection, reply)
+		if err != nil {
 			return result, err
+		}
+		if decision.done {
+			if decision.output != "" && a.output.stdout != nil {
+				_, err = io.WriteString(a.output.stdout, decision.output)
+			}
+			return result, err
+		}
+		if decision.correction != "" {
+			recovery = &llm.Message{Type: llm.TypeRuntimeInstruction, RequestID: request.id, Content: decision.correction}
+			r.routeMu.RLock()
+			committed, err := r.Store.AppendMessage(r.Current(), a.turn, a.actor, *recovery)
+			r.routeMu.RUnlock()
+			if err != nil {
+				return result, err
+			}
+			a.context.append(*recovery)
+			r.emit(Event{Kind: "message", Actor: a.actor, EntryID: committed.EntryID, MessageType: recovery.Type})
 		}
 	}
 }

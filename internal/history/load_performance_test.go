@@ -60,17 +60,8 @@ func TestLoadSharesFrozenEntriesWithoutHistoricalWrites(t *testing.T) {
 		}
 		for i, got := range after {
 			want := before[i]
-			visible := want.Visible
-			if want.Kind == "message" {
-				var message llm.Message
-				if err := json.Unmarshal(want.Content, &message); err != nil {
-					t.Fatal(err)
-				}
-				if message.Type.IsRuntime() {
-					visible = false
-				}
-			}
-			if got.ID != want.ID || got.Parent != want.Parent || got.Source != want.Source || got.SessionID != want.SessionID || got.Visible != visible || got.CreatedMS != want.CreatedMS || string(got.Content) != string(want.Content) || got.TurnID != want.TurnID || got.MainTurnID != want.MainTurnID || got.UndoOwnerTurnID != want.UndoOwnerTurnID || got.FileTip != 0 || got.Actor != want.Actor || got.Kind != want.Kind || got.Role != want.Role {
+			want.FileTip = 0
+			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("fork changed historical evidence: got %+v, want %+v", got, want)
 			}
 		}

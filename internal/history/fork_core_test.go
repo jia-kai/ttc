@@ -56,7 +56,7 @@ func TestForkCoreSharesBalancedPrefixAndKeepsIndependentBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.SessionID != source.ID || entry.FileTip != 0 || entry.Source != 0 || entry.ID == runtimeID && entry.Visible {
+		if entry.SessionID != source.ID || entry.FileTip != 0 || entry.Source != 0 || entry.ID == runtimeID && !entry.Visible {
 			t.Fatal("shared entry lost provenance/projection", entry)
 		}
 	}

@@ -26,8 +26,9 @@ func TestRuntimeInspectorDisplaysModelTextInHeadlessTerminal(t *testing.T) {
 		message llm.Message
 		visible string
 	}{
-		{llm.Message{Type: llm.TypeRuntimeNotification, Content: `{"type":"child_steer_delivered","child_id":"main/child_fixture","message_event_seq":23,"request_id":7}`}, "type: child_steer_delivered"},
-		{llm.Message{Type: llm.TypeChildGuidance, Content: `{"type":"child_message","message":"# Literal steering text","job_read_grants":["job_fixture"]}`}, "# Literal steering text"},
+		{llm.Message{Type: llm.TypeRuntimeNotification, Content: `{"type":"child_message","from":"sub:fixture","message":"First finding"}`}, "<child_message>"},
+		{llm.Message{Type: llm.TypeChildGuidance, Content: `{"type":"child_message","from":"sub:peer","message":"Check evidence"}`}, "<sibling_message>"},
+		{llm.Message{Type: llm.TypeChildGuidance, Content: `{"type":"child_message","from":"root","message":"# Literal guidance","job_read_grants":["j-1"]}`}, "<root_message>"},
 	} {
 		committed, err := u.runtime.Store.AppendMessage(u.runtime.Current(), "", "main", tc.message)
 		if err != nil {
@@ -36,11 +37,14 @@ func TestRuntimeInspectorDisplaysModelTextInHeadlessTerminal(t *testing.T) {
 		u.typeText(fmt.Sprintf("/inspect %d", committed.EntryID))
 		u.key(tcell.KeyEnter)
 		frame := u.wait(t, tc.visible)
-		if !strings.Contains(frame, "<runtime_notification>") || strings.Contains(frame, "Message metadata:") {
+		if strings.Contains(frame, "Message metadata:") {
 			t.Fatalf("inspector did not show literal model text: %s", frame)
 		}
-		if tc.message.Type == llm.TypeChildGuidance && (!strings.Contains(frame, "<steer>") || !strings.Contains(frame, "type: job_read_grants")) {
-			t.Fatalf("steering wrapper/grants missing: %s", frame)
+		if tc.visible == "<root_message>" && (!strings.Contains(frame, "# Literal guidance") || !strings.Contains(frame, "type: job_read_grants")) {
+			t.Fatalf("root message/grants missing: %s", frame)
+		}
+		if tc.visible != "<root_message>" && !strings.Contains(frame, "From: sub:") {
+			t.Fatalf("sender missing: %s", frame)
 		}
 		u.key(tcell.KeyEscape)
 	}
@@ -135,10 +139,10 @@ func (h *answerInspectionHistory) InspectPage(_ context.Context, id int64, offse
 }
 
 func answerInspectorFixture() (*frontendController, *answerInspectionHistory, line) {
-	easy, persistent, elapsed := true, false, int64(2345)
+	easy, independent, elapsed := true, false, int64(2345)
 	h := &answerInspectionHistory{
 		inspectorHistory: &inspectorHistory{inspection: history.Inspection{Title: "Completion", Text: "Canonical saved completion metadata"}},
-		answer:           history.ChildAnswer{ResponseID: 14, ChildID: "main/child_test", Label: "Saved label", TurnID: "assignment_old", JobID: "job_old", Outcome: "completed", Easy: &easy, Persistent: &persistent, ElapsedMS: &elapsed, Provider: "script", Model: "saved-model", Variant: "none"},
+		answer:           history.ChildAnswer{ResponseID: 14, ChildID: "main/child_test", Label: "Saved label", TurnID: "assignment_old", JobID: "job_old", Outcome: "completed", Easy: &easy, Independent: &independent, ElapsedMS: &elapsed, Provider: "script", Model: "saved-model", Variant: "none"},
 		content:          "# Full saved heading\n\n- first item\n- second item\n\n```go\nfmt.Println(\"saved code\")\n```\n\nFULL SAVED END",
 	}
 	c := inspectionController(h)
@@ -158,7 +162,7 @@ func TestFinalAnswerInspectionRendersSavedMarkdownWithAssignmentMetadata(t *test
 	if !strings.HasSuffix(w.Text, h.content) || strings.Contains(w.Text, "PREVIEW ONLY") || strings.Contains(w.Text, "```json") {
 		t.Fatalf("answer was replaced, fenced, or sourced from preview: %s", w.Text)
 	}
-	for _, value := range []string{"Agent details", "main/child_test", "Saved label", "assignment_old", "job_old", "2.345s", "**Easy:** true", "**Persistent:** false", "completed", "saved-model", "unavailable"} {
+	for _, value := range []string{"Agent details", "main/child_test", "Saved label", "assignment_old", "job_old", "2.345s", "**Easy:** true", "**Independent:** false", "completed", "saved-model", "unavailable"} {
 		if !strings.Contains(strings.ReplaceAll(w.Text, `\_`, "_"), value) {
 			t.Errorf("missing saved metadata %q: %s", value, w.Text)
 		}

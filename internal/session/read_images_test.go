@@ -154,7 +154,7 @@ func TestImageReadUsesProducingRequestVisionCapability(t *testing.T) {
 	}
 }
 
-func TestImageReadChangedOrMissingSourceRecoversThroughCacheAndNotices(t *testing.T) {
+func TestImagePrefixSurvivesSourceMutationAndAssetCacheEviction(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Run(map[bool]string{false: "changed", true: "missing"}[missing], func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
@@ -175,13 +175,9 @@ func TestImageReadChangedOrMissingSourceRecoversThroughCacheAndNotices(t *testin
 					body, err := io.ReadAll(req.Body)
 					if err != nil {
 						t.Errorf("read request body: %v", err)
-					} else if step >= 4 {
-						if !bytes.Contains(body, []byte("binary file unavailable")) || !bytes.Contains(body, []byte(path)) || !bytes.Contains(body, []byte(checksum)) || bytes.Contains(body, []byte("input_image")) {
-							t.Error("rebuilt input lost explicit unavailable-image notice")
-						}
 					} else if !bytes.Contains(body, []byte("input_image")) || bytes.Contains(body, []byte("binary file unavailable")) {
 						t.Error("request lost cached image")
-					} else if step == 2 || step == 3 {
+					} else if step >= 2 {
 						var wire struct {
 							Input []json.RawMessage `json:"input"`
 						}
@@ -211,8 +207,7 @@ func TestImageReadChangedOrMissingSourceRecoversThroughCacheAndNotices(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Loading reconstructs history into a new runtime session, but the
-			// disposable cache survives and supplies the captured original.
+			// Both warm and cold continuations must use the admitted original.
 			if _, err := r.Command("/load " + r.Current()); err != nil {
 				t.Fatal(err)
 			}

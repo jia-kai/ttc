@@ -11,8 +11,12 @@ import (
 func TestSubagentNamesSurviveClosedChildAndCompaction(t *testing.T) {
 	s, session, turn, _ := historyFixture(t)
 	actor, name := "main/child_opaque", "four word research helper"
+	record := func(id, state, label string) error {
+		_, err := s.Append(id, "", actor, "status", "", false, map[string]any{"type": "child_state", "child": map[string]string{"child_id": actor, "label": label, "context_state": state}})
+		return err
+	}
 	for _, state := range []string{"running", "idle", "closed"} {
-		if _, err := s.RecordChildState(session.ID, ChildSnapshot{ChildID: actor, TurnID: turn, Label: name, ContextState: state, Outcome: "completed"}); err != nil {
+		if err := record(session.ID, state, name); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -34,7 +38,7 @@ func TestSubagentNamesSurviveClosedChildAndCompaction(t *testing.T) {
 			t.Fatal(names, err)
 		}
 	}
-	if _, err := s.RecordChildState(continued.ID, ChildSnapshot{ChildID: actor, Label: "different", ContextState: "closed", Outcome: "completed"}); err != nil {
+	if err := record(continued.ID, "closed", "different"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SubagentNames(context.Background(), continued.ID); err == nil {

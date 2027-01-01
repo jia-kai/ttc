@@ -393,7 +393,7 @@ func TestOmittedChildCompletionRemainsRecoverableThroughMainExport(t *testing.T)
 	}
 }
 
-func TestChildDeliveryReceiptWakesMainBeforeAndDuringAwait(t *testing.T) {
+func TestChildMessageDeliveryDoesNotWakeMain(t *testing.T) {
 	for _, alreadyPending := range []bool{false, true} {
 		t.Run(fmt.Sprintf("pending=%v", alreadyPending), func(t *testing.T) {
 			r, events := runtimeFixture(t, nil)
@@ -407,17 +407,17 @@ func TestChildDeliveryReceiptWakesMainBeforeAndDuringAwait(t *testing.T) {
 					case <-ctx.Done():
 						return ctx.Err()
 					}
-					return emit(llm.StreamEvent{Kind: "text", Text: "First answer"})
+					return emitFinish(emit, "First answer")
 				}
 				close(delivered)
 				<-ctx.Done()
 				return ctx.Err()
 			}}
-			args := `{"persistent":false,"prompt":"task","label":"delivery probe","background":true}`
+			args := `{"id":"sub:delivery","action":"new","assignment":"task"}`
 			_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(args)}})
 			child := childInvocation(t, r, ids[0], args)
 			receive(t, started)
-			result := sendChildSteer(t, r, "main", ids[0], map[string]any{"job_id": child["job_id"], "message": "Continue work"})
+			result := sendRootMessage(t, r, "sub:delivery", "Continue work")
 			if result["state"] != "queued" {
 				t.Fatal(result)
 			}
@@ -434,21 +434,27 @@ func TestChildDeliveryReceiptWakesMainBeforeAndDuringAwait(t *testing.T) {
 				close(release)
 				receive(t, delivered)
 			}
-			if err := <-done; err != nil {
-				t.Fatal("committed delivery receipt did not wake main", err)
+			if alreadyPending {
+				waitForAwait(t, events, "main")
+			}
+			if !r.Awaiting("main") {
+				t.Fatal("delivery woke root")
 			}
 			r.orderMu.Lock()
 			notices := pendingMainNotices(t, r)
 			r.orderMu.Unlock()
-			if len(notices) != 1 || !strings.Contains(notices[0].Content, "child_steer_delivered") {
+			if len(notices) != 0 {
 				t.Fatal(notices)
 			}
 			var count int
-			if err := historytest.DB(t, r.Store).QueryRow(`SELECT count(*) FROM entries WHERE json_extract(content_json,'$.body.type')='child_steer_delivered'`).Scan(&count); err != nil || count != 1 {
-				t.Fatal("duplicated durable receipt", count, err)
+			if err := historytest.DB(t, r.Store).QueryRow(`SELECT count(*) FROM entries WHERE json_extract(content_json,'$.body.type')='child_steer_delivered'`).Scan(&count); err != nil || count != 0 {
+				t.Fatal("unexpected success receipt", count, err)
 			}
 			if _, err := r.StopChild(context.Background(), "main", child["child_id"].(string)); err != nil {
 				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal("completion failed to wake root", err)
 			}
 		})
 	}

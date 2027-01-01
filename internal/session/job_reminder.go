@@ -14,7 +14,7 @@ const jobReminderInterval = 5 * time.Minute
 
 // jobReminderLocked prepares an instruction for an ordinary coding request,
 // never a wakeup. The execution actor of an assignment or aside is not the
-// consumer of its result. Main also inherits jobs when a child closes.
+// consumer of its result. Child resource reminders stay with the child.
 func (r *Runtime) jobReminderLocked(actor string, now time.Time, notices []llm.Message) *llm.Message {
 	if last := r.lastJobReminder[actor]; !last.IsZero() && now.Sub(last) < jobReminderInterval {
 		return nil
@@ -31,10 +31,7 @@ func (r *Runtime) jobReminderLocked(actor string, now time.Time, notices []llm.M
 			return receipts
 		}
 	}
-	ids := r.jobs().UnreadOverflow(actor, 16, func(owner string) bool {
-		_, retained := r.publishedChildren[owner]
-		return retained
-	}, pending)
+	ids := r.jobs().UnreadOverflow(actor, 16, pending)
 	if len(ids) == 0 {
 		return nil
 	}

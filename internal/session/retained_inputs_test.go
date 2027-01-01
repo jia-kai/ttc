@@ -69,15 +69,19 @@ func TestIsolatedInputTimestampUsesCommittedEntry(t *testing.T) {
 		t.Run(fmt.Sprint(aside), func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
 			seedRuntime(t, r, "main task")
-			actor := "main/child_timestamp"
+			actor := "sub:timestamp"
 			if aside {
 				actor = "main/btw_timestamp"
 			}
-			task := childTask{actor: actor, prompt: "committed input", input: childModelInput(actor, r.selection, r.Tools, nil, aside), tools: r.Tools, aside: aside}
-			var err error
-			task.turn, err = r.Store.BeginChildTurn(r.Current(), task.actor, task.input.Selection)
-			if err != nil {
-				t.Fatal(err)
+			var task childTask
+			if aside {
+				turn, err := r.Store.BeginChildTurn(r.Current(), actor, r.selection)
+				if err != nil {
+					t.Fatal(err)
+				}
+				task = childTask{actor: actor, turn: turn, prompt: "committed input", input: childModelInput(actor, r.selection, r.Tools, nil, true), tools: r.Tools, aside: true}
+			} else {
+				task = directAssignment(t, r, actor, "committed input")
 			}
 			var held *sql.Tx
 			ready := make(chan struct{})
@@ -118,10 +122,13 @@ func TestIsolatedInputTimestampUsesCommittedEntry(t *testing.T) {
 				if found != 1 {
 					return fmt.Errorf("isolated input occurred %d times, want once", found)
 				}
+				if !aside {
+					return emitFinish(emit, "Finished.")
+				}
 				return emit(llm.StreamEvent{Kind: "text", Text: "Finished."})
 			}}
 			done := make(chan error, 1)
-			go func() { done <- r.runChild(context.Background(), task, io.Discard, io.Discard) }()
+			go func() { done <- runDirectAssignment(t.Context(), r, task, io.Discard) }()
 			<-ready
 			// Force admission to wait across several clock ticks. A pre-admission
 			// timestamp is observably different from the eventual persisted one.
@@ -257,7 +264,7 @@ func TestMainRetainedInputsPolicyAcrossCompactions(t *testing.T) {
 					if req.NoTools {
 						summaries++
 						var err error
-						tailID, err = r.Store.Append(r.Current(), "", "main/child_fixture", "status", "", false, map[string]string{"text": "committed invisible tail"})
+						tailID, err = r.Store.Append(r.Current(), "", "sub:fixture", "status", "", false, map[string]string{"text": "committed invisible tail"})
 						if err != nil {
 							return err
 						}
@@ -323,7 +330,7 @@ func TestIsolatedRetainedInputsPolicyAcrossCompactions(t *testing.T) {
 		t.Run(fmt.Sprint(aside), func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
 			seedRuntime(t, r, "main unchanged")
-			actor := "main/child_policy"
+			actor := "sub:policy"
 			if aside {
 				actor = "main/btw_policy"
 			}

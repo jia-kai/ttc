@@ -71,7 +71,7 @@ func TestConversationExportAsideFrozenPrefixBehindMainHandoff(t *testing.T) {
 	overlapAppend(t, r, turn, actor, false, llm.Message{Type: llm.TypeUserInput, Content: "ASIDE_ORIGINAL_QUESTION"})
 	overlapAppend(t, r, "", "main", true, llm.Message{Type: llm.TypeAssistant, Content: "MAIN_AFTER_ASIDE_FREEZE"})
 	overlapAppend(t, r, "", "main", true, llm.Message{Type: llm.TypeUserInput, Content: "Continue main research", InputTimeMS: time.Now().UnixMilli()})
-	overlapAppend(t, r, "", "main/child_unrelated", false, llm.Message{Type: llm.TypeAssistant, Content: "UNRELATED_CHILD_SECRET"})
+	overlapAppend(t, r, "", "sub:unrelated", false, llm.Message{Type: llm.TypeAssistant, Content: "UNRELATED_CHILD_SECRET"})
 	r.Provider = &childProvider{stream: func(_ context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
 		if !req.NoTools {
 			return fmt.Errorf("unexpected coding request")
@@ -114,13 +114,13 @@ func TestConversationExportChildCompactionOverlapsMainHandoff(t *testing.T) {
 	compactionBudget(t, r)
 	seedCompactionHistory(t, r, strings.Repeat("Main research evidence. ", 400))
 	before := r.Current()
-	actor := "main/child_export_overlap"
+	actor := "sub:export_overlap"
 	previousTurn, err := r.Store.BeginChildTurn(before, actor, r.CurrentSelection())
 	if err != nil {
 		t.Fatal(err)
 	}
 	previousTip := overlapAppend(t, r, previousTurn, actor, false, llm.Message{Type: llm.TypeAssistant, Content: "PRIOR_CHILD_ASSIGNMENT_EVIDENCE"})
-	if err := r.Store.RecordActorCompaction(before, previousTurn, actor, before, previousTip); err != nil {
+	if err := r.Store.RecordActorCompaction(before, previousTurn, actor, before, previousTip, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Store.FinishTurn(previousTurn, "completed"); err != nil {
@@ -147,7 +147,7 @@ func TestConversationExportChildCompactionOverlapsMainHandoff(t *testing.T) {
 			return fmt.Errorf("unexpected coding request")
 		}
 		text := "Main handoff during child summary."
-		if strings.Contains(req.ConversationID, actor) {
+		if strings.HasPrefix(req.ConversationID, "agent_") {
 			close(started)
 			select {
 			case <-release:

@@ -76,6 +76,8 @@ func (s *Store) InspectPage(ctx context.Context, id int64, offset, limit int) (I
   length(CAST(e.content_json AS BLOB))>65536 large_envelope,
   CASE WHEN e.kind='tool_result' THEN json_extract(r.markdown_json,'$.detail')
    WHEN e.kind='tool_call' THEN c.call_json
+   WHEN e.kind='message' AND e.role='assistant' AND e.actor_id GLOB 'sub:*'
+    THEN coalesce(` + finishAnswerSQL + `,json_extract(e.content_json,'$.content'),'')
    WHEN e.kind IN ('message','summary') THEN coalesce(json_extract(e.content_json,'$.content'),'') ||
     coalesce((SELECT char(10,10) || group_concat('Binary snapshot: ' || substr(coalesce(json_extract(value,'$.path'),'unnamed file'),1,192),char(10))
      FROM (SELECT value FROM json_each(e.content_json,'$.files') LIMIT 16)),'')

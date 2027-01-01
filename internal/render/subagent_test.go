@@ -43,16 +43,12 @@ func TestSuccessfulToolStatusPresentation(t *testing.T) {
 	}
 }
 
-func TestSubagentResponseSingleLineAndToolFinalAnswer(t *testing.T) {
+func TestSubagentResponseSingleLine(t *testing.T) {
 	for _, width := range []int{1, 2, 8, 40, 80} {
 		row := SubagentResponse("child", "helper", "assistant", "hello\n界\tworld\r\x00\u2028next"+strings.Repeat("long", 1000), width, false)
 		if strings.ContainsAny(row, "\n\r\t\u2028") || !utf8.ValidString(row) || ansi.StringWidth(row) > width {
 			t.Fatal(width, row)
 		}
-	}
-	md := Tool("subagent", []byte(`{"label":"helper"}`), []byte(`{"assignment_status":"completed","answer":"first\nsecond\nFULL END","stdout":"unchanged tool output"}`))
-	if !strings.Contains(md.Summary, "final answer first second FULL END ...") || strings.Contains(md.Summary, "stdout") || !strings.Contains(md.Detail, "FULL END") || !strings.Contains(md.Detail, "unchanged tool output") {
-		t.Fatal(md)
 	}
 }
 
@@ -111,12 +107,12 @@ func TestSubagentSummaryUsesOnlyAssignmentStatus(t *testing.T) {
 	for _, tc := range []struct {
 		name, result, want string
 	}{
-		{"completed", `{"assignment_status":"completed","status":"running","answer":"answer"}`, "**subagent** · done · final answer answer ..."},
-		{"background", `{"assignment_status":"running","job_id":"job"}`, "**subagent** · started · ` job `"},
-		{"missing", `{"answer":"answer"}`, "**subagent** · final answer answer ..."},
+		{"completed", `{"assignment_status":"completed","status":"running"}`, "**subagent** · done · ` sub:audit `"},
+		{"running", `{"assignment_status":"running","job_id":"j-1"}`, "**subagent** · started · ` sub:audit ` · ` j-1 `"},
+		{"pending", `{}`, "**subagent** · ` sub:audit `"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			md := Tool("subagent", []byte(`{"background":true}`), []byte(tc.result))
+			md := Tool("subagent", []byte(`{"id":"sub:audit","action":"new"}`), []byte(tc.result))
 			if md.Summary != tc.want {
 				t.Fatalf("summary = %q, want %q", md.Summary, tc.want)
 			}

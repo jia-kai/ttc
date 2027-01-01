@@ -11,8 +11,8 @@ import (
 
 func TestTimerSelectorsMustAgreeAndRespectOwnership(t *testing.T) {
 	r, _ := timerInspectionFixture(t)
-	first := invokeTimerTool(t, r, "main/child_one", "wakeup_schedule", map[string]any{"name": "one", "message": "later", "delay_seconds": 3600})
-	second := invokeTimerTool(t, r, "main/child_two", "wakeup_schedule", map[string]any{"name": "two", "message": "later", "delay_seconds": 3600})
+	first := invokeTimerTool(t, r, "sub:one", "wakeup_schedule", map[string]any{"name": "one", "message": "later", "delay_seconds": 3600})
+	second := invokeTimerTool(t, r, "sub:two", "wakeup_schedule", map[string]any{"name": "two", "message": "later", "delay_seconds": 3600})
 	invoke := func(actor, name string, args map[string]any) bool {
 		input, _ := json.Marshal(args)
 		record := r.Tools.Invoke(context.Background(), tool.Execution{Actor: actor}, name, input)
@@ -25,17 +25,17 @@ func TestTimerSelectorsMustAgreeAndRespectOwnership(t *testing.T) {
 			owned["message"] = "changed"
 			conflict["message"] = "changed"
 		}
-		if invoke("main/child_two", name, owned) {
+		if invoke("sub:two", name, owned) {
 			t.Fatal("cross-owner selector accepted", name)
 		}
 		if invoke("main", name, conflict) {
 			t.Fatal("conflicting selectors accepted", name, second)
 		}
 	}
-	if !invoke("main/child_one", "wakeup_update", map[string]any{"wakeup_id": first["wakeup_id"], "name": "one", "message": "changed"}) {
+	if !invoke("sub:one", "wakeup_update", map[string]any{"wakeup_id": first["wakeup_id"], "name": "one", "message": "changed"}) {
 		t.Fatal("matching redundant update rejected")
 	}
-	if !invoke("main/child_one", "wakeup_cancel", map[string]any{"wakeup_id": first["wakeup_id"], "name": "one"}) {
+	if !invoke("sub:one", "wakeup_cancel", map[string]any{"wakeup_id": first["wakeup_id"], "name": "one"}) {
 		t.Fatal("matching redundant cancellation rejected")
 	}
 }

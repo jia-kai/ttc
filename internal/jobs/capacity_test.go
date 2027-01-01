@@ -124,12 +124,12 @@ func TestCapacityOwnerAndManagerShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := New(t.Context(), nil)
 		fillCapacity(t, m).Release()
-		reserveTicket(t, m, t.Context(), "main/a")
-		child := queueReservation(t, m, t.Context(), "main/a/child", 1)
-		sibling := queueReservation(t, m, t.Context(), "main/ab", 2)
-		m.StopOwned("main/a")
+		reserveTicket(t, m, t.Context(), "sub:a")
+		child := queueReservation(t, m, t.Context(), "sub:a", 1)
+		sibling := queueReservation(t, m, t.Context(), "sub:a:b", 2)
+		m.StopOwned("sub:a")
 		if r := <-child; r.ticket != nil || r.err == nil || errors.Is(r.err, ErrCapacity) {
-			t.Fatalf("stopped descendant: %+v", r)
+			t.Fatalf("stopped actor: %+v", r)
 		}
 		grantedTicket(t, sibling)
 		waiting := queueReservation(t, m, t.Context(), "main", 1)

@@ -71,7 +71,8 @@
 - Atomically apply selection and inspectable `model_switch` metadata; failure
   keeps the old active model. Save turn-start and per-request selections,
   linking each request to its assistant message. Main and easy model switches do
-  not affect existing children; follow-ups retain the child's frozen selection.
+  not affect running children. Resume retains the child's frozen selection.
+  Clear resolves the current model using the retained or overridden `easy` flag.
 - Native replay replaces canonical assistant messages on the wire, not in
   history. Provenance binds provider, underlying model and codec. Standard and
   Fast of one base are compatible; foreign replay is stripped from request
@@ -94,17 +95,19 @@
   encoding is not a valid extension. Admission uses the same native preparation
   for estimation and streaming. The prefix advances only on admission commit;
   mismatch fails rather than silently rebuilding it.
-- An applied model switch (including a variant), successful compaction handoff,
-  session open/load, `/new`, `/clear` or history restore starts a fresh prefix
-  for the affected conversation. Persistent children keep independent prefixes
-  across assignments. An aside starts from a canonical snapshot; naming and
-  compaction summaries do not advance the coding prefix.
+- Main and child conversations preserve the exact native prefix, provider
+  affinity and historical runtime-context cursor across assignments, eviction
+  and reload at a safe cut. Restoring a prefix does not restore live activity.
+  Requests always use current system instructions and tool definitions. A new
+  conversation, changed effective configuration (including model or variant) or
+  compaction handoff starts a fresh prefix. An aside starts from a canonical
+  snapshot; naming and compaction summaries do not advance the coding prefix.
 - OpenAI encodes only the suffix but sends the full input, including the exact
   retained native items. Previously encoded attachments and unavailable-original
   notices stay unchanged even if source files or cache entries disappear. New
   attachments resolve normally. Retained input, including attachment bytes,
-  costs memory proportional to its encoded size, is not persisted for reuse, and
-  does not pin filesystem cache entries.
+  costs memory proportional to its encoded size and does not pin filesystem
+  cache entries.
 
 ## Request retries
 
@@ -235,11 +238,12 @@ admission and handoff inequalities, retention defaults and failure behavior.
   reads × cached-input rate + writes × cache-write rate + output × output rate.
   Mixed-model totals determine neither cost nor a subscription bill. See
   [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
-- Send stable `prompt_cache_key` and matching `session-id`: main uses its local
-  session ID across turns and tool cycles. Writable loads and compaction
-  continuations get new IDs; coding children keep actor IDs through parent
-  compaction. Each `/btw` aside keeps main's cache key from the time it forked,
-  independently of its own conversation ID. The
+- Send stable `prompt_cache_key` and matching `session-id` across turns and tool
+  cycles. A writable fork can retain the source provider identity despite having
+  a new local session ID. Each child has its own provider identity, distinct
+  from its reusable public ID; clearing the child replaces it. Each `/btw` aside
+  keeps main's cache key from the time it forked, independently of its own
+  conversation ID. The
   [compaction summary](compaction.md#summary-and-history-retrieval) uses the
   compacting actor's coding identity for its selected history cut. Naming uses a
   purpose-suffixed identity. Identities expose no paths/credentials; OpenAI

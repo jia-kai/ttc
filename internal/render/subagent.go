@@ -49,7 +49,7 @@ func SubagentResponse(actor, name, speaker, text string, width int, colors bool)
 	return ansi.Truncate(row, max(1, width), "…")
 }
 
-// SubagentBadge formats a model-chosen name for a terminal, bounded by width in
+// SubagentBadge formats a public ID or historical name, bounded by width in
 // cells. Names longer than 26 Unicode code points become 23 plus "...". Colors
 // are stable per actor identity; colors=false produces control-free plain text.
 func SubagentBadge(actor, name string, width int, colors bool) string {

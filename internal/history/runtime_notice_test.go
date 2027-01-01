@@ -96,7 +96,7 @@ func TestOmittedChildNoticeViewRestoresOnlyPresentation(t *testing.T) {
 		t.Run(map[bool]string{false: "live", true: "recovered"}[recovered], func(t *testing.T) {
 			s, v, turn, _ := historyFixture(t)
 			answer := strings.Repeat("Answer evidence. ", 350)
-			finish := ChildFinish{Type: "child_turn_finished", ChildID: "main/child_fixture", JobID: "job_fixture", Outcome: "completed", ContextState: "idle", Persistent: true, Answer: answer}
+			finish := ChildFinish{Type: "child_turn_finished", ChildID: "main/child_fixture", JobID: "job_fixture", Outcome: "completed", ContextState: "idle", Answer: answer}
 			childTurn, err := s.BeginChildTurn(v.ID, finish.ChildID, v.Model)
 			if err != nil {
 				t.Fatal(err)
@@ -114,7 +114,7 @@ func TestOmittedChildNoticeViewRestoresOnlyPresentation(t *testing.T) {
 			}
 			bounded, err := s.ReadNotificationDelivery(seq, 1024)
 			var source ChildFinish
-			if err != nil || len(bounded.TruncatedFields) == 0 || json.Unmarshal(bounded.Body, &source) != nil || !source.Persistent || len(source.Answer) != 1024 || !strings.HasPrefix(answer, source.Answer) || source.ChildID != finish.ChildID {
+			if err != nil || len(bounded.TruncatedFields) == 0 || json.Unmarshal(bounded.Body, &source) != nil || source.ContextState != "idle" || len(source.Answer) != 1024 || !strings.HasPrefix(answer, source.Answer) || source.ChildID != finish.ChildID {
 				t.Fatal("bounded canonical child metadata changed", string(bounded.Body), err)
 			}
 			body, _ := json.Marshal(map[string]any{"type": "child_turn_finished", "child_id": finish.ChildID, "output_omitted": true})

@@ -75,7 +75,7 @@ func TestAutomaticCompactionPreservesLiveStateAndContinuesBeforeRequest(t *testi
 				t.Fatal("summary omitted prefix")
 			}
 			r.routeMu.RLock()
-			childTail, err = r.Store.Append(r.Current(), "", "main/child_fixture", "status", "", false, map[string]string{"type": "child_progress", "text": "Background evidence committed during summarization."})
+			childTail, err = r.Store.Append(r.Current(), "", "sub:fixture", "status", "", false, map[string]string{"type": "child_progress", "text": "Background evidence committed during summarization."})
 			r.routeMu.RUnlock()
 			if err != nil {
 				return err

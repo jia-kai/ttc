@@ -221,7 +221,7 @@ func (r *Runtime) compactContext(ctx context.Context, focus string, selection ll
 		return nil, e
 	}
 	var plan history.CompactionPlan
-	snapshot := llm.Request{Selection: selection, System: systemTemplate, Tools: r.Tools.Definitions(), Messages: view.Messages(), ConversationID: session}
+	snapshot := r.mainModelInput(selection, view.Messages())
 	compacted, e := r.compactInput(ctx, compactionInput{
 		actor: "main", snapshot: snapshot, focus: focus, force: force,
 		freeze: func(prepared preparedCompaction) error {
@@ -276,6 +276,7 @@ func (r *Runtime) compactContext(ctx context.Context, focus string, selection ll
 			return e
 		}
 		r.current = v.ID
+		r.mainCacheKey = ""
 		r.firstAfterLoad = false
 		result.Manual = r.activeTurn == ""
 		r.mainContext = contextCursor{}

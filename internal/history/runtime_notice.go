@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"unicode/utf8"
 
 	"ttc/internal/llm"
@@ -158,8 +157,7 @@ func resolveChildNoticeMessage(q historyReader, entry Entry, message llm.Message
 // omitted and full notifications and foreground completion references alike.
 func resolveChildNoticeSource(q historyReader, entry Entry, sourceID int64, notice childCompletionMetadata) (*resolvedChildNotice, error) {
 	invalid := func() error { return fmt.Errorf(prompts.HistoryInvalidChildNotificationSource, sourceID) }
-	if sourceID <= 0 || sourceID >= entry.EventSeq() || notice.ChildID == "" ||
-		!strings.HasPrefix(notice.ChildID, entry.Actor+"/child_") || strings.Contains(strings.TrimPrefix(notice.ChildID, entry.Actor+"/"), "/") {
+	if sourceID <= 0 || sourceID >= entry.EventSeq() || entry.Actor != "main" || !IsChildActor(notice.ChildID) {
 		return nil, invalid()
 	}
 	source, metadata, wrapped, err := readChildCompletionSource(q, sourceID)

@@ -62,7 +62,10 @@ func TestCompactionTimeoutAndOwningCancellation(t *testing.T) {
 				if actor == "main" {
 					_, err = r.compactContext(ctx, "", r.CurrentSelection(), nil, false)
 				} else {
-					id := "main/" + actor + "_cancel"
+					id := "sub:cancel"
+					if actor == "btw" {
+						id = "main/btw_cancel"
+					}
 					turn, e := r.Store.BeginChildTurn(before, id, r.CurrentSelection())
 					if e != nil {
 						t.Fatal(e)

@@ -15,7 +15,7 @@ const childInspectionTruncated = "\n[truncated]"
 // childPromptInspection is an assignment-local UI cache, not conversation state.
 // Its callback is consumed only by jobs.Inspect/JobDetail presentation; none of
 // these labels or truncated values enter model requests or persisted messages.
-// The job captures this cache directly so persistent-child reuse cannot redirect
+// The job captures this cache directly so a resumed agent cannot redirect
 // an old job to a later assignment. Inspection takes no runtime/admission locks.
 type childPromptInspection struct {
 	snapshot atomic.Pointer[childPromptSnapshot]
@@ -54,8 +54,8 @@ func (p *childPromptInspection) appendSteer(message string) {
 func (p *childPromptInspection) inspect(view jobs.Snapshot) jobs.InspectionSpec {
 	snapshot := p.snapshot.Load()
 	fields := []jobs.InspectionField{
-		{Name: "Label", Value: view.Label},
-		{Name: "Assignment prompt", Value: snapshot.initial, Language: "text"},
+		{Name: "Agent", Value: view.Owner},
+		{Name: "Assignment", Value: snapshot.initial, Language: "text"},
 	}
 	if snapshot.omitted {
 		fields = append(fields, jobs.InspectionField{Name: "Parent steering history", Value: "Earlier messages omitted; showing the latest two accepted messages."})

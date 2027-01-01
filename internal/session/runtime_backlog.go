@@ -16,10 +16,11 @@ const maxRuntimeNoticeTokens = 2048
 // including batch selection, durable admission and consumption. Its indexes
 // and ordered nodes have one owner; copies must not be independently mutated.
 type runtimeNoticeBacklog struct {
-	first, last *runtimeNoticeRef
-	sources     map[int64]*runtimeNoticeRef
-	timers      map[string]*runtimeNoticeRef
-	completions int // Group waits ignore these without scanning or consuming the backlog.
+	first, last     *runtimeNoticeRef
+	sources         map[int64]*runtimeNoticeRef
+	timers          map[string]*runtimeNoticeRef
+	completions     int // Group waits ignore these without scanning or consuming the backlog.
+	messageFailures int // A child cannot finish until these have been admitted.
 }
 
 type noticeKind struct {
@@ -28,10 +29,11 @@ type noticeKind struct {
 }
 
 type runtimeNoticeRef struct {
-	seq        int64
-	timerID    string
-	completion bool
-	prev, next *runtimeNoticeRef
+	seq            int64
+	timerID        string
+	completion     bool
+	messageFailure bool
+	prev, next     *runtimeNoticeRef
 }
 
 func (q *runtimeNoticeBacklog) len() int { return len(q.sources) }
@@ -57,6 +59,10 @@ func (q *runtimeNoticeBacklog) enqueue(seq int64, kind noticeKind) error {
 		q.remove(old)
 	}
 	node := &runtimeNoticeRef{seq: seq, timerID: timerID}
+	if kind.Type == "message_undelivered" {
+		node.messageFailure = true
+		q.messageFailures++
+	}
 	if kind.Type == "job_exit" || kind.Type == "child_turn_finished" {
 		node.completion = true
 		q.completions++
@@ -91,6 +97,9 @@ func (q *runtimeNoticeBacklog) enqueue(seq int64, kind noticeKind) error {
 }
 
 func (q *runtimeNoticeBacklog) remove(node *runtimeNoticeRef) {
+	if node.messageFailure {
+		q.messageFailures--
+	}
 	if node.completion {
 		q.completions--
 	}

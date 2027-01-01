@@ -1,16 +1,33 @@
 # Coding-child diagnostics. Receiver guidance lives in system.yaml.
-ChildDiffNotFound: No matching finished child assignment.
-ChildMessageNonempty: message must be nonempty UTF-8
-ChildMessageTarget: >-
-  child_steer requires job_id OR both child_id and child_turn_id from
-  subagent/job_list; child_id alone is insufficient. No steering was queued.
-ChildMessageOwnership: only main can message a child assignment
-ChildMessageInactive:
-  target assignment is inactive; no steering was queued. Use subagent to start a
-  new assignment.
-ChildAdmissionAfterCompaction: child request input does not fit after compaction
+ChildDiffNotFound: >-
+  No finished assignment matches those IDs. Check job_list(kind="subagent",
+  state="all"). If the assignment is running, wait for child_turn_finished.
+ChildMessageNonempty: Send a nonblank UTF-8 message.
+ChildMessageTarget:
+  List 1–16 distinct recipient IDs in to. Use root or a full ID such as
+  sub:tests.
+ChildMessageOwnership: You can send messages only as yourself.
+ChildMessageSenderInactive:
+  Your assignment has ended. Do not retry this message.
+ChildMessageInactive: >-
+  You cannot reach this recipient. Check job_list(kind="subagent") for running
+  agents. If you cannot reach a peer, send the update to root instead.
+ChildMessageSelf: Remove your own ID from the recipient list.
+ChildMessageGrants: >-
+  You are a subagent. Omit job_read_grants and ask root to grant access if
+  needed.
+ChildMessageTooLarge: >-
+  Shorten your message to root to at most %d UTF-8 bytes. If details matter,
+  save them in scratch and send the absolute path.
+ChildMessageLimit: >-
+  You have sent %d messages to root in this assignment. Include remaining
+  updates in your finish_assignment answer.
+ChildAdmissionAfterCompaction: >-
+  The assignment still exceeds the context limit after compaction. If you
+  delegate it again, use action=clear with a narrower task and a short handoff.
 ChildMessageEvidenceTarget:
   child message evidence does not match the admitted assignment
 ChildMessageQueueCapacity:
-  "message was not queued: about %d tokens remain and at most %d messages can be
-  pending; shorten the message or wait for delivery before retrying"
+  "Message not queued. About %d tokens remain, with a limit of %d pending
+  messages. Shorten the message or wait for space, then retry only this
+  recipient."

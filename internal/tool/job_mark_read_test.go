@@ -204,6 +204,34 @@ type listingChildren struct {
 
 func (c listingChildren) ChildViews(string) []ChildView { return c.views }
 
+func TestJobListSiblingFilters(t *testing.T) {
+	r, w, x, _ := toolFixture(t)
+	m := jobs.New(t.Context(), nil)
+	defer m.Close()
+	x.Actor = "sub:self"
+	id := finishedUnreadJob(t, m, x.Actor, "shell")
+	AddShell(r, m, w, listingChildren{views: []ChildView{
+		{ID: "sub:peer"},
+		{ID: x.Actor, ChildState: "running", AssignmentStatus: "running"},
+	}})
+	for _, tc := range []struct {
+		args  string
+		peers bool
+	}{
+		{`{}`, true},
+		{`{"kind":"subagent","state":"all"}`, true},
+		{`{"kind":"shell"}`, false},
+		{`{"state":"unread"}`, false},
+		{fmt.Sprintf(`{"job_ids":[%q]}`, id), false},
+	} {
+		record := r.Invoke(t.Context(), x, "job_list", []byte(tc.args))
+		ok(t, record)
+		if text := record.ProjectedText(); strings.Contains(text, "siblings: 1  sub:peer") != tc.peers || strings.Contains(text, "child_id: sub:peer") {
+			t.Fatalf("job_list(%s): %s", tc.args, text)
+		}
+	}
+}
+
 func TestJobListUnreadOverflow(t *testing.T) {
 	r, w, x, req := toolFixture(t)
 	m := jobs.New(t.Context(), nil)

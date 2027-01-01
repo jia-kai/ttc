@@ -175,14 +175,12 @@ func TestToolBatchCallOrderSurvivesCompletionOrderAndReplay(t *testing.T) {
 	}{
 		{"parallel_reads", "read", 3, false},
 		{"parallel_shells", "shell", 3, false},
-		{"parallel_children", "subagent", 3, false},
+		{"parallel_children", "subagent", 3, true},
 		{"background_shell_returns", "shell", 3, true},
-		{"background_child_returns", "subagent", 3, true},
 		{"single_read", "read", 1, false},
 		{"single_shell", "shell", 1, false},
-		{"single_child", "subagent", 1, false},
+		{"single_child", "subagent", 1, true},
 		{"single_background_shell_return", "shell", 1, true},
-		{"single_background_child_return", "subagent", 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
@@ -199,10 +197,9 @@ func TestToolBatchCallOrderSurvivesCompletionOrderAndReplay(t *testing.T) {
 						gates[i] = make(chan struct{})
 					}
 					type args struct {
-						Index      int  `json:"index"`
-						Background bool `json:"background"`
+						Index int `json:"index"`
 					}
-					tool.Register(r.Tools, tc.tool, "controlled completion", map[string]any{"index": tool.Property("integer"), "background": tool.Property("boolean")}, nil,
+					tool.Register(r.Tools, tc.tool, "controlled completion", map[string]any{"index": tool.Property("integer")}, nil,
 						func(args) error { return nil },
 						func(ctx context.Context, _ tool.Execution, a args) (any, error) {
 							started <- a.Index
@@ -212,16 +209,21 @@ func TestToolBatchCallOrderSurvivesCompletionOrderAndReplay(t *testing.T) {
 								return nil, ctx.Err()
 							}
 							result := map[string]any{"index": a.Index, "status": "completed"}
-							if a.Background {
+							if tc.background {
 								result["status"] = "running"
-								result["job_id"] = fmt.Sprintf("job_fixture_%d", a.Index)
+								result["job_id"] = fmt.Sprintf("j-%x", a.Index+1)
+							}
+							if tc.tool == "subagent" {
+								delete(result, "status")
+								result["child_id"] = fmt.Sprintf("sub:fixture%d", a.Index)
+								result["assignment_status"] = "running"
 							}
 							return result, nil
 						})
 					calls := make([]llm.ToolCall, tc.count)
 					// Deliberately not lexical ID order: only declared order matters.
 					for i, id := range []string{"z", "a", "m"}[:tc.count] {
-						calls[i] = llm.ToolCall{ID: id, Name: tc.tool, Arguments: json.RawMessage(fmt.Sprintf(`{"index":%d,"background":%t}`, i, tc.background))}
+						calls[i] = llm.ToolCall{ID: id, Name: tc.tool, Arguments: json.RawMessage(fmt.Sprintf(`{"index":%d}`, i))}
 					}
 					turn, ids := batchIntents(t, r, "main", calls)
 					r.Emit = func(e Event) {
@@ -472,20 +474,24 @@ func TestTurnsContinueBeyond64Cycles(t *testing.T) {
 	for _, child := range []bool{false, true} {
 		t.Run(fmt.Sprintf("child=%t", child), func(t *testing.T) {
 			responses := []llm.ScriptResponse{}
-			if child {
-				responses = append(responses, llm.ScriptResponse{Calls: []llm.ToolCall{{ID: "child", Name: "subagent", Arguments: []byte(`{"persistent":true,"prompt":"continue","label":"long child"}`)}}})
-			}
 			for i := range 70 {
 				responses = append(responses, llm.ScriptResponse{Calls: []llm.ToolCall{{ID: fmt.Sprintf("cycle%d", i), Name: "wakeup_list", Arguments: []byte(`{}`)}}})
 			}
-			responses = append(responses, llm.ScriptResponse{Text: "Finished after 70 cycles."})
 			if child {
-				responses = append(responses, llm.ScriptResponse{Text: "Parent finished."})
+				responses = append(responses, llm.ScriptResponse{Calls: []llm.ToolCall{finishCall("Finished after 70 cycles.")}})
+			} else {
+				responses = append(responses, llm.ScriptResponse{Text: "Finished after 70 cycles."})
 			}
 			r, _ := runtimeFixture(t, responses)
 			r.Emit = nil
 			m := llm.Message{Type: llm.TypeUserInput, Content: "continue"}
-			if _, err := r.Run(&m); err != nil {
+			if child {
+				const spawn = `{"id":"sub:long","action":"new","assignment":"continue"}`
+				_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "child", Name: "subagent", Arguments: []byte(spawn)}})
+				if done := waitChild(t, r, childInvocation(t, r, ids[0], spawn)); done["answer"] != "Finished after 70 cycles." {
+					t.Fatal(done)
+				}
+			} else if _, err := r.Run(&m); err != nil {
 				t.Fatal(err)
 			}
 			var count int
@@ -514,6 +520,9 @@ func testChildParallelAdmissionAndSlotRelease(t *testing.T, asides int) {
 		started <- struct{}{}
 		select {
 		case <-release:
+			if strings.HasPrefix(req.ConversationID, "agent_") {
+				return emitFinish(emit, "done")
+			}
 			return emit(llm.StreamEvent{Kind: "text", Text: "done"})
 		case <-ctx.Done():
 			return ctx.Err()
@@ -528,7 +537,7 @@ func testChildParallelAdmissionAndSlotRelease(t *testing.T, asides int) {
 	}
 	calls := []llm.ToolCall{}
 	for i := range maxChildSlots + 2 {
-		calls = append(calls, llm.ToolCall{ID: fmt.Sprint(i), Name: "subagent", Arguments: []byte(`{"persistent":true,"prompt":"hold","label":"held child","background":true}`)})
+		calls = append(calls, llm.ToolCall{ID: fmt.Sprint(i), Name: "subagent", Arguments: []byte(fmt.Sprintf(`{"id":"sub:held%d","action":"new","assignment":"hold"}`, i))})
 	}
 	turn, ids := batchIntents(t, r, "main", calls)
 	records, err := r.runToolBatch(context.Background(), turn, "main", r.Tools, calls, ids, nil)
@@ -572,6 +581,7 @@ func testChildParallelAdmissionAndSlotRelease(t *testing.T, asides int) {
 	}
 	calls = calls[:1]
 	calls[0].ID = "replacement"
+	calls[0].Arguments = []byte(`{"id":"sub:replacement","action":"new","assignment":"hold"}`)
 	turn, ids = batchIntents(t, r, "main", calls)
 	records, err = r.runToolBatch(context.Background(), turn, "main", r.Tools, calls, ids, nil)
 	if err != nil || !strings.Contains(string(records[0].Result), `"ok":true`) {
@@ -648,19 +658,15 @@ func TestChildContextRetainsCallOrderAfterOutOfOrderCompletion(t *testing.T) {
 		if len(req.Messages) != 5 || req.Messages[3].CallID != "slow" || req.Messages[4].CallID != "fast" {
 			return fmt.Errorf("child context lost call order: %+v", req.Messages)
 		}
-		return emit(llm.StreamEvent{Kind: "text", Text: "done"})
+		return emitFinish(emit, "done")
 	}}
-	turn, err := r.Store.BeginTurn(r.Current(), "user", r.selection)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := r.runChild(ctx, childTask{actor: "main/child_test", turn: turn, prompt: "parallel child", input: childModelInput("main/child_test", r.selection, r.Tools, nil, false), tools: r.Tools}, io.Discard, io.Discard); err != nil {
+	if err := runDirectAssignment(ctx, r, directAssignment(t, r, "sub:test", "parallel child"), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var contextRecords int
-	if err := historytest.DB(t, r.Store).QueryRow("SELECT count(*) FROM entries WHERE actor_id=? AND kind='message' AND json_extract(content_json,'$.type')='runtime_context'", "main/child_test").Scan(&contextRecords); err != nil || contextRecords != 1 {
+	if err := historytest.DB(t, r.Store).QueryRow("SELECT count(*) FROM entries WHERE actor_id=? AND kind='message' AND json_extract(content_json,'$.type')='runtime_context'", "sub:test").Scan(&contextRecords); err != nil || contextRecords != 1 {
 		t.Fatal("unchanged child snapshot generated context records", contextRecords, err)
 	}
 	rows, err := historytest.DB(t, r.Store).Query("SELECT c.provider_call_id FROM tool_records r JOIN tool_calls c ON c.id=r.call_id ORDER BY r.entry_id")
@@ -679,7 +685,7 @@ func TestChildContextRetainsCallOrderAfterOutOfOrderCompletion(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(order, ",") != "fast,slow" {
+	if strings.Join(order, ",") != "fast,slow,finish" {
 		t.Fatal("completion order not persisted", order)
 	}
 }

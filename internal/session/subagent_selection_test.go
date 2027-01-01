@@ -12,12 +12,20 @@ import (
 	"ttc/internal/tool"
 )
 
-func TestSubagentRequiresExplicitPersistence(t *testing.T) {
+func TestSubagentRequiresActionAndAssignmentAndRejectsLegacyOptions(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
-	for _, args := range []string{`{"prompt":"audit","label":"auditor"}`, `{"prompt":"audit","label":"auditor","persistent":null}`} {
+	for _, args := range []string{
+		`{"id":"sub:a","assignment":"audit"}`,
+		`{"id":"sub:a","action":"new"}`,
+		`{"id":"sub:a","action":"new","assignment":"  "}`,
+		`{"id":"sub:a","action":"other","assignment":"audit"}`,
+		`{"id":"sub:a","action":"new","assignment":"audit","persistent":true}`,
+		`{"id":"sub:a","action":"new","assignment":"audit","background":false}`,
+		`{"id":"sub:a","action":"new","assignment":"audit","label":"review"}`,
+	} {
 		record := r.Tools.Invoke(context.Background(), tool.Execution{SessionID: r.Current(), Actor: "main", CallID: "not-admitted"}, "subagent", []byte(args))
-		if !strings.Contains(string(record.Result), "persistent must be explicitly true or false") {
-			t.Fatalf("missing persistence: %s", record.Result)
+		if !strings.Contains(string(record.Result), "invalid_arguments") && !strings.Contains(string(record.Result), "invalid_input") {
+			t.Fatalf("%s: %s", args, record.Result)
 		}
 		if len(r.ChildViews("main")) != 0 || len(r.JobMetadata()) != 0 {
 			t.Fatal("invalid assignment created live state")
@@ -52,9 +60,9 @@ func TestSubagentEasySelection(t *testing.T) {
 			selections := make(chan llm.Selection, 4)
 			r.Provider = &childProvider{stream: func(_ context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
 				selections <- req.Selection
-				return emit(llm.StreamEvent{Kind: "text", Text: "answer"})
+				return emitFinish(emit, "answer")
 			}}
-			args := map[string]any{"prompt": "first", "label": "audit", "persistent": true}
+			args := map[string]any{"assignment": "first", "id": "sub:audit", "action": "new"}
 			if tc.explicit {
 				args["easy"] = tc.easy
 			}
@@ -82,9 +90,7 @@ func TestSubagentEasySelection(t *testing.T) {
 				}
 			}
 			first := childInvocation(t, r, ids[0], string(encoded))
-			if first["ok"] != true {
-				t.Fatal(first)
-			}
+			requireChildLifecycle(t, waitChild(t, r, first), "completed", "idle")
 			if (first["easy"] == true) != tc.easy || r.ChildViews("main")[0].Easy != tc.easy {
 				t.Fatalf("creation lost easy attribution: %v", first)
 			}
@@ -110,30 +116,23 @@ func TestSubagentEasySelection(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, flag := range []*bool{nil, new(bool), func() *bool { v := true; return &v }()} {
-				args := map[string]any{"prompt": "follow", "child_id": first["child_id"], "persistent": true}
+				args := map[string]any{"assignment": "follow", "id": first["child_id"], "action": "resume"}
 				if flag != nil {
 					args["easy"] = *flag
 				}
 				follow, _ := json.Marshal(args)
 				turn, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "follow", Name: "subagent", Arguments: follow}})
 				result := childInvocation(t, r, ids[0], string(follow))
-				if result["ok"] != true {
-					t.Fatal(result)
+				if flag != nil {
+					if result["ok"] == true || result["job_id"] != nil {
+						t.Fatal("resume accepted easy override", result)
+					}
+					if err := r.Store.FinishTurn(turn, "completed"); err != nil {
+						t.Fatal(err)
+					}
+					continue
 				}
-				if flag == nil {
-					if result["warnings"] != nil {
-						t.Fatal(result)
-					}
-				} else {
-					warnings, ok := result["warnings"].([]any)
-					if !ok || len(warnings) != 1 {
-						t.Fatal(result)
-					}
-					warning := warnings[0].(map[string]any)
-					if warning["code"] != "input_ignored" || warning["parameter"] != "easy" || warning["requested"] != *flag || warning["effective"] != tc.easy || warning["message"] == "" {
-						t.Fatal(warning)
-					}
-				}
+				requireChildLifecycle(t, waitChild(t, r, result), "completed", "idle")
 				if (result["easy"] == true) != tc.easy {
 					t.Fatalf("follow-up lost frozen easy attribution: %v", result)
 				}
@@ -165,7 +164,7 @@ func TestEasyModelSnapshotMatchesAdmissionAndSiblingCalls(t *testing.T) {
 	selections := make(chan llm.Selection, 2)
 	r.Provider = &childProvider{stream: func(_ context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
 		selections <- req.Selection
-		return emit(llm.StreamEvent{Kind: "text", Text: "done"})
+		return emitFinish(emit, "done")
 	}}
 	turn, err := r.Store.BeginTurn(r.Current(), "user", parent)
 	if err != nil {
@@ -180,8 +179,11 @@ func TestEasyModelSnapshotMatchesAdmissionAndSiblingCalls(t *testing.T) {
 	if err := json.Unmarshal(fields["easy_model"], &announced); err != nil || !strings.Contains(announced.Model, "/frozen-easy/") {
 		t.Fatalf("announcement: %s %v", cm.Content, err)
 	}
-	args := []byte(`{"prompt":"audit","label":"audit","persistent":false,"easy":true}`)
-	_, ids, err := r.Store.Assistant(r.Current(), turn, "main", admitted.RequestID, llm.Message{Type: llm.TypeAssistant, Calls: []llm.ToolCall{{ID: "one", Name: "subagent", Arguments: args}, {ID: "two", Name: "subagent", Arguments: args}}})
+	var calls []llm.ToolCall
+	for _, id := range []string{"one", "two"} {
+		calls = append(calls, llm.ToolCall{ID: id, Name: "subagent", Arguments: []byte(`{"assignment":"audit","id":"sub:` + id + `","action":"new","easy":true}`)})
+	}
+	_, ids, err := r.Store.Assistant(r.Current(), turn, "main", admitted.RequestID, llm.Message{Type: llm.TypeAssistant, Calls: calls})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,10 +192,9 @@ func TestEasyModelSnapshotMatchesAdmissionAndSiblingCalls(t *testing.T) {
 	if err := r.RestoreEasyModel(changed); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range ids {
-		if result := childInvocation(t, r, id, string(args)); result["ok"] != true {
-			t.Fatal(result)
-		}
+	for i, id := range ids {
+		result := childInvocation(t, r, id, string(calls[i].Arguments))
+		requireChildLifecycle(t, waitChild(t, r, result), "completed", "idle")
 		if got := receive(t, selections); !reflect.DeepEqual(got, easy) {
 			t.Fatalf("sibling selected %+v, want %+v", got, easy)
 		}

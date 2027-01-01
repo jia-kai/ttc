@@ -177,6 +177,18 @@ func (m *Manager) startShell(j *job, options ShellOptions, ticket *Ticket) (*she
 	if err == nil {
 		err = cmd.Start()
 	}
+	if err == nil {
+		// Failed spawns consume no IDs. If registration fails, reap the
+		// process before releasing its slot, pipes, or output buffers.
+		m.mu.Lock()
+		err = m.assignIDLocked(j)
+		m.mu.Unlock()
+		if err != nil {
+			j.cancel()
+			_ = killShellGroup(cmd)
+			_ = cmd.Wait()
+		}
+	}
 	if options.LSP {
 		// Release the child ends even if cancellation prevented Start.
 		_ = reader.Close()

@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"ttc/internal/agentid"
 	"ttc/internal/prompts"
 )
 
@@ -61,15 +62,15 @@ func (s *Snapshot) cloneMetadataPointers() {
 	s.ExitCode = clonePtr(s.ExitCode)
 }
 
-// Metadata returns an output-free snapshot without the command. An assignment's
-// label identifies it to its parent, not to the child executing it.
-func (s Snapshot) Metadata(actor string) Metadata {
+// Metadata returns an output-free snapshot without the command. A subagent
+// assignment is identified by its public owner ID rather than a display label.
+func (s Snapshot) Metadata() Metadata {
 	s.cloneMetadataPointers()
-	if s.Kind == "subagent" && s.Owner == actor {
+	if s.Kind == "subagent" {
 		s.Label = ""
 	}
 	return Metadata{
-		ID: s.ID, Kind: s.Kind, Owner: s.Owner, Label: s.Label,
+		ID: s.ID, Kind: s.Kind, Owner: agentid.Public(s.Owner), Label: s.Label,
 		RecordDir: s.RecordDir, RecordError: s.RecordError,
 		Status: s.Status, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
 		ExitCode: s.ExitCode, Signal: s.Signal, Grep: s.Grep,
@@ -143,7 +144,7 @@ func (m *Manager) ListMetadata(owner string, opts ListOptions) ([]Metadata, erro
 		if state == "running" && !running || state == "unread" && !unread {
 			return
 		}
-		v := j.view.Metadata(owner)
+		v := j.view.Metadata()
 		v.Unread = unread
 		v.ReadOnly = !allowed(owner, j.view.Owner)
 		if opts.Details {

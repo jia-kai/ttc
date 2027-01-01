@@ -185,7 +185,7 @@ func TestTimerCancellationCannotBeOverwrittenByEarlierFire(t *testing.T) {
 func TestCommittedNoticeRejectsCopiedSourceAndDuplicatePending(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	seedRuntime(t, r, "Observe committed child finish")
-	id, err := r.Store.Append(r.Current(), "", "main/child_fixture", "status", "", false, map[string]any{"type": "child_finished"})
+	id, err := r.Store.Append(r.Current(), "", "sub:fixture", "status", "", false, map[string]any{"type": "child_finished"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,28 +329,31 @@ func TestAdmissionUsesPublishedJobStateAtItsCutoff(t *testing.T) {
 
 }
 
-func TestClosingChildJoinsItsBackgroundCommands(t *testing.T) {
+func TestInterruptedChildJoinsItsBackgroundCommands(t *testing.T) {
 	for _, failed := range []bool{false, true} {
-		name := "persistent_assignment"
+		name := "cancelled"
 		if failed {
-			name = "failed_assignment"
+			name = "failed"
 		}
 		t.Run(name, func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
 			r.Emit = nil
+			started := make(chan struct{})
 			step := 0
 			r.Provider = &childProvider{stream: func(ctx context.Context, request llm.Request, emit func(llm.StreamEvent) error) error {
 				step++
 				if step == 1 {
 					return emit(llm.StreamEvent{Kind: "call", Call: &llm.ToolCall{ID: "background", Name: "shell", Arguments: []byte(`{"command":"sleep 30","background":true}`)}})
 				}
+				close(started)
 				if failed {
 					return errors.New("synthetic child failure")
 				}
-				return emit(llm.StreamEvent{Kind: "text", Text: "Background task started"})
+				<-ctx.Done()
+				return ctx.Err()
 			}}
-			_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"persistent":true,"prompt":"start a background task","label":"fixture"}`)}})
-			record := r.Tools.Invoke(context.Background(), tool.Execution{SessionID: r.Current(), Actor: "main", CallID: ids[0]}, "subagent", []byte(`{"persistent":true,"prompt":"start a background task","label":"fixture"}`))
+			_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"action":"new","id":"sub:fixture","assignment":"start a background task"}`)}})
+			record := r.Tools.Invoke(context.Background(), tool.Execution{SessionID: r.Current(), Actor: "main", CallID: ids[0]}, "subagent", []byte(`{"action":"new","id":"sub:fixture","assignment":"start a background task"}`))
 			var result map[string]any
 			if err := json.Unmarshal(record.Result, &result); err != nil {
 				t.Fatal(err)
@@ -359,10 +362,14 @@ func TestClosingChildJoinsItsBackgroundCommands(t *testing.T) {
 			if !ok {
 				t.Fatal(string(record.Result))
 			}
+			receive(t, started)
 			if !failed {
 				if _, err := r.StopChild(context.Background(), "main", childID); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if done := waitChild(t, r, result); done["child_state"] != "idle" || done["assignment_status"] != name {
+				t.Fatal(done)
 			}
 			for _, job := range r.jobs().Live() {
 				if job.Owner == childID {

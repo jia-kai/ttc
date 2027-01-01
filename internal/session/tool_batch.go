@@ -79,6 +79,8 @@ func (r *Runtime) runToolBatch(ctx context.Context, turn, actor string, registry
 			record = failedTool(call, "interrupted", prompts.SessionToolInterrupted)
 		} else if err := ctx.Err(); err != nil {
 			record = failedTool(call, "cancelled", err.Error())
+		} else if call.Name == "finish_assignment" && len(calls) != 1 {
+			record = failedTool(call, "invalid_batch", prompts.ChildFinishAlone)
 		} else {
 			update := func(value any) {
 				result, err := json.Marshal(value)

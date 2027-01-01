@@ -20,7 +20,7 @@ import (
 // counted explicitly, not restored after admitting a summary that only fits
 // without it.
 func TestRecoveryCompactionCountsPendingWarningBeforeFit(t *testing.T) {
-	for _, actor := range []string{"main", "main/child_budget", "main/btw_budget"} {
+	for _, actor := range []string{"main", "sub:budget", "main/btw_budget"} {
 		for _, fits := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/fits=%v", actor, fits), func(t *testing.T) {
 				r, _ := runtimeFixture(t, nil)
@@ -187,7 +187,7 @@ func TestChildRecoveryCompactionRestoresDurabilityAfterMainHandoff(t *testing.T)
 			compactionBudget(t, r)
 			seedCompactionHistory(t, r, strings.Repeat("Older main evidence. ", 400))
 			before := r.Current()
-			actor := "main/child_archived_warning"
+			actor := "sub:archived_warning"
 			if aside {
 				actor = "main/btw_archived_warning"
 			}
@@ -211,7 +211,7 @@ func TestChildRecoveryCompactionRestoresDurabilityAfterMainHandoff(t *testing.T)
 			summaries := 0
 			r.Provider = &childProvider{stream: func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
 				summaries++
-				if strings.Contains(req.ConversationID, actor) {
+				if req.ConversationID == actor || strings.HasPrefix(req.ConversationID, "agent_") {
 					// Main archives the child warning while its isolated summary
 					// is in flight; the durable entry is not in the new branch.
 					if _, err := r.compactContext(ctx, "", r.selection, nil, false); err != nil {
@@ -244,17 +244,10 @@ func TestChildRecoveryCompactionRestoresDurabilityAfterMainHandoff(t *testing.T)
 }
 
 func TestPartialRecoveryCompactionZeroReserveContinuesMainAndChild(t *testing.T) {
-	for _, actor := range []string{"main", "main/child_zero_reserve"} {
+	for _, actor := range []string{"main", "sub:zero_reserve"} {
 		t.Run(actor, func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
-			compactionBudget(t, r)
-			// Keep the same output headroom for each receiving role rather than
-			// depending on the size difference between main and child prompts.
-			system := systemTemplate
-			if actor != "main" {
-				system = childSystemTemplate
-			}
-			r.selection.Model.Budget.ContextLimit += contextbuild.Estimate(system) - contextbuild.Estimate(systemTemplate)
+			recoveryCompactionBudget(t, r, actor)
 			r.selection.Model.Budget.NextTurnInputReserve = 0
 			if err := r.selection.Model.Budget.Validate(); err != nil {
 				t.Fatal(err)
@@ -292,6 +285,9 @@ func TestPartialRecoveryCompactionZeroReserveContinuesMainAndChild(t *testing.T)
 				if !contextbuild.Fits(req.Selection, req.System, req.Tools, req.Messages, false) {
 					t.Fatal("recovery bypassed request admission")
 				}
+				if actor != "main" {
+					return emitFinish(emit, "Recovered after compaction")
+				}
 				return emit(llm.StreamEvent{Kind: "text", Text: "Recovered after compaction"})
 			}}
 			var err error
@@ -299,11 +295,7 @@ func TestPartialRecoveryCompactionZeroReserveContinuesMainAndChild(t *testing.T)
 				_, err = r.Run(&llm.Message{Type: llm.TypeUserInput, Content: "Recover this task"})
 			} else {
 				seedRuntime(t, r, "Private main context")
-				turn, e := r.Store.BeginChildTurn(r.Current(), actor, r.selection)
-				if e != nil {
-					t.Fatal(e)
-				}
-				err = r.runChild(context.Background(), childTask{actor: actor, turn: turn, prompt: "Isolated task", input: childModelInput(actor, r.selection, r.Tools, nil, false), tools: r.Tools}, io.Discard, io.Discard)
+				err = runDirectAssignment(t.Context(), r, directAssignment(t, r, actor, "Isolated task"), io.Discard)
 				partialRetryNoMainLeak(t, r)
 			}
 			if err != nil || coding != 2 || summaries != 1 {

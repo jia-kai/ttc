@@ -21,7 +21,7 @@ import unicodedata
 
 from scratch import private_scratch
 from kitty_terminal import KittyTerminal
-from child_fixture import CHILD_PREFIX, CHILD_TAIL, child_response_row, child_response_target, compact_rows, demo_completed, verify_child_answers
+from child_fixture import CHILD_PREFIX, CHILD_TAIL, child_response_row, child_response_target, compact_rows, demo_completed, inspector_has_tail, verify_child_answers
 from kitty_composer import check_composer, configure_editor
 from kitty_question import check_question_cursor
 
@@ -393,7 +393,7 @@ def main():
         key('esc')
         wait('┌', present=False)
         wait('agent (')
-        wait('Fixture check')
+        wait('sub:fixture')
         capture('running-agent')
         (demo_root / 'project/child.ready').touch()
         wait('shell (')
@@ -407,7 +407,7 @@ def main():
         # using actual rendered row coordinates, not database-only inspection.
         for _ in range(20):
             last_text = remote('get-text', '--extent', 'screen')
-            if CHILD_PREFIX in last_text and '[Fixture check] assistant ' in last_text:
+            if CHILD_PREFIX in last_text and '[sub:fixture] assistant ' in last_text:
                 try:
                     child_rows = compact_rows(last_text)
                     break
@@ -451,22 +451,20 @@ def main():
         compact_rows(direct_text)
         capture('child-direct-no-inspect')
         mouse(8, completion)
-        wait('Execution details')
+        wait('D completion details')
         wait(CHILD_PREFIX)
         capture('child-completion-inspector-start')
         key('end')
         wait(CHILD_TAIL)
         capture('child-completion-inspector-tail')
         send('d')
-        wait('Parameters:')
+        wait('child_turn_finished')
         capture('child-completion-details')
         key('esc')
         wait('┌', present=False)
         with sqlite3.connect(demo_root / 'data/history.sqlite') as db:
             child_entry, child_title = child_response_target(db)
-            answers = [json.loads(row[0])['result'] for row in db.execute(
-                "SELECT record_json FROM tool_records WHERE json_extract(record_json,'$.name')='subagent'")]
-            verify_child_answers(db, answers)
+            verify_child_answers(db)
         key('esc')  # Start the native-row search from the tail.
         for _ in range(80):
             last_text = remote('get-text', '--extent', 'screen')
@@ -517,7 +515,7 @@ def main():
             nonlocal last_text
             for _ in range(240):
                 last_text = remote('get-text', '--extent', 'screen')
-                if CHILD_TAIL in last_text:
+                if inspector_has_tail(last_text):
                     return
                 key('page_down')
                 time.sleep(0.06)

@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
-	"strings"
 	"time"
 
+	"ttc/internal/agentid"
 	"ttc/internal/jobs"
 	"ttc/internal/llm"
 	"ttc/internal/prompts"
@@ -23,9 +23,8 @@ import (
 // contextCursor belongs to one actor, advances after successful request admission,
 // and is reset for fresh/compacted contexts. It never restores executable work.
 type contextCursor struct {
-	snapshot *runtimeContext   // Immutable state represented by the last admitted baseline/update.
-	git      workspace.GitInfo // Git metadata sampled on this actor's first request.
-	easy     *llm.Selection    // Full easy selection sampled with the runtime announcement.
+	snapshot *runtimeContext // Immutable state represented by the last admitted baseline/update.
+	easy     *llm.Selection  // Full easy selection sampled with the runtime announcement.
 }
 type projectInstruction struct {
 	Path    string `json:"path"`
@@ -41,7 +40,7 @@ type projectContext struct {
 // events carry subsequent activity without duplicating it in context updates.
 type runtimeContext struct {
 	Type        string             `json:"type"`
-	Actor       string             `json:"actor"`
+	Actor       string             `json:"your_id"` // Public address, not the internal actor key.
 	Cwd         string             `json:"cwd"`
 	IsRepo      bool               `json:"is_repo"`
 	Branch      string             `json:"branch"` // Empty outside Git; "detached" when HEAD has no branch.
@@ -51,7 +50,8 @@ type runtimeContext struct {
 	EasyModel   *easyModelContext  `json:"easy_model"` // Nil means easy children inherit the issuing model.
 	ImageInput  bool               `json:"image_input"`
 	BinaryFiles *[]nativeReadGroup `json:"binary_files"`
-	Children    []tool.ChildView   `json:"children"`
+	Children    []tool.ChildView   `json:"children,omitzero"` // Root only; empty when all children are idle.
+	Siblings    []string           `json:"siblings"`
 	Jobs        []jobs.Metadata    `json:"live_jobs"`
 	Timers      []TimerView        `json:"live_timers"`
 	Project     *projectContext    `json:"project"`
@@ -165,37 +165,51 @@ func (r *Runtime) runtimeContextLocked(ctx context.Context, actor string, select
 			return nil, previous, fmt.Errorf(prompts.SessionReadProjectInstructions, p, err)
 		}
 	}
-	next := contextCursor{git: previous.git}
-	if previous.snapshot == nil {
-		next.git = workspace.InspectGit(ctx, r.Workspace.Root)
-		if err := ctx.Err(); err != nil {
-			return nil, previous, err
-		}
+	var next contextCursor
+	v := runtimeContext{
+		Type: "runtime_context", Actor: agentid.Public(actor), Cwd: r.Workspace.Root, Scratch: path,
+		Date: time.Now().UTC().Format("2006-01-02"), Model: selection.Provider + "/" + selection.Model.ID + "/" + selection.Variant,
+		ImageInput: selection.Model.Images, Project: &project, Jobs: []jobs.Metadata{}, Timers: []TimerView{},
 	}
-	v := runtimeContext{Type: "runtime_context", Actor: actor, Cwd: r.Workspace.Root, Scratch: path, Date: time.Now().UTC().Format("2006-01-02"), Model: selection.Provider + "/" + selection.Model.ID + "/" + selection.Variant, ImageInput: selection.Model.Images, Project: &project, Children: []tool.ChildView{}, Jobs: []jobs.Metadata{}, Timers: []TimerView{}}
 	if actor == "main" {
 		next.easy = r.EasyModelChoice()
 		if easy := next.easy; easy != nil {
 			v.EasyModel = &easyModelContext{Model: easy.Provider + "/" + easy.Model.ID + "/" + easy.Variant, ImageInput: easy.Model.Images, BinaryFiles: nativeReadGroups(easy.Model.BinaryFileTypes()), ContextLimit: easy.Model.Budget.ContextLimit}
 		}
 	}
-	v.IsRepo, v.Branch = next.git.Repo != "", next.git.Branch
+	if previous.snapshot == nil {
+		git := workspace.InspectGit(ctx, r.Workspace.Root)
+		if err := ctx.Err(); err != nil {
+			return nil, previous, err
+		}
+		v.IsRepo, v.Branch = git.Repo != "", git.Branch
+	} else {
+		v.IsRepo, v.Branch = previous.snapshot.IsRepo, previous.snapshot.Branch
+	}
 	formats := nativeReadGroups(selection.Model.BinaryFileTypes())
 	v.BinaryFiles = &formats
 	next.snapshot = &v
 	var payload any
-	if previous.snapshot == nil || previous.snapshot.Actor != actor {
-		v.Children = r.committedChildren(actor)
+	if previous.snapshot == nil || previous.snapshot.Actor != v.Actor {
+		children, siblings := tool.SplitChildViews(actor, r.committedChildren(actor))
+		v.Siblings = siblings
+		if actor == "main" {
+			v.Children = children
+		}
 		for _, job := range r.committedJobs(actor) {
-			v.Jobs = append(v.Jobs, job.Metadata(actor))
+			v.Jobs = append(v.Jobs, job.Metadata())
 		}
 		for _, timer := range r.committedTimers() {
-			if timer.Status == "scheduled" && (timer.actor == actor || strings.HasPrefix(timer.actor, actor+"/")) {
+			if timer.Status == "scheduled" && (actor == "main" || timer.actor == actor) {
 				v.Timers = append(v.Timers, TimerView{timer.ID, timer.Name, timer.NextAt, timer.Repeat})
 			}
 		}
 		payload = v
 	} else {
+		// Activity is historical bootstrap data, not live state. Preserve the
+		// same cursor as replaying this baseline and its admitted updates.
+		v.Children, v.Siblings = previous.snapshot.Children, previous.snapshot.Siblings
+		v.Jobs, v.Timers = previous.snapshot.Jobs, previous.snapshot.Timers
 		update := contextUpdate(previous.snapshot, &v)
 		if len(update.Set) == 0 {
 			return nil, next, nil

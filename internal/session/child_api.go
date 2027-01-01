@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"ttc/internal/capture"
 	"ttc/internal/history"
 	"ttc/internal/jobs"
 	"ttc/internal/llm"
@@ -19,7 +18,6 @@ type childCompletionFields struct {
 	JobID                 string  `json:"job_id"`
 	AssignmentStatus      string  `json:"assignment_status"`
 	ChildState            string  `json:"child_state,omitempty"` // Unknown migrated state is omitted, not inferred.
-	Persistent            bool    `json:"persistent"`
 	ResultEntry           *int64  `json:"result_entry_id,omitempty"`
 	TrackedFileCount      *int    `json:"tracked_file_count,omitempty"`
 	Answer                *string `json:"answer,omitempty"` // Nil on launch; non-nil preserves an observed empty answer.
@@ -42,19 +40,19 @@ type childNotification struct {
 // API. New jobs.Snapshot fields cannot leak into this response automatically.
 // Captured stderr remains inspector/job_read data, never an automatic handoff.
 type childToolResult struct {
-	childCompletionFields
-	Kind            string             `json:"kind"`
-	Owner           string             `json:"owner_actor_id"`
-	Label           string             `json:"label"`
-	Easy            bool               `json:"easy,omitempty"` // Creation-time routing request, including fallback.
-	StartedAt       string             `json:"started_at"`
-	FinishedAt      string             `json:"finished_at,omitempty"`
-	ExitCode        *int               `json:"exit_code,omitempty"`
-	Signal          string             `json:"signal,omitempty"`
-	Stdout          *string            `json:"stdout,omitempty"` // Only a running foreground preview, never a background answer.
-	Truncated       bool               `json:"truncated"`
-	StdoutSelection *capture.Selection `json:"stdout_selection,omitempty"`
-	FinishEventSeq  int64              `json:"finish_event_seq,omitempty"`
+	ChildID          string `json:"child_id"`
+	TurnID           string `json:"child_turn_id"`
+	JobID            string `json:"job_id"`
+	AssignmentStatus string `json:"assignment_status"`
+	ChildState       string `json:"child_state"`
+	Kind             string `json:"kind"`
+	Owner            string `json:"owner_actor_id"`
+	Independent      bool   `json:"independent"`
+	Easy             bool   `json:"easy"`
+	StartedAt        string `json:"started_at"`
+	FinishedAt       string `json:"finished_at,omitempty"`
+	ExitCode         *int   `json:"exit_code,omitempty"`
+	Signal           string `json:"signal,omitempty"`
 }
 
 func childCompletionAPI(record history.ChildFinish) childCompletionFields {
@@ -64,7 +62,7 @@ func childCompletionAPI(record history.ChildFinish) childCompletionFields {
 	}
 	return childCompletionFields{
 		ChildID: record.ChildID, TurnID: record.TurnID, JobID: record.JobID,
-		AssignmentStatus: record.Outcome, ChildState: state, Persistent: record.Persistent,
+		AssignmentStatus: record.Outcome, ChildState: state,
 		ResultEntry: &record.ResultEntry, TrackedFileCount: record.TrackedFileCount, Answer: &record.Answer, Truncated: record.Truncated,
 		Error: record.Error, Warning: record.Warning,
 		TranscriptPath: record.TranscriptPath, TranscriptJSONLPath: record.TranscriptJSONLPath,
@@ -80,11 +78,9 @@ func (r *Runtime) childResult(child *codingChild, assignment *childAssignment, v
 	r.coordinator.childMu.Lock()
 	defer r.coordinator.childMu.Unlock()
 	result := childToolResult{
-		childCompletionFields: childCompletionFields{
-			ChildID: child.id, TurnID: assignment.turn, JobID: view.ID,
-			AssignmentStatus: view.Status, ChildState: child.state, Persistent: assignment.persistent,
-		},
-		Kind: view.Kind, Owner: view.Owner, Label: view.Label, Easy: child.easy,
+		ChildID: child.id, TurnID: assignment.turn, JobID: view.ID,
+		AssignmentStatus: view.Status, ChildState: child.state,
+		Kind: view.Kind, Owner: view.Owner, Independent: child.independent, Easy: child.easy,
 		StartedAt: view.StartedAt, FinishedAt: view.FinishedAt, Signal: view.Signal,
 	}
 	if view.ExitCode != nil {
@@ -93,21 +89,7 @@ func (r *Runtime) childResult(child *codingChild, assignment *childAssignment, v
 	}
 	if finish := assignment.completion; finish.Outcome != "" {
 		// Completion belongs to this assignment even if the context was resumed.
-		completion := childCompletionAPI(finish)
-		result.AssignmentStatus, result.ChildState = completion.AssignmentStatus, completion.ChildState
-		if !assignment.background {
-			result.childCompletionFields = completion
-			result.FinishEventSeq = assignment.finish
-		}
-	} else if !assignment.background {
-		result.Stdout = &view.Stdout
-		// Snapshot.Truncated includes stderr, which is not delivered here.
-		result.Truncated = view.StdoutTruncated
-		if view.StdoutSelection != nil {
-			selection := *view.StdoutSelection
-			result.StdoutSelection = &selection
-			result.Truncated = selection.Truncated()
-		}
+		result.AssignmentStatus, result.ChildState = finish.Outcome, finish.ContextState
 	}
 	return result
 }

@@ -33,6 +33,12 @@ func TestSubagentReadGrantDeliveryAndLifetime(t *testing.T) {
 	streams := 0
 	r.Provider = &childProvider{stream: func(ctx context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
 		streams++
+		if streams == 4 {
+			if _, err := r.jobs().Read(ctx, "sub:reader", id, jobs.ReadOptions{Limit: 100}); err == nil {
+				t.Error("grant survived clear")
+			}
+			return emitFinish(emit, "fresh")
+		}
 		foundTask, grants := false, 0
 		for _, m := range req.Messages {
 			if m.Type == llm.TypeUserInput && m.InputSource == "task" && m.Content == prompt {
@@ -46,7 +52,7 @@ func TestSubagentReadGrantDeliveryAndLifetime(t *testing.T) {
 		if !foundTask || grants != 1 {
 			t.Errorf("assignment text changed or grant notice duplicated: task=%v notices=%d", foundTask, grants)
 		}
-		if _, err := r.jobs().Read(ctx, req.ConversationID, id, jobs.ReadOptions{Limit: 100}); err != nil {
+		if _, err := r.jobs().Read(ctx, "sub:reader", id, jobs.ReadOptions{Limit: 100}); err != nil {
 			t.Error(err)
 		}
 		if streams == 1 {
@@ -55,31 +61,32 @@ func TestSubagentReadGrantDeliveryAndLifetime(t *testing.T) {
 			}
 			return partialRetryFailure(req)
 		}
-		return emit(llm.StreamEvent{Kind: "text", Text: "done"})
+		return emitFinish(emit, "done")
 	}}
 	maxIDs := make([]string, maxJobReadGrants)
 	for i := range maxIDs {
 		maxIDs[i] = id
 	}
-	args, _ := json.Marshal(map[string]any{"persistent": true, "prompt": prompt, "label": "reader", "job_read_grants": maxIDs})
+	args, _ := json.Marshal(map[string]any{"action": "new", "assignment": prompt, "id": "sub:reader", "job_read_grants": maxIDs})
 	_, calls := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: args}})
-	invalid, _ := json.Marshal(map[string]any{"persistent": true, "prompt": "task", "label": "reader", "job_read_grants": []string{id, "missing"}})
+	invalid, _ := json.Marshal(map[string]any{"action": "new", "assignment": "task", "id": "sub:reader", "job_read_grants": []string{id, "missing"}})
 	if result := childInvocation(t, r, calls[0], string(invalid)); result["ok"] == true || len(r.ChildViews("main")) != 0 {
 		t.Fatal("invalid mixed grant launched a child", result)
 	}
 	oversized := append(append([]string(nil), maxIDs...), id)
-	invalid, _ = json.Marshal(map[string]any{"persistent": true, "prompt": "task", "label": "reader", "job_read_grants": oversized})
+	invalid, _ = json.Marshal(map[string]any{"action": "new", "assignment": "task", "id": "sub:reader", "job_read_grants": oversized})
 	if result := childInvocation(t, r, calls[0], string(invalid)); result["ok"] == true || !strings.Contains(fmt.Sprint(result), "at most 128 IDs") || len(r.ChildViews("main")) != 0 {
 		t.Fatal("oversized grant launched a child", result)
 	}
 	child := childInvocation(t, r, calls[0], string(args))
+	waitChild(t, r, child)
 	actor := child["child_id"].(string)
 	if _, err := r.jobs().Read(context.Background(), actor, id, jobs.ReadOptions{Limit: 100}); err != nil {
 		t.Fatal(err)
 	}
 	// A retained context keeps the capability across an assignment boundary.
-	args, _ = json.Marshal(map[string]any{"persistent": true, "prompt": "task", "child_id": actor})
-	childInvocation(t, r, calls[0], string(args))
+	args, _ = json.Marshal(map[string]any{"action": "resume", "assignment": "task", "id": actor})
+	waitChild(t, r, childInvocation(t, r, calls[0], string(args)))
 	if streams != 3 {
 		t.Fatal("expected a partial retry and retained follow-up", streams)
 	}
@@ -93,11 +100,9 @@ func TestSubagentReadGrantDeliveryAndLifetime(t *testing.T) {
 			t.Fatal("assignment grant notice leaked into main", message)
 		}
 	}
-	if _, err := r.StopChild(context.Background(), "main", actor); err != nil {
-		t.Fatal(err)
-	}
+	waitChild(t, r, childInvocation(t, r, calls[0], `{"action":"clear","id":"sub:reader","assignment":"fresh"}`))
 	if _, err := r.jobs().Read(context.Background(), actor, id, jobs.ReadOptions{Limit: 100}); err == nil {
-		t.Fatal("grant survived child closure")
+		t.Fatal("grant survived clear")
 	}
 }
 
@@ -114,13 +119,14 @@ func TestInitialAssignmentReadGrantsRequireSuccessfulAdmission(t *testing.T) {
 	if _, err := r.jobs().Wait(context.Background(), "main", job, nil); err != nil {
 		t.Fatal(err)
 	}
-	const actor, prompt = "main/child_admission_grants", "  exact task\n"
+	const actor, prompt = "sub:admission_grants", "  exact task\n"
 	turn, err := r.Store.BeginChildTurn(r.Current(), actor, r.selection)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assignment := &childAssignment{initialReadGrants: []string{job}}
 	task := childTask{actor: actor, turn: turn, prompt: prompt, assignment: assignment, input: childModelInput(actor, r.selection, r.Tools, nil, false), tools: r.Tools}
+	task.input.ConversationID = actor
 	r.Provider = &childProvider{stream: func(context.Context, llm.Request, func(llm.StreamEvent) error) error {
 		t.Error("provider called after failed admission")
 		return nil
@@ -167,7 +173,7 @@ func TestInitialAssignmentReadGrantsRequireSuccessfulAdmission(t *testing.T) {
 	if _, err := r.jobs().Read(context.Background(), actor, job, jobs.ReadOptions{Limit: 100}); err != nil {
 		t.Fatal("successful admission did not apply grant", err)
 	}
-	if len(assignment.initialReadGrants) != 0 || len(admitted.NoticeEntries) != 0 || len(admitted.Notifications) != 0 {
+	if len(assignment.initialReadGrants) != 0 || len(admitted.NoticeEntries) != 0 {
 		t.Fatal("assignment grant notice entered source-event delivery", assignment.initialReadGrants, admitted)
 	}
 	assertStoredAssignmentGrants(t, r, actor, []string{job}, 1)

@@ -18,15 +18,15 @@ func TestSessionToolMessageAssets(t *testing.T) {
 	for _, test := range []struct {
 		name, tool, actor, args, code, message string
 	}{
-		{"persistence", "subagent", "main", `{"prompt":"audit","label":"audit"}`, "invalid_input", "invalid_arguments: " + prompts.ChildExplicitPersistence},
-		{"label", "subagent", "main", `{"prompt":"audit","label":"one two three four five","persistent":false}`, "invalid_input", "invalid_arguments: " + prompts.ChildValidLabel},
-		{"child assignment", "subagent", "main/child_fixture", `{"prompt":"audit","label":"audit","persistent":false}`, "ownership", prompts.ChildCannotAssign},
+		{"invalid id", "subagent", "main", `{"action":"new","id":"not an id","assignment":"audit"}`, "invalid_input", "invalid_arguments: " + prompts.ChildInvalidID},
+		{"invalid action", "subagent", "main", `{"action":"start","id":"sub:audit","assignment":"audit"}`, "invalid_input", "invalid_arguments: " + prompts.ChildInvalidAction},
+		{"child assignment", "subagent", "sub:fixture", `{"action":"new","id":"sub:audit","assignment":"audit"}`, "ownership", prompts.ChildCannotAssign},
 		{"question count", "question", "main", `{"questions":[]}`, "invalid_input", prompts.QuestionCount},
 		{"question identity", "question", "main", `{"questions":[{"id":"q","prompt":""}]}`, "invalid_input", prompts.QuestionIdentityAndPrompt},
 		{"choice count", "question", "main", `{"questions":[{"id":"q","prompt":"Q?","options":[{"id":"a","label":"A"}]}]}`, "invalid_input", prompts.QuestionChoiceCount},
 		{"option identity", "question", "main", `{"questions":[{"id":"q","prompt":"Q?","options":[{"id":"a","label":"A"},{"id":"a","label":"B"}]}]}`, "invalid_input", prompts.QuestionOptionIdentityAndLabel},
 		{"recommendation", "question", "main", `{"questions":[{"id":"q","prompt":"Q?","recommended_option_id":"a"}]}`, "invalid_input", prompts.QuestionRecommendation},
-		{"child question", "question", "main/child_fixture", `{"questions":[{"id":"q","prompt":"Q?"}]}`, "execution_failed", prompts.QuestionMainOnly},
+		{"child question", "question", "sub:fixture", `{"questions":[{"id":"q","prompt":"Q?"}]}`, "execution_failed", prompts.QuestionMainOnly},
 		{"wakeup time", "wakeup_schedule", "main", `{"name":"audit","message":"check"}`, "invalid_input", prompts.WakeupTimeRequired},
 		{"wakeup cancel identity", "wakeup_cancel", "main", `{}`, "invalid_input", prompts.WakeupCancelIdentity},
 		{"wakeup not found", "wakeup_cancel", "main", `{"name":"missing"}`, "not_found", prompts.WakeupCancelNotFound},
@@ -118,8 +118,8 @@ func TestSessionCompactionDiagnosticAssets(t *testing.T) {
 			r.Provider = &childProvider{stream: func(_ context.Context, _ llm.Request, emit func(llm.StreamEvent) error) error {
 				return emit(test.event)
 			}}
-			snapshot := llm.Request{Selection: r.CurrentSelection(), System: childSystemTemplate, Tools: r.Tools.Definitions(), Messages: []llm.Message{{Type: llm.TypeUserInput, Content: "raw input"}}, ConversationID: "main/child_fixture"}
-			_, err := r.summarize(context.Background(), "main/child_fixture", "", snapshot, "", false)
+			snapshot := llm.Request{Selection: r.CurrentSelection(), System: childSystemTemplate, Tools: r.Tools.Definitions(), Messages: []llm.Message{{Type: llm.TypeUserInput, Content: "raw input"}}, ConversationID: "sub:fixture"}
+			_, err := r.summarize(context.Background(), "sub:fixture", "", snapshot, "", false)
 			if err == nil || err.Error() != test.message {
 				t.Fatalf("got %v, want %q", err, test.message)
 			}

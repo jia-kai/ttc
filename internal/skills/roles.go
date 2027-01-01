@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"ttc/internal/agentid"
 	"ttc/internal/prompts"
 )
 
@@ -23,6 +24,9 @@ const (
 func RoleForActor(actor string) (Role, error) {
 	if actor == "main" {
 		return Main, nil
+	}
+	if agentid.Valid(actor) {
+		return Child, nil
 	}
 	for _, entry := range []struct {
 		prefix string

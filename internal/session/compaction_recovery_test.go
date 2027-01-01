@@ -29,7 +29,7 @@ func TestLoadCompactionBoundaryDeliversPendingChildAnswer(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				r.Provider = &childProvider{stream: func(ctx context.Context, _ llm.Request, _ func(llm.StreamEvent) error) error {
-					actor := "main/child_completed"
+					actor := "sub:completed"
 					turn, err := r.Store.BeginChildTurn(source, actor, r.CurrentSelection())
 					if err != nil {
 						return err
@@ -38,7 +38,7 @@ func TestLoadCompactionBoundaryDeliversPendingChildAnswer(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					finish, err = r.Store.FinishChildTurn(source, &history.ChildFinish{ChildID: actor, TurnID: turn, JobID: "job_completed", Outcome: "completed", ContextState: "closed", ResultEntry: result, Answer: "Storage verified; 35 tests passed."})
+					finish, err = r.Store.FinishChildTurn(source, &history.ChildFinish{ChildID: actor, TurnID: turn, JobID: "j-1", Outcome: "completed", ContextState: "idle", ResultEntry: result, Answer: "Storage verified; 35 tests passed."})
 					cancel()
 					if err != nil {
 						return err

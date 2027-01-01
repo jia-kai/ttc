@@ -33,7 +33,7 @@ from scratch import private_scratch
 from mock_naming import respond_to_naming
 from model_schema import model_data, runtime_context, scalar_field, successful_builtin_outputs
 from pty_screen import Screen
-from child_fixture import CHILD_ANSWER, CHILD_PREFIX, CHILD_TAIL, child_response_row, child_response_target, compact_rows, demo_completed, verify_child_answers
+from child_fixture import CHILD_ANSWER, CHILD_PREFIX, CHILD_TAIL, child_response_row, child_response_target, compact_rows, demo_completed, inspector_has_tail, verify_child_answers
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -127,7 +127,7 @@ def main():
                 # Runtime context starts with a baseline followed by field updates.
                 context = runtime_context(body)
                 last = next(item for item in reversed(body['input']) if item.get('role') != 'developer')
-                child = context['actor'] != 'main'
+                child = context['your_id'] != 'root'
                 # Terminal job notifications now always arrive. Acknowledge
                 # event-only turns without advancing the scripted tool cycle.
                 conversation = child_requests if child else main_requests
@@ -160,7 +160,8 @@ def main():
                 elif 1 <= stage <= 5 and (not child or stage == 1):
                     assert last['type'] == 'function_call_output' or (runtime_notice and new_results)
                 results = {}
-                for call_id, output in successful_builtin_outputs(body).items():
+                outputs = successful_builtin_outputs(body) if not child else {}
+                for call_id, output in outputs.items():
                     name = call_id.split('_', 2)[-1]
                     results[name] = output
                     if name == 'shell' and 'kind: lsp' in output.splitlines():
@@ -172,7 +173,8 @@ def main():
                         while not (workspace / 'child.ready').exists():
                             assert time.monotonic() < deadline, 'visual driver did not release child'
                             time.sleep(0.01)
-                    calls = [call('read', {'path': 'observations.csv'})] if stage == 0 else []
+                    calls = ([call('read', {'path': 'observations.csv'})] if stage == 0 else
+                             [call('finish_assignment', {'answer': CHILD_ANSWER})])
                 elif stage == 0:
                     calls = [call('read', {'path': 'README.md'}), call('glob', {'pattern': '**/*.py'}),
                              call('grep', {'pattern': 'mean', 'include': '*.py'}),
@@ -182,13 +184,15 @@ def main():
                              call('edit', {'path': 'report.txt', 'old_text': 'draft', 'new_text': 'verified'}),
                              call('patch', {'patch_text': '*** Begin Patch\n*** Add File: note.txt\n+Mean is 4.0.\n*** End Patch'}),
                              call('shell', {'command': "python3 analysis.py && printf ''"}),
-                             call('subagent', {'persistent': True, 'prompt': 'Check fixture observations independently.', 'label': 'Fixture check'}),
+                             call('subagent', {'action': 'new', 'id': 'sub:fixture', 'assignment': 'Check fixture observations independently.'}),
+                             call('await', {}),
                              call('web_fetch', {'url': endpoint + '/notes'}),
                              call('web_search', {'query': 'local fixture observations'}),
                              call('wakeup_schedule', {'name': 'demo', 'message': 'Check observations', 'delay_seconds': 600})]
                 elif stage == 2:
                     calls = [call('wakeup_list', {}),
-                             call('subagent', {'persistent': True, 'child_id': scalar_field(results['subagent'], 'child_id'), 'prompt': 'Verify the final fixture report.'}),
+                             call('subagent', {'action': 'resume', 'id': scalar_field(results['subagent'], 'child_id'), 'assignment': 'Verify the final fixture report.'}),
+                             call('await', {}),
                              call('shell', {'command': 'python3 .lsp/server.fixture', 'background': True, 'protocol': 'lsp'}),
                              call('shell', {'command': "printf 'background evidence\\n'; touch background.ready; sleep 30",
                                            'background': True})]
@@ -204,7 +208,6 @@ def main():
                         time.sleep(0.01)
                     job = scalar_field(results['shell'], 'job_id')
                     calls = [call('lsp_query', {'job_id': scalar_field(results['lsp_job'], 'job_id'), 'operation': 'hover', 'path': 'analysis.py', 'line': 1, 'column': 1}),
-                             call('job_stop', {'child_id': scalar_field(results['subagent'], 'child_id')}),
                              call('job_list', {'state': 'all'}), call('job_read', {'job_id': job, 'stream': 'stdout', 'grep': 'evidence'}),
                              call('job_stop', {'job_id': job}), call('wakeup_cancel', {'name': 'demo'})]
                 elif stage == 4:
@@ -241,8 +244,8 @@ def main():
                         {'type': 'response.output_item.done', 'output_index': index,
                          'item': dict(item, status='completed')}])
                 if child and stage in (1, 2):
-                    # Split at line boundaries to exercise growing multiline child previews.
-                    for chunk in CHILD_ANSWER.splitlines(keepends=True):
+                    # Commentary remains separate from the saved final answer.
+                    for chunk in CHILD_ANSWER[:320].splitlines(keepends=True):
                         events.append({'type': 'response.output_text.delta', 'delta': chunk})
                 elif not child and stage == 5:
                     events.append({'type': 'response.output_text.delta', 'delta': markdown})
@@ -280,7 +283,7 @@ def main():
         print('Type "Run demo". The question dialog has three tabs and a final Submit tab.\n'
               'Enter selects Yes and advances. Write "Looks good." under Other on Notes, select Data, then Submit.\n'
               'Use Ctrl+U/D to scroll, Ctrl+X F for fullscreen, Ctrl+X S for sidebar, and Tab/click for inspection.\n'
-              'The child emits long evidence: its assistant and returned-answer rows stay compact; click either for the full tail.\n'
+              'The child emits long evidence: click its final answer row to see the full report.\n'
               'In Kitty, click the field thumbnail in the final notebook to pan and zoom; Esc returns. Keep Demo Sol / low; /quit exits.', flush=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -370,10 +373,7 @@ path.write_text('Looks good.')
     def verify_child_inspectors():
         def reveal_tail():
             for _ in range(240):
-                before = settled_screen()
-                # Raw JSON strings can wrap the marker across terminal rows.
-                body = ''.join(re.split('[│█]', line)[1] for line in before.splitlines() if '│' in line)
-                if CHILD_TAIL in before or ''.join(CHILD_TAIL.split()) in ''.join(body.split()):
+                if inspector_has_tail(settled_screen()):
                     return
                 os.write(master, b'\x1b[6~')
             raise AssertionError('child tail not reachable in grouped inspection: ' + screen.text)
@@ -382,7 +382,7 @@ path.write_text('Looks good.')
         # the viewport, then test their actual mouse hit targets.
         for _ in range(35):
             text = settled_screen()
-            if CHILD_PREFIX in text and '[Fixture check] assistant ' in text:
+            if CHILD_PREFIX in text and '[sub:fixture] assistant ' in text:
                 try:
                     rows = compact_rows(text)
                     break
@@ -400,13 +400,13 @@ path.write_text('Looks good.')
         compact_rows(screen.text)
         (root / 'child-direct-no-inspect.txt').write_text(screen.text)
         os.write(master, f'\x1b[<0;8;{completion}M\x1b[<0;8;{completion}m'.encode())
-        screen_expect('Execution details')
+        screen_expect('D completion details')
         screen_expect(CHILD_PREFIX)
         os.write(master, b'\x1b[F')
         screen_expect(CHILD_TAIL)
         (root / 'child-completion-inspector.txt').write_text(screen.text)
         os.write(master, b'd')
-        screen_expect('Parameters:')
+        screen_expect('child_turn_finished')
         (root / 'child-completion-details.txt').write_text(screen.text)
         os.write(master, b'\x1b')
         screen_expect('┌', present=False)
@@ -522,7 +522,7 @@ path.write_text('Looks good.')
         names = {record['name'] for record in records}
         expected = {'read', 'glob', 'grep', 'write', 'edit', 'patch', 'shell', 'job_list', 'job_read',
                     'job_stop', 'web_fetch', 'web_search', 'skill', 'question', 'wakeup_schedule',
-                    'wakeup_list', 'wakeup_cancel', 'subagent', 'lsp_query'}
+                    'wakeup_list', 'wakeup_cancel', 'subagent', 'lsp_query', 'await', 'finish_assignment'}
         assert names == expected, (names, expected)
         results = {}
         for record in records:
@@ -536,10 +536,6 @@ path.write_text('Looks good.')
         assert grep_result['job_id'] != grep_result['grep_origin']['source_job_id']
         assert grep_result['grep_origin']['match_count'] == 1
         assert any(result.get('status') == 'cancelled' for result in results['job_stop'])
-        assert any(result.get('child_state') == 'closed'
-                   and result.get('assignment_status') == 'completed'
-                   and 'state' not in result and 'status' not in result
-                   for result in results['job_stop'])
         assert results['lsp_query'][0]['kind'] == 'hover'
         assert '**fixture**' in results['lsp_query'][0]['markdown']
         assert results['subagent'][0]['child_id'] == results['subagent'][1]['child_id']
@@ -550,17 +546,24 @@ path.write_text('Looks good.')
         assert all(match['path'] == 'analysis.py' for match in results['grep'][0]['matches'])
         assert 'mean 4.0' in results['web_fetch'][0]['content']
         assert 'Highlights:' in results['web_search'][0]['content']
-        verify_child_answers(db, results['subagent'])
-        main_answers = []
-        for request in main_requests:
-            for call_id, projection in successful_builtin_outputs(request).items():
-                if call_id.endswith('_subagent'):
-                    metadata, marker, answer = projection.partition('\nanswer:\n')
-                    assert marker, projection
-                    main_answers.append({'answer': answer,
-                                         'answer_truncated': scalar_field(metadata, 'answer_truncated'),
-                                         'result_entry_id': scalar_field(metadata, 'result_entry_id')})
-        verify_child_answers(db, main_answers)
+        verify_child_answers(db)
+        # The launch returns a handle. Only runtime notifications carry the
+        # answer, further bounded by the notification delivery budget.
+        assert all('answer' not in result for result in results['subagent'])
+        notices = []
+        for item in main_requests[-1]['input']:
+            if item.get('role') != 'user':
+                continue
+            text = item['content'][0]['text']
+            if text.startswith('<runtime_notification>\n'):
+                data = model_data(text, 'runtime_notification')
+                if scalar_field(data, 'type') == 'child_turn_finished':
+                    notices.append(data)
+        assert len(notices) == 2
+        for notice in notices:
+            answer = scalar_field(notice, 'answer')
+            assert answer.startswith(CHILD_PREFIX) and CHILD_ANSWER.startswith(answer)
+            assert scalar_field(notice, 'child_id') == 'sub:fixture'
         assert results['question'][0]['answers'][0]['values'] == ['yes']
         assert results['question'][0]['answers'][1]['values'] == ['Looks good.']
         assert results['question'][0]['answers'][1]['source'] == 'custom'

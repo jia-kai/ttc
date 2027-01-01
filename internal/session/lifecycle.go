@@ -11,10 +11,11 @@ import (
 )
 
 // preparedSession contains activation state derived from validated history.
-// Store.Load freezes the source boundary before accounting preparation, which
-// retains no history payloads. Installing it needs no storage I/O; joining old
+// Store.Load freezes the source boundary before restoring the main prefix.
+// Installing it needs no storage I/O; joining old
 // work can still publish source-owned completions.
 type preparedSession struct {
+	agents      []history.AgentRecord
 	session     history.Session
 	selection   llm.Selection
 	notices     runtimeNoticeBacklog
@@ -55,6 +56,10 @@ func (r *Runtime) prepareSession(id string, mode sessionOpenMode) (preparedSessi
 		}
 	}
 	target := preparedSession{session: v, selection: r.CurrentSelection()}
+	target.agents, err = r.Store.AgentRecords(r.ctx, v.EntryTip)
+	if err != nil {
+		return preparedSession{}, fmt.Errorf("load agent directory: %w", err)
+	}
 	if v.ReadOnly {
 		target.selection = v.Model
 	}
@@ -106,17 +111,21 @@ func (r *Runtime) activateSession(target preparedSession) {
 // installSession is shared by initial attachment and an explicit activation.
 // Its caller owns foreground exclusion and has already initialized live work.
 func (r *Runtime) installSession(target preparedSession) {
+	r.bindJobSequence(r.jobs(), target.session.ID)
 	r.mu.Lock()
 	r.current = target.session.ID
+	r.mainCacheKey = target.accounting.cacheKey
 	r.persisted = true
 	r.selection = target.selection
 	r.firstAfterLoad = !target.session.ReadOnly
-	r.mainPrefix.Reset()
+	r.mainContext = target.accounting.cursor
+	r.mainPrefix = target.accounting.prefix
 	r.mu.Unlock()
 	r.replaceAccounting(target.accounting)
 	r.orderMu.Lock()
 	r.notifications = target.notices
 	r.orderMu.Unlock()
+	r.installAgents(target.agents)
 }
 
 // Load activates a stored conversation in standalone mode, forking writable

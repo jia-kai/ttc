@@ -26,14 +26,15 @@ func assertChildCapabilities(t *testing.T, r *Runtime, request llm.Request) {
 		if definition.Name == "job_stop" {
 			definition.Parameters = json.RawMessage(`{"additionalProperties":false,"properties":{"job_id":{"type":"string"}},"required":["job_id"],"type":"object"}`)
 		}
-		if definition.Name != "question" && definition.Name != "subagent" && definition.Name != "child_steer" && definition.Name != "child_diff" {
+		if definition.Name != "question" && definition.Name != "subagent" && definition.Name != "send_message" && definition.Name != "child_diff" {
 			definition.Description = prompts.ChildToolDescription(definition.Name, definition.Description)
 			want = append(want, definition)
 		}
 	}
 	childOnly := tool.NewRegistry()
-	r.addNotifyParentTool(childOnly, "main/test_child")
-	want = append(want, childOnly.Definitions()...)
+	r.addSendMessageTool(childOnly, "sub:test")
+	r.addFinishAssignmentTool(childOnly, "sub:test")
+	want = append(want, childToolDefinitions(childOnly)...)
 	sort.Slice(want, func(i, j int) bool { return want[i].Name < want[j].Name })
 	if !mainQuestion {
 		t.Error("main lost the question tool")
@@ -48,7 +49,7 @@ func assertChildCapabilities(t *testing.T, r *Runtime, request llm.Request) {
 		"missing decision or conflicting assumption blocks part of the task",
 		"finish useful independent work",
 		"report the blocker and the decision",
-		"needed to the main agent in your final answer",
+		"finish_assignment",
 	} {
 		if !strings.Contains(request.System, rule) {
 			t.Errorf("child system lacks positive missing-information guidance %q", rule)
@@ -69,19 +70,13 @@ func TestSubagentCapabilitiesAcrossAssignmentsAndParentModelChange(t *testing.T)
 	requests := make(chan llm.Request, 4)
 	r.Provider = &childProvider{stream: func(ctx context.Context, request llm.Request, emit func(llm.StreamEvent) error) error {
 		requests <- request
-		return emit(llm.StreamEvent{Kind: "text", Text: "Useful findings; main must resolve the missing dataset choice."})
+		return emitFinish(emit, "Useful findings; main must resolve the missing dataset choice.")
 	}}
-	var childID string
 	for assignment := range 4 {
-		args := map[string]any{"prompt": "audit", "persistent": assignment < 2}
-		if assignment == 0 || assignment == 3 {
-			args["label"] = "audit"
-		} else {
-			args["child_id"] = childID
-		}
+		args := map[string]any{"assignment": "audit", "action": []string{"new", "resume", "resume", "clear"}[assignment], "id": "sub:audit"}
 		if assignment == 1 {
 			// The retained child's model and capabilities stay frozen while the
-			// parent changes model; a later new child receives the new model.
+			// parent changes model; clear adopts the new model.
 			r.selection.Model.ID = "changed-parent-model"
 		}
 		encoded, err := json.Marshal(args)
@@ -89,11 +84,10 @@ func TestSubagentCapabilitiesAcrossAssignmentsAndParentModelChange(t *testing.T)
 			t.Fatal(err)
 		}
 		turn, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "assign", Name: "subagent", Arguments: encoded}})
-		result := childInvocation(t, r, ids[0], string(encoded))
-		if result["ok"] != true || result["assignment_status"] != "completed" {
+		result := waitChild(t, r, childInvocation(t, r, ids[0], string(encoded)))
+		if result["assignment_status"] != "completed" {
 			t.Fatal(result)
 		}
-		childID = result["child_id"].(string)
 		request := receive(t, requests)
 		assertChildCapabilities(t, r, request)
 		wantModel := original.Model.ID
@@ -107,14 +101,14 @@ func TestSubagentCapabilitiesAcrossAssignmentsAndParentModelChange(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	if len(r.ChildViews("main")) != 0 || len(r.jobs().Live()) != 0 || r.PendingQuestion() != nil {
-		t.Fatal("disposable assignment retained live state")
+	if len(r.ChildViews("main")) != 1 || len(r.jobs().Live()) != 0 || r.PendingQuestion() != nil {
+		t.Fatal("idle child retained live state")
 	}
 }
 
 func TestSubagentQuestionCallRejectedAndGapReportedToMain(t *testing.T) {
-	for _, background := range []bool{false, true} {
-		t.Run(fmt.Sprintf("background=%t", background), func(t *testing.T) {
+	for _, independent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("independent=%t", independent), func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
 			var openedQuestion atomic.Bool
 			r.Emit = func(event Event) {
@@ -127,7 +121,7 @@ func TestSubagentQuestionCallRejectedAndGapReportedToMain(t *testing.T) {
 			var mainRequests atomic.Int32
 			var surfaced atomic.Bool
 			r.Provider = &childProvider{stream: func(ctx context.Context, request llm.Request, emit func(llm.StreamEvent) error) error {
-				if strings.HasPrefix(request.ConversationID, "main/child") {
+				if request.System == childSystemTemplate {
 					assertChildCapabilities(t, r, request)
 					if childRequests.Add(1) == 1 {
 						// A provider may emit a tool that was never advertised. It
@@ -162,7 +156,7 @@ func TestSubagentQuestionCallRejectedAndGapReportedToMain(t *testing.T) {
 					if r.PendingQuestion() != nil {
 						return fmt.Errorf("child created a pending question")
 					}
-					return emit(llm.StreamEvent{Kind: "text", Text: answer})
+					return emitFinish(emit, answer)
 				}
 				mainQuestion := false
 				for _, definition := range request.Tools {
@@ -172,7 +166,7 @@ func TestSubagentQuestionCallRejectedAndGapReportedToMain(t *testing.T) {
 					return fmt.Errorf("main request lost question capability")
 				}
 				if mainRequests.Add(1) == 1 {
-					args := fmt.Sprintf(`{"prompt":"Audit inputs; report missing information and stop","label":"input audit","persistent":false,"background":%t}`, background)
+					args := fmt.Sprintf(`{"id":"sub:audit","action":"new","assignment":"Audit inputs; report missing information and stop","independent":%t}`, independent)
 					call := llm.ToolCall{ID: "assign", Name: "subagent", Arguments: []byte(args)}
 					return emit(llm.StreamEvent{Kind: "call", Call: &call})
 				}
@@ -199,10 +193,10 @@ func TestSubagentQuestionCallRejectedAndGapReportedToMain(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			job, err := r.jobs().Wait(ctx, "main", jobs[0].ID, nil)
-			if err != nil || job.Status != "completed" || !strings.Contains(job.Stdout, answer) {
+			if err != nil || job.Status != "completed" {
 				t.Fatal("child failed to exit without user input", job, err)
 			}
-			if background {
+			if !surfaced.Load() {
 				// Admit the completion notification whether it arrived during
 				// the first main turn or after that turn finished.
 				message := llm.Message{Type: llm.TypeUserInput, Content: "Review the child findings"}
@@ -213,7 +207,7 @@ func TestSubagentQuestionCallRejectedAndGapReportedToMain(t *testing.T) {
 			if childRequests.Load() != 2 || !surfaced.Load() {
 				t.Fatal("missing correction or answer in main context", childRequests.Load(), surfaced.Load())
 			}
-			if openedQuestion.Load() || r.PendingQuestion() != nil || len(r.ChildViews("main")) != 0 || len(r.jobs().Live()) != 0 {
+			if openedQuestion.Load() || r.PendingQuestion() != nil || len(r.ChildViews("main")) != 1 || len(r.jobs().Live()) != 0 {
 				t.Fatal("rejected child call left a form or blocked worker")
 			}
 			var result string

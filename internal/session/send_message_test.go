@@ -18,10 +18,10 @@ import (
 	"ttc/internal/tool"
 )
 
-func sendChildSteer(t *testing.T, r *Runtime, actor, call string, args map[string]any) map[string]any {
+func sendMessage(t *testing.T, registry *tool.Registry, actor string, args map[string]any) map[string]any {
 	t.Helper()
 	data, _ := json.Marshal(args)
-	record := r.Tools.Invoke(context.Background(), tool.Execution{Actor: actor, CallID: call}, "child_steer", data)
+	record := registry.Invoke(t.Context(), tool.Execution{Actor: actor, CallID: "call"}, "send_message", data)
 	var result map[string]any
 	if err := json.Unmarshal(record.Result, &result); err != nil {
 		t.Fatal(err)
@@ -29,48 +29,45 @@ func sendChildSteer(t *testing.T, r *Runtime, actor, call string, args map[strin
 	return result
 }
 
-func TestChildSteerRegistrationAndTargetValidation(t *testing.T) {
+func recipient(t *testing.T, result map[string]any, index int) map[string]any {
+	t.Helper()
+	rows, ok := result["recipients"].([]any)
+	if !ok || index >= len(rows) {
+		t.Fatal("missing recipient", result)
+	}
+	return rows[index].(map[string]any)
+}
+
+func sendRootMessage(t *testing.T, r *Runtime, to, body string) map[string]any {
+	t.Helper()
+	return recipient(t, sendMessage(t, r.Tools, "main", map[string]any{"to": []string{to}, "message": body}), 0)
+}
+
+func TestSendMessageRegistrationAndTargetValidation(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
-	steer, ok := r.Tools.Get("child_steer")
-	if !ok || steer.Definition().Description != prompts.ToolDescription("child_steer") {
-		t.Fatal("child_steer missing its registered tool description")
+	steer, ok := r.Tools.Get("send_message")
+	if !ok || steer.Definition().Description != prompts.ToolDescription("send_message") {
+		t.Fatal("send_message not registered")
 	}
-	if _, ok := r.Tools.Get("child_message"); ok {
-		t.Fatal("obsolete child_message tool alias remains registered")
-	}
-	record := r.Tools.Invoke(context.Background(), tool.Execution{Actor: "main"}, "child_message", []byte(`{"job_id":"job","message":"guidance"}`))
-	var rejected struct {
-		OK    bool       `json:"ok"`
-		Error tool.Error `json:"error"`
-	}
-	if err := json.Unmarshal(record.Result, &rejected); err != nil {
-		t.Fatal(err)
-	}
-	if rejected.OK || rejected.Error.Code != "unknown_tool" {
-		t.Fatalf("obsolete tool name was not rejected: %s", record.Result)
-	}
-	for _, args := range []string{
-		`{"message":"guidance"}`,
-		`{"child_id":"child","message":"guidance"}`,
-		`{"child_turn_id":"turn","message":"guidance"}`,
-	} {
-		if _, err := steer.DecodeCall(1, []byte(args)); err == nil || err.Error() != tool.Fail("invalid_arguments", prompts.ChildMessageTarget).Error() {
-			t.Errorf("incomplete assignment selector %s: %v", args, err)
+	for _, name := range []string{"child_steer", "notify_parent", "child_message"} {
+		if _, ok := r.Tools.Get(name); ok {
+			t.Fatal("obsolete tool", name)
 		}
 	}
 	for _, args := range []string{
-		`{"job_id":"job","message":"guidance"}`,
-		`{"child_id":"child","child_turn_id":"turn","message":"guidance"}`,
-		`{"job_id":"job","child_id":"child","message":"guidance"}`,
-		`{"job_id":"job","child_id":"child","child_turn_id":"turn","message":"guidance"}`,
+		`{"message":"guidance"}`,
+		`{"to":[],"message":"guidance"}`,
+		`{"to":["sub:a","sub:a"],"message":"guidance"}`,
+		`{"to":["sub:a"],"message":" "}`,
+		`{"to":["sub:a"],"message":"hi","from":"root"}`,
 	} {
-		if _, err := steer.DecodeCall(1, []byte(args)); err != nil {
-			t.Errorf("valid assignment selector %s: %v", args, err)
+		if _, err := steer.DecodeCall(1, []byte(args)); err == nil {
+			t.Error("accepted", args)
 		}
 	}
 }
 
-func TestChildSteerMessagesFIFOContinueSameAssignment(t *testing.T) {
+func TestSendMessageFIFOContinueSameAssignment(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
 	started, release := make(chan struct{}), make(chan struct{})
@@ -102,7 +99,7 @@ func TestChildSteerMessagesFIFOContinueSameAssignment(t *testing.T) {
 					if err := json.Unmarshal([]byte(m.Content), &guidance); err != nil {
 						t.Fatal(err)
 					}
-					if m.Role() != "user" || projected != "<steer>\n"+guidance.Message+"\n</steer>" {
+					if m.Role() != "user" || projected != "<root_message>\n"+guidance.Message+"\n</root_message>" {
 						t.Fatal("child did not receive concise steering", projected)
 					}
 				}
@@ -111,22 +108,16 @@ func TestChildSteerMessagesFIFOContinueSameAssignment(t *testing.T) {
 				t.Errorf("queued messages not FIFO: %v", got)
 			}
 		}
-		return emit(llm.StreamEvent{Kind: "text", Text: "answer"})
+		return emitFinish(emit, "answer")
 	}}
-	_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"persistent":true,"prompt":"task","label":"research","background":true}`)}})
-	first := childInvocation(t, r, ids[0], `{"persistent":true,"prompt":"task","label":"research","background":true}`)
+	_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"id":"sub:research","action":"new","assignment":"task"}`)}})
+	first := childInvocation(t, r, ids[0], `{"id":"sub:research","action":"new","assignment":"task"}`)
 	receive(t, started)
 	for _, text := range []string{"first", "second"} {
-		result := sendChildSteer(t, r, "main", ids[0], map[string]any{"child_id": first["child_id"], "child_turn_id": first["child_turn_id"], "message": text})
-		if result["ok"] != true || result["state"] != "queued" || result["delivered"] != false {
+		result := sendRootMessage(t, r, "sub:research", text)
+		if result["state"] != "queued" {
 			t.Fatal(result)
 		}
-	}
-	if result := sendChildSteer(t, r, "main", ids[0], map[string]any{"child_id": first["child_id"], "child_turn_id": "stale", "message": "no"}); result["ok"] == true {
-		t.Fatal(result)
-	}
-	if result := sendChildSteer(t, r, first["child_id"].(string), ids[0], map[string]any{"job_id": first["job_id"], "message": "no"}); result["ok"] == true {
-		t.Fatal(result)
 	}
 	close(release)
 	if _, err := r.jobs().Wait(context.Background(), "main", first["job_id"].(string), nil); err != nil {
@@ -142,12 +133,12 @@ func TestChildSteerMessagesFIFOContinueSameAssignment(t *testing.T) {
 	if err := historytest.DB(t, r.Store).QueryRow(`SELECT count(*) FROM entries WHERE actor_id=? AND kind='message' AND json_extract(content_json,'$.event_seq') IS NOT NULL`, first["child_id"]).Scan(&childRows); err != nil || childRows != 2 {
 		t.Fatal(childRows, err)
 	}
-	if result := sendChildSteer(t, r, "main", ids[0], map[string]any{"job_id": first["job_id"], "message": "too late"}); result["ok"] == true {
+	if result := sendRootMessage(t, r, "sub:research", "too late"); result["state"] != "failed" {
 		t.Fatal(result)
 	}
 }
 
-func TestChildSteerCancellationReportsUndelivered(t *testing.T) {
+func TestSendMessageCancellationReportsUndelivered(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
 	started := make(chan struct{})
@@ -156,10 +147,10 @@ func TestChildSteerCancellationReportsUndelivered(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}}
-	_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"persistent":false,"prompt":"task","label":"research","background":true}`)}})
-	first := childInvocation(t, r, ids[0], `{"persistent":false,"prompt":"task","label":"research","background":true}`)
+	_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"id":"sub:research","action":"new","assignment":"task"}`)}})
+	first := childInvocation(t, r, ids[0], `{"id":"sub:research","action":"new","assignment":"task"}`)
 	receive(t, started)
-	result := sendChildSteer(t, r, "main", ids[0], map[string]any{"job_id": first["job_id"], "message": "original evidence"})
+	result := sendRootMessage(t, r, "sub:research", "original evidence")
 	if result["state"] != "queued" {
 		t.Fatal(result)
 	}
@@ -167,7 +158,7 @@ func TestChildSteerCancellationReportsUndelivered(t *testing.T) {
 		t.Fatal(err)
 	}
 	var undelivered int
-	if err := historytest.DB(t, r.Store).QueryRow(`SELECT count(*) FROM entries WHERE json_extract(content_json,'$.body.type')='child_steer_undelivered'`).Scan(&undelivered); err != nil || undelivered != 1 {
+	if err := historytest.DB(t, r.Store).QueryRow(`SELECT count(*) FROM entries WHERE json_extract(content_json,'$.body.type')='message_undelivered'`).Scan(&undelivered); err != nil || undelivered != 1 {
 		t.Fatal(undelivered, err)
 	}
 	var acknowledged int
@@ -176,7 +167,7 @@ func TestChildSteerCancellationReportsUndelivered(t *testing.T) {
 	}
 }
 
-func TestChildSteerWaitsForForegroundBatch(t *testing.T) {
+func TestSendMessageWaitsForForegroundBatch(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
 	started, release := make(chan struct{}), make(chan struct{})
@@ -202,12 +193,12 @@ func TestChildSteerWaitsForForegroundBatch(t *testing.T) {
 		if toolIndex < 0 || noticeIndex <= toolIndex {
 			t.Errorf("unsafe message order: tool=%d notice=%d", toolIndex, noticeIndex)
 		}
-		return emit(llm.StreamEvent{Kind: "text", Text: "done"})
+		return emitFinish(emit, "done")
 	}}
-	_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"persistent":false,"prompt":"task","label":"research","background":true}`)}})
-	first := childInvocation(t, r, ids[0], `{"persistent":false,"prompt":"task","label":"research","background":true}`)
+	_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"id":"sub:research","action":"new","assignment":"task"}`)}})
+	first := childInvocation(t, r, ids[0], `{"id":"sub:research","action":"new","assignment":"task"}`)
 	receive(t, started)
-	result := sendChildSteer(t, r, "main", ids[0], map[string]any{"job_id": first["job_id"], "message": "after tools"})
+	result := sendRootMessage(t, r, "sub:research", "after tools")
 	if result["state"] != "queued" {
 		t.Fatal(result)
 	}
@@ -223,7 +214,7 @@ func TestChildSteerWaitsForForegroundBatch(t *testing.T) {
 	}
 }
 
-func TestChildSteerQueuedDuringCompaction(t *testing.T) {
+func TestSendMessageQueuedDuringCompaction(t *testing.T) {
 	for _, oversized := range []bool{false, true} {
 		name := "fits"
 		if oversized {
@@ -274,16 +265,16 @@ func TestChildSteerQueuedDuringCompaction(t *testing.T) {
 				if count != want {
 					t.Errorf("queued guidance count = %d", count)
 				}
-				return emit(llm.StreamEvent{Kind: "text", Text: "done"})
+				return emitFinish(emit, "done")
 			}}
-			_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"persistent":false,"prompt":"task","label":"research","background":true}`)}})
-			first := childInvocation(t, r, ids[0], `{"persistent":false,"prompt":"task","label":"research","background":true}`)
+			_, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"id":"sub:research","action":"new","assignment":"task"}`)}})
+			first := childInvocation(t, r, ids[0], `{"id":"sub:research","action":"new","assignment":"task"}`)
 			receive(t, started)
 			text := "guidance arriving while summarizing"
 			if oversized {
 				text = strings.Repeat("large parent instruction ", 5000)
 			}
-			result := sendChildSteer(t, r, "main", ids[0], map[string]any{"job_id": first["job_id"], "message": text})
+			result := sendRootMessage(t, r, "sub:research", text)
 			if oversized {
 				if result["ok"] == true || !strings.Contains(fmt.Sprint(result), "message_queue_capacity") {
 					t.Fatal(result)
@@ -308,7 +299,7 @@ func TestChildSteerQueuedDuringCompaction(t *testing.T) {
 					t.Fatal(coding.Load(), delivered, view)
 				}
 				var undelivered int
-				if err := historytest.DB(t, r.Store).QueryRow(`SELECT count(*) FROM entries WHERE json_extract(content_json,'$.body.type')='child_steer_undelivered'`).Scan(&undelivered); err != nil || undelivered != 0 {
+				if err := historytest.DB(t, r.Store).QueryRow(`SELECT count(*) FROM entries WHERE json_extract(content_json,'$.body.type')='message_undelivered'`).Scan(&undelivered); err != nil || undelivered != 0 {
 					t.Fatal(undelivered, err)
 				}
 			} else if coding.Load() != 3 || delivered != 1 || view.Status != "completed" {
@@ -318,7 +309,7 @@ func TestChildSteerQueuedDuringCompaction(t *testing.T) {
 	}
 }
 
-func TestChildSteerDeliveryReportFailureRollsBackAdmission(t *testing.T) {
+func TestMessageAdmissionFailurePreservesQueueAndGrants(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
 	seedRuntime(t, r, "parent")
@@ -326,15 +317,16 @@ func TestChildSteerDeliveryReportFailureRollsBackAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	actor := "main/child_report_failure"
+	actor := "sub:report_failure"
 	turn, err := r.Store.BeginChildTurn(r.Current(), actor, r.selection)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assignment := &childAssignment{accepting: true, turn: turn, job: "job_fixture", queueTokenLimit: 1024}
-	child := &codingChild{id: actor, turn: turn, job: assignment.job, assignment: assignment, state: "running", selection: r.selection, tools: r.Tools}
+	child := &codingChild{id: actor, turn: turn, job: assignment.job, assignment: assignment, state: "running", selection: r.selection}
 	r.coordinator.children[actor] = child
-	invalid := sendChildSteer(t, r, "main", "parent_call", map[string]any{"job_id": child.job, "message": "invalid", "job_read_grants": []string{grant, "missing"}})
+	r.actorAssignments[child.id] = assignment
+	invalid := sendMessage(t, r.Tools, "main", map[string]any{"to": []string{actor}, "message": "invalid", "job_read_grants": []string{grant, "missing"}})
 	if invalid["ok"] == true || len(assignment.queued) != 0 {
 		t.Fatal("invalid mixed grant was queued", invalid)
 	}
@@ -343,11 +335,11 @@ func TestChildSteerDeliveryReportFailureRollsBackAdmission(t *testing.T) {
 		maxIDs[i] = grant
 	}
 	oversized := append(append([]string(nil), maxIDs...), grant)
-	invalid = sendChildSteer(t, r, "main", "parent_call", map[string]any{"job_id": child.job, "message": "invalid", "job_read_grants": oversized})
+	invalid = sendMessage(t, r.Tools, "main", map[string]any{"to": []string{actor}, "message": "invalid", "job_read_grants": oversized})
 	if invalid["ok"] == true || !strings.Contains(fmt.Sprint(invalid), "at most 128 IDs") || len(assignment.queued) != 0 {
 		t.Fatal("oversized grant was queued", invalid)
 	}
-	result := sendChildSteer(t, r, "main", "parent_call", map[string]any{"job_id": child.job, "message": "immutable parent evidence", "job_read_grants": maxIDs})
+	result := recipient(t, sendMessage(t, r.Tools, "main", map[string]any{"to": []string{actor}, "message": "immutable parent evidence", "job_read_grants": maxIDs}), 0)
 	if result["state"] != "queued" {
 		t.Fatal(result)
 	}
@@ -355,7 +347,7 @@ func TestChildSteerDeliveryReportFailureRollsBackAdmission(t *testing.T) {
 		t.Fatal("steering must identify grants without redundant prose", assignment.queued[0].Content)
 	}
 	projected, err := assignment.queued[0].ModelContent()
-	const prefix = "<steer>\nimmutable parent evidence\n</steer>\n\n"
+	const prefix = "<root_message>\nimmutable parent evidence\n</root_message>\n\n"
 	if err != nil || !strings.HasPrefix(projected, prefix) {
 		t.Fatal("steering text was not preserved before grant data", projected, err)
 	}
@@ -368,19 +360,20 @@ func TestChildSteerDeliveryReportFailureRollsBackAdmission(t *testing.T) {
 		t.Fatal("steering grant notice changed granted capabilities", notice)
 	}
 	queuedTokens := assignment.queuedTokens
-	task := childTask{actor: actor, turn: turn, input: childModelInput(actor, r.selection, r.Tools, nil, false), tools: child.tools, child: child, assignment: assignment}
+	tools := r.codingChildTools(actor)
+	task := childTask{actor: actor, turn: turn, input: childModelInput(actor, r.selection, tools, nil, false), tools: tools, child: child, assignment: assignment}
+	task.input.ConversationID = actor
 	input := []llm.Message{{Type: llm.TypeUserInput, Content: "task", InputSource: "task"}}
 	var before int
 	if err := historytest.DB(t, r.Store).QueryRow(`SELECT count(*) FROM model_requests WHERE actor_id=?`, actor).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := historytest.DB(t, r.Store).Exec(`CREATE TRIGGER reject_child_steer_report BEFORE INSERT ON entries
-WHEN json_extract(NEW.content_json,'$.body.type')='child_steer_delivered'
-BEGIN SELECT RAISE(ABORT,'injected child delivery report failure'); END`); err != nil {
+	if _, err := historytest.DB(t, r.Store).Exec(`CREATE TRIGGER reject_message_admission BEFORE INSERT ON model_requests
+BEGIN SELECT RAISE(ABORT,'injected admission failure'); END`); err != nil {
 		t.Fatal(err)
 	}
 	admitted, cursor, err := r.admitChild(context.Background(), task, input, contextCursor{}, llm.LivePrefix{})
-	if err == nil || !strings.Contains(err.Error(), "injected child delivery report failure") || admitted.RequestID != 0 || len(admitted.Notifications) != 0 || !reflect.DeepEqual(cursor, contextCursor{}) {
+	if err == nil || !strings.Contains(err.Error(), "injected admission failure") || admitted.RequestID != 0 || !reflect.DeepEqual(cursor, contextCursor{}) {
 		t.Fatal(admitted, cursor, err)
 	}
 	if len(assignment.queued) != 1 || assignment.queuedTokens != queuedTokens || len(pendingMainNotices(t, r)) != 0 {
@@ -399,11 +392,11 @@ BEGIN SELECT RAISE(ABORT,'injected child delivery report failure'); END`); err !
 	if err := historytest.DB(t, r.Store).QueryRow(`SELECT count(*) FROM entries WHERE actor_id=? AND kind='message'`, actor).Scan(&messages); err != nil || messages != 0 {
 		t.Fatal(messages, err)
 	}
-	if _, err := historytest.DB(t, r.Store).Exec(`DROP TRIGGER reject_child_steer_report`); err != nil {
+	if _, err := historytest.DB(t, r.Store).Exec(`DROP TRIGGER reject_message_admission`); err != nil {
 		t.Fatal(err)
 	}
 	admitted, _, err = r.admitChild(context.Background(), task, input, contextCursor{}, llm.LivePrefix{})
-	if err != nil || admitted.RequestID == 0 || len(admitted.Notifications) != 1 || len(pendingMainNotices(t, r)) != 1 || len(assignment.queued) != 0 || assignment.queuedTokens != 0 {
+	if err != nil || admitted.RequestID == 0 || len(pendingMainNotices(t, r)) != 0 || len(assignment.queued) != 0 || assignment.queuedTokens != 0 {
 		t.Fatal(admitted, err)
 	}
 	if _, err := r.jobs().Read(context.Background(), actor, grant, jobs.ReadOptions{Limit: 100}); err != nil {
@@ -425,19 +418,20 @@ BEGIN SELECT RAISE(ABORT,'injected child delivery report failure'); END`); err !
 	}
 }
 
-func TestChildSteerCumulativeQueueCapacity(t *testing.T) {
+func TestSendMessageCumulativeQueueCapacity(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
 	seedRuntime(t, r, "parent")
 	assignment := &childAssignment{accepting: true, turn: "turn_fixture", job: "job_fixture", queueTokenLimit: 150}
-	child := &codingChild{id: "main/child_capacity", turn: assignment.turn, job: assignment.job, assignment: assignment, state: "running", selection: r.selection}
+	child := &codingChild{id: "sub:capacity", turn: assignment.turn, job: assignment.job, assignment: assignment, state: "running", selection: r.selection}
 	r.coordinator.children[child.id] = child
-	first := sendChildSteer(t, r, "main", "call", map[string]any{"job_id": child.job, "message": strings.Repeat("a", 180)})
+	r.actorAssignments[child.id] = assignment
+	first := sendRootMessage(t, r, child.id, strings.Repeat("a", 180))
 	if first["state"] != "queued" {
 		t.Fatal(first)
 	}
 	tokens := assignment.queuedTokens
-	second := sendChildSteer(t, r, "main", "call", map[string]any{"job_id": child.job, "message": strings.Repeat("b", 180)})
+	second := sendRootMessage(t, r, child.id, strings.Repeat("b", 180))
 	if second["ok"] == true || !strings.Contains(fmt.Sprint(second), "message_queue_capacity") || len(assignment.queued) != 1 || assignment.queuedTokens != tokens {
 		t.Fatal(second, assignment)
 	}

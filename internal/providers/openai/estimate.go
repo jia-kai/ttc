@@ -97,7 +97,29 @@ func (a *Adapter) preparedInput(ctx context.Context, req llm.Request) (*prepared
 	}
 	var prior *preparedOpenAIInput
 	var suffixStart int
-	if req.Prefix != nil {
+	if saved, ok := req.Prefix.(*llm.RestoredInput); ok {
+		if saved == nil || saved.Provider() != "openai" {
+			return nil, errors.New(prompts.OpenAIForeignPreparedInput)
+		}
+		var checkpoint *llm.TokenCheckpoint
+		suffixStart, checkpoint, err = saved.Extension(binding)
+		if err != nil {
+			return nil, err
+		}
+		tokens, err := prepareTokenHeader(requestHeader(req))
+		if err != nil {
+			return nil, err
+		}
+		if checkpoint == nil || checkpoint.Version != 2 || checkpoint.Validate() != nil || checkpoint.Compatible != hex.EncodeToString(tokens.compatible[:]) || checkpoint.LocalInput < tokens.prefixes[0].local {
+			return nil, errors.New(prompts.LLMInvalidTokenCheckpoint)
+		}
+		// The authenticated artifact already includes all earlier native items.
+		// Resume the hash chain and token count at its exact final checkpoint.
+		last := preparedTokenPrefix{local: checkpoint.LocalInput}
+		hex.Decode(last.exact[:], []byte(checkpoint.Exact)) // Validated above.
+		tokens.prefixes = append(tokens.prefixes, last)
+		prior = &preparedOpenAIInput{body: saved.NativeSequence(), tokens: tokens}
+	} else if req.Prefix != nil {
 		var ok bool
 		prior, ok = req.Prefix.(*preparedOpenAIInput)
 		if !ok || prior == nil {

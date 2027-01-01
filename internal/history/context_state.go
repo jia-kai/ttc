@@ -10,8 +10,9 @@ import (
 // selected history view. It contains no physical entry ownership or file cursors.
 // The caller owns the returned messages and accounting values.
 type ContextState struct {
-	Messages []llm.Message
-	Usage    MainUsage
+	Messages     []llm.Message
+	ContextStart int // First message eligible to advance the cursor after the last handoff.
+	Usage        MainUsage
 }
 
 // ReadContextState reads main input and usage at the same selected cut in one
@@ -27,7 +28,7 @@ func (s *Store) ReadContextState(ctx context.Context, session string) (ContextSt
 	if err := q.QueryRow("SELECT coalesce(active_entry_id,0) FROM sessions WHERE id=?", session).Scan(&tip); err != nil {
 		return ContextState{}, err
 	}
-	messages, err := messagesWith(q, session, tip)
+	messages, start, err := mainConversation(q, session, tip)
 	if err != nil {
 		return ContextState{}, err
 	}
@@ -35,5 +36,5 @@ func (s *Store) ReadContextState(ctx context.Context, session string) (ContextSt
 	if err != nil {
 		return ContextState{}, err
 	}
-	return ContextState{Messages: messages, Usage: usage}, nil
+	return ContextState{Messages: messages, ContextStart: start, Usage: usage}, nil
 }

@@ -57,6 +57,7 @@ func seedRuntime(t *testing.T, r *Runtime, content string) {
 	if err := r.Store.FinishTurn(turn, "completed"); err != nil {
 		t.Fatal(err)
 	}
+	r.bindJobSequence(r.jobs(), r.Current())
 	r.mu.Lock()
 	r.persisted = true
 	r.mu.Unlock()

@@ -77,9 +77,7 @@ func TestNativeReadAnnouncementLifecycle(t *testing.T) {
 		t.Fatal(message, err)
 	}
 	for _, state := range []string{"running", "idle"} {
-		if err := r.publishChild(tool.ChildView{ID: "main/child_fixture", ChildState: state, AssignmentStatus: "running"}); err != nil {
-			t.Fatal(err)
-		}
+		r.publishedChildren["sub:fixture"] = tool.ChildView{ID: "sub:fixture", ChildState: state, AssignmentStatus: "running"}
 		message, cursor, err = r.runtimeContext(context.Background(), "main", selection, cursor)
 		if err != nil || message != nil {
 			t.Fatal("routine activity emitted context", message, err)
@@ -116,7 +114,7 @@ func TestNativeReadAnnouncementLifecycle(t *testing.T) {
 	if message, _, err := r.runtimeContext(context.Background(), "main", selection, cursor); err != nil || message != nil {
 		t.Fatal("clear announcement repeated", message, err)
 	}
-	message, _, err = r.runtimeContext(context.Background(), "main/child_fresh", selection, contextCursor{})
+	message, _, err = r.runtimeContext(context.Background(), "sub:fresh", selection, contextCursor{})
 	if err != nil || nativeAnnouncement(t, message) == nil {
 		t.Fatal("empty first announcement omitted", message, err)
 	}
@@ -153,7 +151,7 @@ func TestNativeReadAnnouncementFailedAdmissionRetries(t *testing.T) {
 }
 
 func TestNativeReadCompactionReannouncesAllActors(t *testing.T) {
-	for _, actor := range []string{"main", "main/child_native", "main/btw_native"} {
+	for _, actor := range []string{"main", "sub:native", "main/btw_native"} {
 		for _, changed := range []bool{false, true} {
 			name := actor + "/unchanged"
 			if changed {
@@ -226,7 +224,10 @@ func TestNativeReadCompactionReannouncesAllActors(t *testing.T) {
 					t.Fatal(err)
 				}
 				fields := runtimeFields(t, message, "runtime_context")
-				for _, key := range []string{"project", "children", "live_jobs", "live_timers"} {
+				if _, ok := fields["children"]; ok != (actor == "main") {
+					t.Fatal("children inventory must be root only", actor)
+				}
+				for _, key := range []string{"project", "your_id", "siblings", "live_jobs", "live_timers"} {
 					if _, ok := fields[key]; !ok {
 						t.Fatal("compaction continuation omitted baseline field", key)
 					}

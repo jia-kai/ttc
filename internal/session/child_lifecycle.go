@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -20,20 +19,19 @@ import (
 // codingChild retains one isolated context. coordinator.childMu protects its fields;
 // assignment's admission queue has its own orderMu discipline. Only the running
 // worker advances the transcript, cursor and live prefix until handing them back
-// for a possible persistent follow-up.
+// for a possible follow-up.
 type codingChild struct {
-	id, label, state, turn, job string
-	selection                   llm.Selection
-	easy                        bool // Creation-time routing request, including fallback.
-	tools                       *tool.Registry
-	messages                    []llm.Message
-	cursor                      contextCursor
-	prefix                      llm.LivePrefix
-	closing                     bool
-	assignment                  *childAssignment
-	lastAnswer                  string // Last nonempty assistant text across persistent assignments, bounded like parent delivery.
-	lastResult                  int64
-	lastTruncated               bool
+	id, state, turn, job, outcome string
+	cacheKey                      string
+	after                         int64 // Exclusive history cutoff of this conversation generation.
+	independent                   bool
+	selection                     llm.Selection
+	easy                          bool // Creation-time routing request, including fallback.
+	messages                      []llm.Message
+	cursor                        contextCursor
+	prefix                        llm.LivePrefix
+	closing                       bool
+	assignment                    *childAssignment
 }
 
 type childAssignment struct {
@@ -51,14 +49,11 @@ type childAssignment struct {
 	queuedTokens      int                  // Conservative wire-token estimate, including event envelopes.
 	queueTokenLimit   int                  // Bounded by the model's reserved next-turn input headroom.
 	turn, job         string
-	finish, result    int64 // coordinator.childMu guards updates; each assignment retains distinct output refs.
+	result            int64 // coordinator.childMu guards updates; each assignment retains distinct output refs.
 	answer            string
 	truncated         bool
-	persistent        bool                // Retain context after this assignment, independent of foreground/background execution.
-	background        bool                // Deliver the answer only through its completion notification.
 	completion        history.ChildFinish // Terminal handoff metadata, including a local completion-publication failure.
 	pending           *llm.Message        // Full emitted output until its assistant entry commits; export on local storage failure.
-	inheritedAnswer   bool                // No newer assistant text has replaced the previous assignment's last reply.
 }
 
 // childAnswer returns a bounded final-answer prefix without retaining the backing
@@ -76,43 +71,48 @@ func childAnswer(text string) (string, bool) {
 func (r *Runtime) resetChildren() {
 	r.coordinator.childMu.Lock()
 	r.coordinator.children = map[string]*codingChild{}
+	r.coordinator.idleCache = nil
+	r.coordinator.activeChildren = 0
 	r.coordinator.childMu.Unlock()
 }
 
 // view snapshots the context and its latest assignment under coordinator.childMu.
 func (child *codingChild) view() tool.ChildView {
-	status := "running"
-	if child.assignment != nil && child.assignment.completion.Outcome != "" {
-		status = child.assignment.completion.Outcome
-	}
-	return tool.ChildView{ID: child.id, Label: child.label, Easy: child.easy, ChildState: child.state, AssignmentStatus: status, TurnID: child.turn, JobID: child.job}
+	return tool.ChildView{ID: child.id, Independent: child.independent, Easy: child.easy, ChildState: child.state, AssignmentStatus: child.outcome, TurnID: child.turn, JobID: child.job}
 }
 
-// Expose the child's own lifecycle but not the parent's display label.
-func childViewFor(actor string, view tool.ChildView) (tool.ChildView, bool) {
-	if actor == "main" {
+// Only running, non-independent children can discover one another. Reveal
+// peer IDs, never assignment metadata or job IDs.
+func childViewFor(actor string, self, view tool.ChildView) (tool.ChildView, bool) {
+	if actor == "main" || actor == view.ID {
 		return view, true
 	}
-	view.Label = ""
-	return view, actor == view.ID
+	visible := self.ChildState == "running" && !self.Independent && view.ChildState == "running" && !view.Independent
+	return tool.ChildView{ID: view.ID}, visible
 }
 
-// ChildViews returns current coding contexts, including idle contexts. Children
-// cannot inspect sibling contexts; the main actor sees all of them.
+// ChildViews returns all contexts (including cold idle ones) for root. A child
+// sees its own context and the IDs of messageable siblings.
 func (r *Runtime) ChildViews(actor string) []tool.ChildView {
+	if actor != "main" {
+		r.orderMu.Lock()
+		defer r.orderMu.Unlock()
+		return r.committedChildren(actor)
+	}
 	r.coordinator.childMu.Lock()
 	defer r.coordinator.childMu.Unlock()
-	out := []tool.ChildView{}
+	out := make([]tool.ChildView, 0, len(r.coordinator.children))
 	for _, child := range r.coordinator.children {
-		if view, ok := childViewFor(actor, child.view()); ok {
-			out = append(out, view)
+		if child.state == "starting" || child.state == "running" && child.job == "" {
+			continue
 		}
+		out = append(out, child.view())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
-// StopChild closes an idle context or cancels and joins its running assignment.
+// StopChild cancels and joins the current assignment without deleting its agent.
 // Main-only ownership avoids child self-join and cross-actor cancellation.
 func (r *Runtime) StopChild(ctx context.Context, actor, id string) (any, error) {
 	if actor != "main" {
@@ -130,21 +130,8 @@ func (r *Runtime) StopChild(ctx context.Context, actor, id string) (any, error) 
 	}
 	job := child.job
 	if child.state == "idle" {
-		child.closing = true
 		r.coordinator.childMu.Unlock()
-		r.jobs().StopOwned(id)
-		r.coordinator.childMu.Lock()
-		child.state = "closed"
-		view := child.view()
-		// Teardown is irreversible, even if the history write fails.
-		err := r.publishChild(view)
-		delete(r.coordinator.children, id)
-		r.jobs().ClearReadGrants(id)
-		r.coordinator.childMu.Unlock()
-		if err != nil {
-			return nil, err
-		}
-		return view, nil
+		return nil, tool.Fail("not_running", prompts.ChildNotRunning)
 	}
 	if job == "" {
 		r.coordinator.childMu.Unlock()
@@ -152,33 +139,19 @@ func (r *Runtime) StopChild(ctx context.Context, actor, id string) (any, error) 
 	}
 	child.closing = true
 	r.coordinator.childMu.Unlock()
-	if _, err := r.jobs().Stop("main", job); err != nil {
-		return nil, err
-	}
-	// Completion may have passed its cleanup decision before closing was set.
-	// Join the assignment first so it cannot launch more owned jobs, then sweep.
-	r.jobs().StopOwned(id)
+	_, err := r.jobs().Stop("main", job)
 	r.coordinator.childMu.Lock()
-	delete(r.coordinator.children, id)
-	r.jobs().ClearReadGrants(id)
+	child.closing = false
 	view := child.view()
 	r.coordinator.childMu.Unlock()
-	return view, nil
+	return view, err
 }
 
 func (r *Runtime) finishChild(child *codingChild, task childTask, err error) error {
 	defer r.coordinator.executions.finish(task.assignment.executionID)
 	r.orderMu.Lock()
 	task.assignment.accepting = false
-	for _, message := range task.assignment.queued {
-		if message.Type != llm.TypeChildGuidance {
-			continue
-		}
-		body, _ := json.Marshal(map[string]any{"type": "child_steer_undelivered", "child_id": child.id, "child_turn_id": task.turn, "job_id": task.assignment.job, "message_event_seq": message.EventSeq})
-		if e := r.queueNotificationLocked(string(body)); e != nil {
-			err = errors.Join(err, e)
-		}
-	}
+	err = errors.Join(err, r.failMessagesLocked(child.id, task.assignment))
 	task.assignment.queued = nil
 	task.assignment.queuedReadGrants = nil
 	task.assignment.queuedTokens = 0
@@ -195,6 +168,9 @@ func (r *Runtime) finishChild(child *codingChild, task childTask, err error) err
 	// Persistence retains context only, never assignment-owned work. Joining
 	// includes callback publication before this context can become idle/reused.
 	r.jobs().StopOwned(child.id)
+	if status == "completed" {
+		r.jobs().MarkOwnedRead(child.id)
+	}
 	r.orderMu.Lock()
 	delete(r.actorAssignments, child.id)
 	delete(r.awaitRequests, child.id)
@@ -210,35 +186,29 @@ func (r *Runtime) finishChild(child *codingChild, task childTask, err error) err
 	r.coordinator.childMu.Lock()
 	r.routeMu.RLock()
 	r.orderMu.Lock()
-	state := "closed"
-	if status == "completed" && !child.closing && task.assignment.persistent {
-		state = "idle"
+	finish := history.ChildFinish{
+		Type: "child_turn_finished", ChildID: child.id, TurnID: task.assignment.turn,
+		JobID: task.assignment.job, Outcome: status, ContextState: "idle",
+		ResultEntry: task.assignment.result, Easy: &child.easy, Independent: &child.independent,
 	}
-	finish := history.ChildFinish{Type: "child_turn_finished", ChildID: child.id, TurnID: task.assignment.turn, JobID: task.assignment.job, Outcome: status, ContextState: state, Persistent: task.assignment.persistent, ResultEntry: task.assignment.result}
-	easy := child.easy
-	finish.Label, finish.Easy = render.ResponsePrefix(child.label), &easy
 	finish.Answer, finish.Truncated = task.assignment.answer, task.assignment.truncated
 	if status != "completed" {
-		childFailureMetadata(&finish, task.assignment.inheritedAnswer, transcript, exportErr)
+		childFailureMetadata(&finish, transcript, exportErr)
 	}
 	if err != nil {
 		finish.Error = err.Error()
 	}
 	id, commitErr := r.Store.FinishChildTurn(r.Current(), &finish)
+	r.coordinator.activeChildren--
 	if commitErr == nil {
-		task.assignment.finish = id
 		task.assignment.completion = finish
 		task.assignment.pending = nil
-		child.state = finish.ContextState
-		if child.state == "idle" {
-			child.lastAnswer, child.lastTruncated, child.lastResult = finish.Answer, finish.Truncated, finish.ResultEntry
-		} else {
-			delete(r.coordinator.children, child.id)
-		}
-		commitErr = r.publishChildLocked(child.view())
-		if commitErr == nil && task.assignment.background {
-			commitErr = r.queueCommittedNotificationLocked(id, noticeKind{Type: finish.Type})
-		}
+		child.state, child.outcome = finish.ContextState, status
+		child.assignment = nil
+		r.coordinator.releaseContext(child)
+		delete(r.publishedChildren, child.id)
+		delete(r.lastJobReminder, child.id)
+		commitErr = r.queueCommittedNotificationLocked(id, noticeKind{Type: finish.Type})
 	}
 	if commitErr != nil {
 		child.state = "closed"
@@ -252,7 +222,6 @@ func (r *Runtime) finishChild(child *codingChild, task childTask, err error) err
 	r.routeMu.RUnlock()
 	r.coordinator.childMu.Unlock()
 	if commitErr != nil {
-		r.jobs().StopOwned(child.id)
 		completionErr := fmt.Errorf(prompts.ChildCompletionCommitFailure, commitErr)
 		finish.Error = errors.Join(err, completionErr).Error()
 		finish.ContextState = "closed"
@@ -261,12 +230,10 @@ func (r *Runtime) finishChild(child *codingChild, task childTask, err error) err
 			r.routeMu.RLock()
 			transcript, exportErr = r.Store.ArchiveActorTranscript(r.Current(), child.id, task.assignment.pending)
 			r.routeMu.RUnlock()
-			childFailureMetadata(&finish, task.assignment.inheritedAnswer, transcript, exportErr)
+			childFailureMetadata(&finish, transcript, exportErr)
 		}
 		finish.Warning += prompts.ChildCompletionPublicationFailure
 		handoffErr := fmt.Errorf("%w; %s", completionErr, finish.Warning)
-		// Storage failures still abort the runtime, but the foreground caller
-		// must not receive concatenated stdout or lose its investigation paths.
 		r.coordinator.childMu.Lock()
 		task.assignment.completion = finish
 		task.assignment.pending = nil
@@ -277,20 +244,15 @@ func (r *Runtime) finishChild(child *codingChild, task childTask, err error) err
 		return handoffErr
 	}
 	r.emit(Event{Kind: "status", Actor: child.id, EntryID: id, Text: "Assignment · " + render.Status(status)})
-	if task.assignment.background {
-		r.emit(Event{Kind: "wake", Actor: child.id, Text: "Child turn finished"})
-	}
+	r.emit(Event{Kind: "wake", Actor: child.id, Text: "Child turn finished"})
 	return nil
 }
 
-func childFailureMetadata(finish *history.ChildFinish, inherited bool, transcript history.TranscriptArchive, exportErr error) {
+func childFailureMetadata(finish *history.ChildFinish, transcript history.TranscriptArchive, exportErr error) {
 	if finish.Answer == "" {
 		finish.Answer = prompts.ChildNoAssistantText
 	}
 	finish.Warning = fmt.Sprintf(prompts.ChildFailureWarning, finish.Outcome)
-	if inherited {
-		finish.Warning += prompts.ChildInheritedAnswerWarning
-	}
 	if exportErr != nil {
 		finish.TranscriptExportError = exportErr.Error()
 		finish.Warning += fmt.Sprintf(prompts.ChildTranscriptExportFailure, exportErr)
@@ -326,7 +288,11 @@ func (r *Runtime) childNoticeBatchLocked(assignment *childAssignment, afterCompa
 
 func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm.Message, cursor contextCursor, prefix llm.LivePrefix) (admitted requestAdmission, next contextCursor, err error) {
 	next = cursor
-	if task.actor == "" || task.input.ConversationID != task.actor {
+	wantID := task.actor
+	if task.child != nil && task.child.cacheKey != "" {
+		wantID = task.child.cacheKey
+	}
+	if task.actor == "" || task.input.ConversationID != wantID {
 		return admitted, next, errors.New(prompts.SessionChildInputIdentity)
 	}
 	err = r.Workspace.Admit(ctx, func() error {
@@ -359,7 +325,11 @@ func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm
 		}
 		request := task.input
 		request.Messages = input
-		prepared, estimate, nextPrefix, e := r.prepareContinuation(ctx, request, prefix)
+		var restoreActor string
+		if task.aside {
+			restoreActor = "main" // Fork the main admission's frozen attachment projection.
+		}
+		prepared, estimate, nextPrefix, e := r.prepareContinuation(ctx, restoreActor, request, prefix)
 		if e != nil {
 			return fmt.Errorf(prompts.SessionEstimateChildInput, e)
 		}
@@ -370,7 +340,7 @@ func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm
 		}
 		admitted.Admission, e = r.Store.AdmitRequest(history.RequestAdmission{
 			SessionID: r.Current(), TurnID: task.turn, Actor: task.actor, Selection: task.input.Selection,
-			Context: cm, Instruction: reminder, Notices: notices, ChildInput: messages, AsideQuestion: question,
+			NativePrefix: nextPrefix, Context: cm, Instruction: reminder, Notices: notices, ChildInput: messages, AsideQuestion: question,
 		})
 		if e == nil {
 			prepared.Messages, e = projectInputMessages(task.input.Selection, admitted.Messages)
@@ -393,12 +363,6 @@ func (r *Runtime) admitChild(ctx context.Context, task childTask, messages []llm
 				task.assignment.runtimeNotices.consume(runtimeCount)
 			}
 			next = candidate
-			for _, notice := range admitted.Notifications {
-				if err := r.enqueueMainNotificationLocked(notice.EventSeq, noticeKind{}); err != nil {
-					r.orderError = errors.Join(r.orderError, err)
-					return err
-				}
-			}
 			admitted.prefix = nextPrefix
 		}
 		return e

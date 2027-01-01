@@ -18,16 +18,10 @@ const recoveryInstructionQuery = `WITH RECURSIVE ancestry(id,parent_id) AS (
 ) SELECT e.id,e.created_ms,e.content_json
 	FROM ancestry a CROSS JOIN entries e
 	WHERE e.id=a.id AND e.actor_id=? AND e.kind='message' AND e.role=?
-	AND (e.actor_id<>'main' OR (e.model_visible=1 AND e.id>?)) ORDER BY e.id`
+	AND (e.actor_id<>'main' OR e.model_visible=1) ORDER BY e.id`
 
 func findRecoveryInstruction(q historyReader, session, actor string, message llm.Message) (CommittedMessage, bool, error) {
-	base, err := forkBaseWith(q, session)
-	if err != nil {
-		return CommittedMessage{}, false, err
-	}
-	// Main runtime instructions inherited through a manual base are historical
-	// evidence, not effective model input. They cannot satisfy a live warning.
-	rows, err := q.Query(recoveryInstructionQuery, session, actor, message.Role(), base)
+	rows, err := q.Query(recoveryInstructionQuery, session, actor, message.Role())
 	if err != nil {
 		return CommittedMessage{}, false, err
 	}

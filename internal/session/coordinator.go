@@ -142,9 +142,11 @@ type SessionCoordinator struct {
 	state           atomic.Pointer[CoordinatorState]
 	executions      executionRegistry
 	childMu         sync.Mutex              // Owns child context admission and assignment lifecycle transitions.
-	children        map[string]*codingChild // Retained contexts, distinct from transient execution identities.
-	mainAdmission   mainAdmissionState      // orderMu; terminal decision and human steering share this admission gate.
-	drained         bool                    // modeMu; closes Submit atomically with the last pending-request check.
+	children        map[string]*codingChild // Named agents on the current history branch.
+	activeChildren  int
+	idleCache       []*codingChild     // Least recently finished first; guarded by childMu.
+	mainAdmission   mainAdmissionState // orderMu; terminal decision and human steering share this admission gate.
+	drained         bool               // modeMu; closes Submit atomically with the last pending-request check.
 	// The fields below have one owner: loop.
 	generation      uint64
 	active          *Execution
@@ -591,6 +593,7 @@ func (c *SessionCoordinator) Close() {
 		c.executions.mu.Unlock()
 		c.childMu.Lock()
 		clear(c.children)
+		c.idleCache = nil
 		c.childMu.Unlock()
 		c.active, c.starting = nil, nil
 		c.state.Store(&CoordinatorState{Generation: c.runtime.Generation()})

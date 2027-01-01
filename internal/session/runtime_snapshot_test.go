@@ -123,10 +123,8 @@ func TestRuntimeSnapshotTracksMetadataAndChildState(t *testing.T) {
 			}
 		})
 	}
-	for _, state := range []string{"running", "idle", "closed"} {
-		if err := r.publishChild(tool.ChildView{ID: "main/child_fixture", Label: "Fixture", ChildState: state, AssignmentStatus: "running"}); err != nil {
-			t.Fatal(err)
-		}
+	for _, state := range []string{"running", "idle"} {
+		r.publishedChildren["sub:fixture"] = tool.ChildView{ID: "sub:fixture", ChildState: state, AssignmentStatus: "running"}
 		m, next, err := r.runtimeContext(context.Background(), "main", selection, cursor)
 		if err != nil || m != nil {
 			t.Fatal("child activity emitted context", state, m, err)
@@ -139,9 +137,9 @@ func TestRuntimeSnapshotTracksMetadataAndChildState(t *testing.T) {
 		if err := json.Unmarshal([]byte(fresh.Content), &view); err != nil {
 			t.Fatal(err)
 		}
-		if state == "closed" {
+		if state == "idle" {
 			if len(view.Children) != 0 {
-				t.Fatal("closed child retained", view.Children)
+				t.Fatal("idle child in baseline", view.Children)
 			}
 		} else if len(view.Children) != 1 || view.Children[0].ChildState != state {
 			t.Fatal("fresh baseline has wrong child state", view.Children)
@@ -182,12 +180,13 @@ func TestRuntimeJobAndTimerActivityDoesNotEmitContext(t *testing.T) {
 func TestChildAdmissionsOwnIndependentSnapshotCursors(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	seedRuntime(t, r, "Observe children")
-	for _, actor := range []string{"main/child_a", "main/child_b"} {
+	for _, actor := range []string{"sub:a", "sub:b"} {
 		turn, err := r.Store.BeginChildTurn(r.Current(), actor, r.selection)
 		if err != nil {
 			t.Fatal(err)
 		}
 		task := childTask{actor: actor, turn: turn, input: childModelInput(actor, r.selection, r.Tools, nil, false), tools: r.Tools}
+		task.child = &codingChild{id: actor, cacheKey: task.input.ConversationID}
 		messages := []llm.Message{{Type: llm.TypeUserInput, Content: "Inspect units"}}
 		first, cursor, err := r.admitChild(context.Background(), task, messages, contextCursor{}, llm.LivePrefix{})
 		if err != nil || first.ContextEntry == 0 {
@@ -203,7 +202,7 @@ func TestChildAdmissionsOwnIndependentSnapshotCursors(t *testing.T) {
 	}
 }
 
-func TestSessionReloadForcesFreshRuntimeSnapshot(t *testing.T) {
+func TestSessionReloadRetainsRuntimeSnapshot(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Provider = &childProvider{stream: func(_ context.Context, _ llm.Request, emit func(llm.StreamEvent) error) error {
 		return emit(llm.StreamEvent{Kind: "text", Text: "Done"})
@@ -216,15 +215,15 @@ func TestSessionReloadForcesFreshRuntimeSnapshot(t *testing.T) {
 	if _, err := r.Command("/load " + r.Current()); err != nil {
 		t.Fatal(err)
 	}
-	if r.mainContext.snapshot != nil {
-		t.Fatal("reload retained runtime cursor")
+	if r.mainContext.snapshot == nil || r.mainContext.snapshot.Actor != "root" {
+		t.Fatal("reload lost runtime cursor")
 	}
 	if _, err := r.Run(&llm.Message{Type: llm.TypeUserInput, Content: "After reload"}); err != nil {
 		t.Fatal(err)
 	}
 	var snapshots int
-	if err := historytest.DB(t, r.Store).QueryRow("SELECT count(*) FROM entries WHERE role='developer' AND source_id IS NULL").Scan(&snapshots); err != nil || snapshots != 2 {
-		t.Fatal("reload did not force fresh context", snapshots, err)
+	if err := historytest.DB(t, r.Store).QueryRow("SELECT count(*) FROM entries WHERE role='developer' AND source_id IS NULL").Scan(&snapshots); err != nil || snapshots != 1 {
+		t.Fatal("reload repeated unchanged context", snapshots, err)
 	}
 	messages, err := r.Store.Messages(r.Current())
 	if err != nil {

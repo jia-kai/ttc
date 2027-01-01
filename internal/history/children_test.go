@@ -14,7 +14,7 @@ import (
 
 func TestRecordChildStateStorageContract(t *testing.T) {
 	s, session, turn, _ := historyFixture(t)
-	snapshot := ChildSnapshot{ChildID: "main/child", Label: "research helper", ContextState: "idle", Outcome: "completed", TurnID: turn, JobID: "job"}
+	snapshot := ChildSnapshot{ChildID: "sub:research", CacheKey: "agent_test", ContextState: "idle", Outcome: "completed", TurnID: turn, JobID: "job"}
 	id, err := s.RecordChildState(session.ID, snapshot)
 	if err != nil {
 		t.Fatal(err)
@@ -43,44 +43,42 @@ func TestRecordChildStateStorageContract(t *testing.T) {
 
 func TestFinishChildTurnStateInvariants(t *testing.T) {
 	for _, status := range []string{"completed", "failed", "cancelled", "running", ""} {
-		for _, persistent := range []bool{false, true} {
-			for _, state := range []string{"idle", "closed", "running", "", "unknown"} {
-				t.Run(fmt.Sprintf("%s/persistent=%t/%s", status, persistent, state), func(t *testing.T) {
-					s, session, _, _ := historyFixture(t)
-					turn, err := s.BeginChildTurn(session.ID, "main/child", llm.Selection{})
-					if err != nil {
-						t.Fatal(err)
+		for _, state := range []string{"idle", "closed", "running", "", "unknown"} {
+			t.Run(fmt.Sprintf("%s/%s", status, state), func(t *testing.T) {
+				s, session, _, _ := historyFixture(t)
+				turn, err := s.BeginChildTurn(session.ID, "main/child", llm.Selection{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				finish := ChildFinish{ChildID: "main/child", TurnID: turn, JobID: "job", Outcome: status, ContextState: state}
+				id, err := s.FinishChildTurn(session.ID, &finish)
+				validStatus := status == "completed" || status == "failed" || status == "cancelled"
+				validState := state == "closed" || state == "idle"
+				if !validStatus || !validState {
+					if err == nil {
+						t.Fatal("accepted invalid completion", finish)
 					}
-					finish := ChildFinish{ChildID: "main/child", TurnID: turn, JobID: "job", Outcome: status, Persistent: persistent, ContextState: state}
-					id, err := s.FinishChildTurn(session.ID, &finish)
-					validStatus := status == "completed" || status == "failed" || status == "cancelled"
-					validState := state == "closed" || state == "idle" && persistent && status == "completed"
-					if !validStatus || !validState {
-						if err == nil {
-							t.Fatal("accepted invalid completion", finish)
-						}
-						var saved string
-						if err := s.db.QueryRow("SELECT status FROM turns WHERE id=?", turn).Scan(&saved); err != nil || saved != "running" {
-							t.Fatal("invalid write changed turn", saved, err)
-						}
-						return
+					var saved string
+					if err := s.db.QueryRow("SELECT status FROM turns WHERE id=?", turn).Scan(&saved); err != nil || saved != "running" {
+						t.Fatal("invalid write changed turn", saved, err)
 					}
-					if err != nil {
-						t.Fatal(err)
-					}
-					entry, err := s.Entry(id)
-					if err != nil {
-						t.Fatal(err)
-					}
-					decoded, err := readChildFinish(entry.Content)
-					if err != nil || decoded.Outcome != status || decoded.ContextState != state {
-						t.Fatal("incorrect saved contract", string(entry.Content), err)
-					}
-					if _, err := s.FinishChildTurn(session.ID, &finish); err == nil {
-						t.Fatal("accepted duplicate terminal write")
-					}
-				})
-			}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				entry, err := s.Entry(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				decoded, err := readChildFinish(entry.Content)
+				if err != nil || decoded.Outcome != status || decoded.ContextState != state {
+					t.Fatal("incorrect saved contract", string(entry.Content), err)
+				}
+				if _, err := s.FinishChildTurn(session.ID, &finish); err == nil {
+					t.Fatal("accepted duplicate terminal write")
+				}
+			})
 		}
 	}
 }
@@ -108,8 +106,8 @@ func TestReadChildFinishCurrentFormat(t *testing.T) {
 		{"empty state", `"outcome":"completed","context_state":""`, false},
 		{"running state", `"outcome":"completed","context_state":"running"`, false},
 		{"running outcome", `"outcome":"running","context_state":"closed"`, false},
-		{"nonpersistent idle", `"outcome":"completed","context_state":"idle"`, false},
-		{"failed idle", `"outcome":"failed","persistent":true,"context_state":"idle"`, false},
+		{"completed idle", `"outcome":"completed","context_state":"idle"`, true},
+		{"failed idle", `"outcome":"failed","context_state":"idle"`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := json.RawMessage(prefix + tc.fields + `,"extra":{"exact":9007199254740993}}`)

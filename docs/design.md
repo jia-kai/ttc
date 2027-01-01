@@ -9,27 +9,34 @@ behavior, [compaction](compaction.md) for context cuts, and
 
 ## Boundaries
 
-| Durable evidence                       | Live runtime only                          |
-| -------------------------------------- | ------------------------------------------ |
-| Conversation branches and artifacts    | Streams, retry waits and input prefixes    |
-| Tool records, usage and runtime events | Jobs, child contexts, timers and mailboxes |
-| File snapshots and undo cursors        | Pending input and questions                |
+| Durable evidence                       | Live runtime only                       |
+| -------------------------------------- | --------------------------------------- |
+| Conversations, prefixes and artifacts  | Streams, retry waits and context caches |
+| Tool records, usage and runtime events | Jobs, timers and mailboxes              |
+| File snapshots and undo cursors        | Pending input and questions             |
 
 - History describes execution; it never restarts it. No agent daemon, process
   adoption or durable scheduler. Ordinary interruption ends the turn, not
   independent main-owned jobs. Exit, session switch and history restore cancel
   and join owned work; compaction preserves it. A hard kill cannot guarantee
   cleanup, and managed subprocesses must stay in their process group.
-- Each child assignment closes registration, cancels and joins its owned work
-  before publishing completion. A persistent child keeps conversation context,
-  not running work or timers. Cleanup fences late events against later
-  assignments.
+- The main actor (`main` internally, `root` to agents) assigns stable child IDs
+  such as `sub:storage`. Each [assignment](tools.md#subagent) has its own turn,
+  job and mailbox. Only active assignments and asides count toward the limit
+  of 16. Cleanup closes registration, cancels and joins owned work and fences
+  late events against later assignments.
+- Child conversations persist eagerly. An LRU cache holds up to 16 idle contexts
+  without limiting resumable children; eviction requires no writeback. Failed,
+  cancelled or interrupted assignments resume from a safe conversation cut.
+  Clearing an idle child starts a new conversation and provider identity under
+  its existing public ID; exports retain earlier assignments. Legacy sessions
+  can be continued, but children without public IDs remain history-only.
 - Listing, control and new waits use [job metadata](jobs.md). The manager
   retains it for running jobs, the last 64 completions across all actors and
   kinds (in commit order), and older unread jobs. Only a controller can
   acknowledge a result, by delivery or explicit
-  [marking](tools.md#job_mark_read). Closing a child transfers reminder
-  responsibility to main, not ownership.
+  [marking](tools.md#job_mark_read). A successful `finish_assignment` also
+  acknowledges the child's remaining unread results.
 - `job_read` and grep use an independent runtime-wide 1 GiB LRU cache keyed by
   job ID. Read grants survive metadata eviction but pin neither metadata nor
   content. File-backed entries charge only the reference size, so disk usage is
@@ -154,9 +161,8 @@ between host syscalls.
   only selected references after commit; later arrivals can't change admitted
   content. Delivery means inclusion at admission, not notification creation or a
   successful model response.
-- Child terminal state and completion notice commit together before reuse. A
-  foreground result carries the notice identity for acknowledgment; a background
-  completion queues one notice, not a second job-exit wake. `/btw` events are
+- Child terminal state and completion notice commit together before reuse.
+  Completion queues one notice, not a second job-exit wake. `/btw` events are
   UI-only. See
   [async message contracts](tools.md#async-messages-sent-to-the-model) and
   [compaction handoff](compaction.md#handoff).
@@ -178,14 +184,12 @@ same prepared input. Retries reuse the frozen request; neither canonical nor
 native mismatch can silently rebuild it.
 
 Install the candidate prefix only on successful admission; failed admission
-changes neither the prefix nor delivery cursors. Reset explicitly after
-successful open/load, `/new`, `/clear`, history restore, model or variant
-switch, or compaction handoff, not while preparing one. Main, each retained
-child, and each aside own their own prefix. A retained child carries it across
-assignments; an aside starts from a canonical snapshot. Naming and summary
-requests don't borrow or advance coding prefixes. See
-[models](models.md#live-input-prefix) for wire behavior. Live native bytes are
-not durable replay state, inspection evidence or token checkpoints.
+changes neither the prefix nor delivery cursors. Main and each child restore
+their own [prefix and provider affinity](models.md#live-input-prefix) at the
+selected history cut, including after restart or idle eviction. A fresh
+conversation, changed effective configuration or successful compaction starts a
+new prefix. Asides start from canonical snapshots. Naming and summary requests
+don't borrow or advance coding prefixes.
 
 ## Parallel tool execution
 
@@ -355,9 +359,10 @@ rewrite original captures.
   and artifact references without duplicating actions. Manual base links grant
   read access only, not source-runtime completion or delivery rights. Active
   completion routing follows its own compaction successor chain.
-- No durable job, timer or inbox tables. Session and inspection queries use
-  indexed ancestry/keyset reads rather than full transcript scans. Exports
-  select the tool revision at the frozen cut.
+- The [job ID sequence](jobs.md#identity-and-execution) persists independently
+  of live handles. Session and inspection queries use indexed ancestry/keyset
+  reads rather than full transcript scans. Exports select the tool revision at
+  the frozen cut.
 - `cas.sqlite` uses its own schema version and indexes immutable objects by the
   SHA-256 of their original bytes. Store the smaller of raw and Zstandard bytes
   inline up to 64 KiB. Larger payloads use a null BLOB and a hash-derived path

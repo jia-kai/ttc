@@ -32,8 +32,9 @@ func TestLoadBypassesOversizedEstimateForOneMainRequest(t *testing.T) {
 	if _, err := r.Run(&llm.Message{Type: llm.TypeUserInput, Content: strings.Repeat("Earlier research. ", 5000)}); err != nil {
 		t.Fatal(err)
 	}
-	// The fork masks runtime context, so even a restored checkpoint cannot
-	// calibrate this estimate. Only the measured input fits the new budget.
+	// A different effective model cannot reuse the restored checkpoint.
+	// Only the previously measured input fits the new budget.
+	r.selection.Model.ID += "-replacement"
 	provider := &openai.Adapter{}
 	p.estimate, p.restore = provider.EstimateInput, provider.RestoreEstimate
 	before := r.UsageSnapshot()

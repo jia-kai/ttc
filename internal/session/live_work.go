@@ -38,12 +38,16 @@ func (r *Runtime) resetLiveWork() {
 	r.prefixTurn = ""
 	r.prefixSession, r.prefixTip = "", 0
 	r.generation++
+	id, persisted := r.current, r.persisted
 	r.mu.Unlock()
 
 	r.namingCtx, r.namingCancel = context.WithCancel(r.ctx)
 	r.namingDone = nil
 	r.Tools = tool.NewRegistry()
 	manager := jobs.New(r.ctx, r.recordJobCompletion)
+	if persisted {
+		r.bindJobSequence(manager, id)
+	}
 	manager.OnState = r.publishJob
 	w := newWakeups(r.ctx, r.publishTimer)
 	w.release = manager.ReleaseOwned
@@ -55,6 +59,14 @@ func (r *Runtime) resetLiveWork() {
 	r.questions.mu.Unlock()
 	r.registerTools(manager)
 	r.jobManager.Store(manager)
+}
+
+// Capture a stable lineage member before admitting jobs. Compaction keeps
+// that membership; allocation must not acquire runtime locks under jobs.mu.
+func (r *Runtime) bindJobSequence(manager *jobs.Manager, id string) {
+	manager.NextSequence = func() (uint64, error) {
+		return r.Store.NextJobSequence(r.ctx, id)
+	}
 }
 
 func (r *Runtime) registerTools(manager *jobs.Manager) {

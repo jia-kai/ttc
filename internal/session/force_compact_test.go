@@ -72,7 +72,7 @@ func TestForceCompactCommandPreservesStructuredRequestAndPendingChildAnswer(t *t
 		if !req.NoTools || req.OutputTokens != selection.Model.Budget.SummaryOutputAllowance || compactionMessagesContain(req.Messages, "FRESH_UNCONSUMED_RESULT") {
 			t.Fatal("force bypassed no-tools/output limits or consumed fresh results")
 		}
-		actor := "main/child_force_finished"
+		actor := "sub:force_finished"
 		turn, err := r.Store.BeginChildTurn(source, actor, selection)
 		if err != nil {
 			return err
@@ -81,7 +81,7 @@ func TestForceCompactCommandPreservesStructuredRequestAndPendingChildAnswer(t *t
 		if err != nil {
 			return err
 		}
-		completion := history.ChildFinish{ChildID: actor, TurnID: turn, JobID: "job_force_finished", Outcome: "completed", ContextState: "closed", ResultEntry: result, Answer: "Measurements verified."}
+		completion := history.ChildFinish{ChildID: actor, TurnID: turn, JobID: "j-1", Outcome: "completed", ContextState: "idle", ResultEntry: result, Answer: "Measurements verified."}
 		finish, err = r.Store.FinishChildTurn(source, &completion)
 		if err != nil {
 			return err

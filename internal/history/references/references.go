@@ -67,7 +67,7 @@ type Mapper struct {
 	Advance                      func()
 }
 
-const entryFilter = `kind='status' AND (json_extract(content_json,'$.type') IN ('system_prompt','presentation_stream','file_changed','child_turn_finished')
+const entryFilter = `kind='status' AND (json_extract(content_json,'$.type') IN ('system_prompt','presentation_stream','file_changed','child_turn_finished','request_admitted')
  OR (json_extract(content_json,'$.type')='runtime_event' AND json_extract(content_json,'$.body.type')='child_turn_finished'))`
 
 // Count reports the number of candidate rows, not the number of distinct roots.
@@ -186,6 +186,8 @@ func (m Mapper) entry(raw []byte) ([]byte, error) {
 	switch typ {
 	case "system_prompt":
 		changed, err = m.Prompt(fields)
+	case "request_admitted":
+		err = replace(fields, "native_manifest", true, m.Manifest, &changed)
 	case "presentation_stream":
 		for _, key := range []string{"raw", "readable", "expanded", "json"} {
 			if err = replace(fields, key, key == "expanded" || key == "json", m.Manifest, &changed); err != nil {

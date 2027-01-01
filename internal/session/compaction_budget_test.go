@@ -118,7 +118,7 @@ func TestIsolatedCompactionHandoffBudgetsPendingGuidanceAndRuntimeNotices(t *tes
 			a := newSummaryBudgetActor(t, role)
 			a.append(t, llm.Message{Type: llm.TypeAssistant, Content: strings.Repeat("Older isolated evidence. ", 700)})
 			assignment := a.task.assignment
-			guidanceJSON, err := json.Marshal(map[string]string{"message": strings.Repeat("Pending parent guidance. ", 200)})
+			guidanceJSON, err := json.Marshal(map[string]string{"from": "root", "message": strings.Repeat("Pending root guidance. ", 200)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -372,7 +372,7 @@ func newSummaryBudgetActor(t *testing.T, role string) *summaryBudgetActor {
 		a.turn = admissionTurn(t, r)
 		return a
 	}
-	actor := "main/child_summary_budget"
+	actor := "sub:summary_budget"
 	if role == "aside" {
 		actor = "main/btw_summary_budget"
 	}
@@ -382,6 +382,9 @@ func newSummaryBudgetActor(t *testing.T, role string) *summaryBudgetActor {
 	}
 	a.turn = turn
 	a.task = &childTask{actor: actor, turn: turn, input: childModelInput(actor, r.selection, r.Tools, nil, role == "aside"), tools: r.Tools, aside: role == "aside", assignment: &childAssignment{accepting: true}}
+	if !a.task.aside {
+		a.task.child = &codingChild{id: actor, cacheKey: a.task.input.ConversationID, assignment: a.task.assignment}
+	}
 	r.actorAssignments[actor] = a.task.assignment
 	a.messages = []llm.Message{{Type: llm.TypeUserInput, Content: "Continue the isolated research.", InputTimeMS: 1000}}
 	if a.task.aside {
@@ -434,7 +437,7 @@ func (a *summaryBudgetActor) snapshot(t *testing.T) llm.Request {
 		messages = append(messages, pendingMainNotices(t, a.r)...)
 		messages = append(messages, a.r.steeringMessagesLocked()...)
 	} else {
-		actor, system, lineage, cursor = a.task.actor, a.task.input.System, a.task.actor, a.cursor
+		actor, system, lineage, cursor = a.task.actor, a.task.input.System, a.task.input.ConversationID, a.cursor
 		messages = append([]llm.Message(nil), a.messages...)
 		notices, _, err := a.r.childNoticeBatchLocked(a.task.assignment, false)
 		if err != nil {

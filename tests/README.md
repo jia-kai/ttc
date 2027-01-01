@@ -79,7 +79,7 @@ python3 tests/pty_force_compaction.py      # forced summary after size guard
 python3 tests/pty_partial_retry.py         # mock SSE, one edit despite retry, undo
 python3 tests/pty_subagent.py              # mock HTTP, easy fallback, direct answer
 python3 tests/pty_subagent.py --failure    # bounded retry, partial answer and warning
-python3 tests/pty_subagent.py --offline    # foreground disposal and UTF-8 answer limit
+python3 tests/pty_subagent.py --offline    # await and UTF-8 answer limit
 python3 tests/pty_child_inspection.py      # saved metadata and full child answer
 python3 -m unittest discover -s tests -p test_scratch.py
 ```

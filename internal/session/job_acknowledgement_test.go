@@ -122,12 +122,12 @@ func ageFinishedJobs(t *testing.T, r *Runtime) {
 }
 
 func TestJobAcknowledgementDeliveryBoundaries(t *testing.T) {
-	r, events := runtimeFixture(t, []llm.ScriptResponse{{Text: "child answer"}})
+	r, events := runtimeFixture(t, []llm.ScriptResponse{{Calls: []llm.ToolCall{finishCall("child answer")}}})
 	calls := []llm.ToolCall{
 		{ID: "foreground", Name: "shell", Arguments: []byte(`{"command":"printf visible"}`)},
 		{ID: "background", Name: "shell", Arguments: []byte(`{"command":"printf pending","background":true}`)},
 		{ID: "clipped", Name: "shell", Arguments: []byte(`{"command":"printf hidden","output_bytes":1}`)},
-		{ID: "child", Name: "subagent", Arguments: []byte(`{"prompt":"report","persistent":false,"label":"Helper"}`)},
+		{ID: "child", Name: "subagent", Arguments: []byte(`{"action":"new","id":"sub:helper","assignment":"report"}`)},
 		{ID: "partial", Name: "shell", Arguments: []byte(`{"command":"printf partial","background":true,"output_bytes":1}`)},
 	}
 	turn, ids := batchIntents(t, r, "main", calls)
@@ -150,9 +150,23 @@ func TestJobAcknowledgementDeliveryBoundaries(t *testing.T) {
 	if got, want := records[0].ProjectedText(), "job_id: "+results[0].ID+"\nstatus: completed, already_marked_read\nexit_code: 0\nstdout (7 bytes):\nvisible"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
-	for range 2 {
-		for receive(t, events).Kind != "job" {
+	for _, i := range []int{1, 3, 4} {
+		job, err := r.jobs().Wait(t.Context(), "main", results[i].ID, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if i == 3 && (job.Status != "completed" || job.Stdout != "child answer" || job.Stderr != "") {
+			t.Fatalf("child job is not covered by its answer: %+v", job)
+		}
+	}
+	for {
+		r.orderMu.Lock()
+		pending := len(pendingMainNotices(t, r))
+		r.orderMu.Unlock()
+		if pending >= 3 {
+			break
+		}
+		receive(t, events)
 	}
 	ageFinishedJobs(t, r)
 	check := func(index int, retained bool) {
@@ -165,8 +179,8 @@ func TestJobAcknowledgementDeliveryBoundaries(t *testing.T) {
 	check(0, false)
 	check(1, true)
 	check(2, true)
-	check(3, false)
-	if len(pendingMainNotices(t, r)) != 2 {
+	check(3, true)
+	if len(pendingMainNotices(t, r)) != 3 {
 		t.Fatal("missing queued completion")
 	}
 	check(1, true) // projection for inspection or compaction is not admission
@@ -181,6 +195,7 @@ func TestJobAcknowledgementDeliveryBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(1, false)
+	check(3, false)
 	check(2, true)
 	check(4, true)
 	checkJobReminderCount(t, request.Messages, 1, results[4].ID)
@@ -206,7 +221,7 @@ func TestJobAcknowledgementDeliveryBoundaries(t *testing.T) {
 
 	// Both actors receive the full result, but only the owner releases the job.
 	read := []llm.ToolCall{{ID: "page", Name: "job_read", Arguments: []byte(fmt.Sprintf(`{"job_id":%q}`, results[2].ID))}}
-	const reader = "main/child_reader"
+	const reader = "sub:reader"
 	r.jobs().AddReadGrants(reader, []string{results[2].ID})
 	for _, actor := range []string{reader, "main"} {
 		turn, ids := batchIntents(t, r, actor, read)

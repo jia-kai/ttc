@@ -26,9 +26,9 @@ func childInspectionValues(spec jobs.InspectionSpec) map[string]string {
 
 func TestChildPromptInspectionInitialRecentAndImmutable(t *testing.T) {
 	cache := newChildPromptInspection("original assignment")
-	view := jobs.Snapshot{Label: "research"}
+	view := jobs.Snapshot{Owner: "sub:research"}
 	initial := cache.inspect(view)
-	if got := childInspectionValues(initial); len(got) != 2 || got["Label"] != "research" || got["Assignment prompt"] != "original assignment" {
+	if got := childInspectionValues(initial); len(got) != 2 || got["Agent"] != "sub:research" || got["Assignment"] != "original assignment" {
 		t.Fatal(got)
 	}
 	wantStreams := []jobs.InspectionStream{
@@ -43,14 +43,14 @@ func TestChildPromptInspectionInitialRecentAndImmutable(t *testing.T) {
 	cache.appendSteer("second accepted guidance")
 	cache.appendSteer("third accepted guidance")
 	got := childInspectionValues(cache.inspect(view))
-	if len(got) != 5 || got["Assignment prompt"] != "original assignment" || got["Previous parent steering"] != "second accepted guidance" || got["Latest parent steering"] != "third accepted guidance" || !strings.Contains(got["Parent steering history"], "omitted") {
+	if len(got) != 5 || got["Assignment"] != "original assignment" || got["Previous parent steering"] != "second accepted guidance" || got["Latest parent steering"] != "third accepted guidance" || !strings.Contains(got["Parent steering history"], "omitted") {
 		t.Fatal(got)
 	}
 	if len(initial.Fields) != 2 || childInspectionValues(first)["Latest parent steering"] != "first accepted guidance" {
 		t.Fatal("published snapshots were mutated", initial, first)
 	}
 	initial.Fields[1].Value = "caller mutation"
-	if childInspectionValues(cache.inspect(view))["Assignment prompt"] != "original assignment" {
+	if childInspectionValues(cache.inspect(view))["Assignment"] != "original assignment" {
 		t.Fatal("inspector returned shared mutable fields")
 	}
 }
@@ -103,9 +103,9 @@ func TestChildPromptInspectionConcurrentReaders(t *testing.T) {
 	for range 8 {
 		readers.Go(func() {
 			for range 1000 {
-				spec := cache.inspect(jobs.Snapshot{Label: "concurrent"})
+				spec := cache.inspect(jobs.Snapshot{Owner: "sub:concurrent"})
 				values := childInspectionValues(spec)
-				if values["Assignment prompt"] != "immutable original" || len(spec.Fields) > 5 {
+				if values["Assignment"] != "immutable original" || len(spec.Fields) > 5 {
 					t.Error("inconsistent presentation snapshot", values)
 					return
 				}
@@ -123,7 +123,7 @@ func TestChildPromptInspectionConcurrentReaders(t *testing.T) {
 	}
 }
 
-func TestChildJobInspectionAcceptedGuidanceAndPersistentReuse(t *testing.T) {
+func TestChildJobInspectionAcceptedGuidanceAndResume(t *testing.T) {
 	r, _ := runtimeFixture(t, nil)
 	r.Emit = nil
 	firstStarted, firstRelease := make(chan struct{}), make(chan struct{})
@@ -151,9 +151,9 @@ func TestChildJobInspectionAcceptedGuidanceAndPersistentReuse(t *testing.T) {
 				return ctx.Err()
 			}
 		}
-		return emit(llm.StreamEvent{Kind: "text", Text: "child output"})
+		return emitFinish(emit, "child output")
 	}}
-	args := `{"persistent":true,"prompt":"first assignment prompt","label":"research","background":true}`
+	args := `{"action":"new","assignment":"first assignment prompt","id":"sub:research"}`
 	turn, calls := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(args)}})
 	if _, err := r.Store.Append(r.Current(), turn, "main", "message", "user", true, llm.Message{Type: llm.TypeUserInput, Content: "private human main-session transcript"}); err != nil {
 		t.Fatal(err)
@@ -172,25 +172,17 @@ func TestChildJobInspectionAcceptedGuidanceAndPersistentReuse(t *testing.T) {
 		}
 		return inspection
 	}
-	if got := childInspectionValues(inspect(firstJob).Spec); got["Assignment prompt"] != "first assignment prompt" || got["Label"] != "research" {
+	if got := childInspectionValues(inspect(firstJob).Spec); got["Assignment"] != "first assignment prompt" || got["Agent"] != "sub:research" {
 		t.Fatal("job did not install original prompt before launch", got)
 	}
 	for _, guidance := range []string{"oldest guidance", "previous guidance", "latest guidance"} {
-		result := sendChildSteer(t, r, "main", calls[0], map[string]any{"job_id": firstJob, "message": guidance})
-		if result["ok"] != true || result["state"] != "queued" {
+		result := sendRootMessage(t, r, "sub:research", guidance)
+		if result["state"] != "queued" {
 			t.Fatal(result)
 		}
 	}
-	for _, rejected := range []map[string]any{
-		{"job_id": firstJob, "child_turn_id": "stale", "message": "rejected stale guidance"},
-		{"job_id": firstJob, "message": strings.Repeat("rejected oversized guidance", 10000)},
-	} {
-		if result := sendChildSteer(t, r, "main", calls[0], rejected); result["ok"] == true {
-			t.Fatal("invalid guidance accepted", result)
-		}
-	}
-	if result := sendChildSteer(t, r, first["child_id"].(string), calls[0], map[string]any{"job_id": firstJob, "message": "rejected child guidance"}); result["ok"] == true {
-		t.Fatal("nonparent guidance accepted", result)
+	if result := sendRootMessage(t, r, "sub:research", strings.Repeat("rejected oversized guidance", 10000)); result["state"] != "failed" {
+		t.Fatal("invalid guidance accepted", result)
 	}
 	live := inspect(firstJob)
 	values := childInspectionValues(live.Spec)
@@ -198,12 +190,12 @@ func TestChildJobInspectionAcceptedGuidanceAndPersistentReuse(t *testing.T) {
 		t.Fatal("live inspection missed accepted guidance or included rejected guidance", values)
 	}
 	detail := r.JobDetail(firstJob, "")
-	for _, want := range []string{"Assignment prompt", "first assignment prompt", "previous guidance", "latest guidance", "Earlier messages omitted"} {
+	for _, want := range []string{"Assignment", "first assignment prompt", "previous guidance", "latest guidance", "Earlier messages omitted"} {
 		if !strings.Contains(detail, want) {
 			t.Error("live sidebar detail omitted", want)
 		}
 	}
-	for _, hidden := range []string{"private human main-session transcript", "oldest guidance", "rejected stale guidance", "rejected oversized guidance", "rejected child guidance"} {
+	for _, hidden := range []string{"private human main-session transcript", "oldest guidance", "rejected oversized guidance"} {
 		if strings.Contains(detail, hidden) {
 			t.Error("job prompt inspection exposed unrelated or rejected context", hidden)
 		}
@@ -214,35 +206,35 @@ func TestChildJobInspectionAcceptedGuidanceAndPersistentReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	finished := inspect(firstJob)
-	if finished.Job.Status != "completed" || !reflect.DeepEqual(live.Spec.Fields, finished.Spec.Fields) || len(finished.Output) != 2 || !strings.Contains(finished.Output[0].Text, "child output") {
+	if finished.Job.Status != "completed" || !reflect.DeepEqual(live.Spec.Fields, finished.Spec.Fields) || len(finished.Output) != 2 {
 		t.Fatal("finished job lost its prompt snapshot or default output", finished)
 	}
 	phase.Store(2)
-	followup, _ := json.Marshal(map[string]any{"persistent": false, "prompt": "second assignment prompt", "child_id": first["child_id"], "background": true})
+	if result := sendRootMessage(t, r, "sub:research", "rejected finished guidance"); result["state"] != "failed" {
+		t.Fatal("idle assignment accepted guidance", result)
+	}
+	followup, _ := json.Marshal(map[string]any{"action": "resume", "assignment": "second assignment prompt", "id": first["child_id"]})
 	second := childInvocation(t, r, calls[0], string(followup))
 	if second["ok"] != true || second["child_id"] != first["child_id"] || second["job_id"] == firstJob {
-		t.Fatal("persistent context was not reused with a distinct job", first, second)
+		t.Fatal("context was not reused with a distinct job", first, second)
 	}
 	receive(t, secondStarted)
 	secondJob := second["job_id"].(string)
-	if result := sendChildSteer(t, r, "main", calls[0], map[string]any{"job_id": secondJob, "message": "second assignment guidance"}); result["ok"] != true {
+	if result := sendRootMessage(t, r, "sub:research", "second assignment guidance"); result["state"] != "queued" {
 		t.Fatal(result)
 	}
-	if result := sendChildSteer(t, r, "main", calls[0], map[string]any{"job_id": firstJob, "message": "rejected finished guidance"}); result["ok"] == true {
-		t.Fatal("finished assignment accepted guidance", result)
-	}
-	if current := childInspectionValues(inspect(secondJob).Spec); len(current) != 3 || current["Assignment prompt"] != "second assignment prompt" || current["Latest parent steering"] != "second assignment guidance" {
+	if current := childInspectionValues(inspect(secondJob).Spec); len(current) != 3 || current["Assignment"] != "second assignment prompt" || current["Latest parent steering"] != "second assignment guidance" {
 		t.Fatal("new assignment inherited old presentation context", current)
 	}
 	if old := inspect(firstJob); !reflect.DeepEqual(finished.Spec.Fields, old.Spec.Fields) {
-		t.Fatal("persistent reuse redirected finished job inspection", old.Spec.Fields)
+		t.Fatal("resume redirected finished job inspection", old.Spec.Fields)
 	}
 	releaseSecond()
 	if _, err := r.jobs().Wait(context.Background(), "main", secondJob, nil); err != nil {
 		t.Fatal(err)
 	}
 	if old := inspect(firstJob); !reflect.DeepEqual(finished.Spec.Fields, old.Spec.Fields) {
-		t.Fatal("closing child discarded finished job prompt inspection", old.Spec.Fields)
+		t.Fatal("finishing child discarded old job prompt inspection", old.Spec.Fields)
 	}
 }
 

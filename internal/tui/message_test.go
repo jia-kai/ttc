@@ -47,7 +47,6 @@ func TestMessageProjectionCategories(t *testing.T) {
 		{llm.TypeRuntimeContext, "Runtime context", true},
 		{llm.TypeCompactionContext, "Compaction context · inspect", true},
 		{llm.TypeRuntimeNotification, "Runtime notification · job exit · job=job_1 · completed", true},
-		{llm.TypeChildGuidance, "Main-agent guidance", true},
 		{llm.TypeDeveloperInstruction, "Instructions", true},
 		{llm.TypeRuntimeInstruction, "Runtime instructions", true},
 	} {
@@ -57,6 +56,23 @@ func TestMessageProjectionCategories(t *testing.T) {
 				t.Fatalf("projection %+v; want %q system=%v", item, tc.want, tc.system)
 			}
 		})
+	}
+}
+
+func TestAgentMessageProjectionIdentifiesSender(t *testing.T) {
+	for _, tc := range []struct {
+		typ        llm.MessageType
+		body, want string
+	}{
+		{llm.TypeChildGuidance, `{"type":"child_message","from":"root","message":"Do this first"}`, "Message from root · Do this first"},
+		{llm.TypeChildGuidance, `{"type":"child_message","from":"sub:peer","message":"Check this"}`, "Message from sub:peer · Check this"},
+		{llm.TypeRuntimeNotification, `{"type":"child_message","from":"sub:report","message":"Found one"}`, "Message from sub:report · Found one"},
+		{llm.TypeRuntimeNotification, `{"type":"message_undelivered","from":"sub:peer","to":"sub:report"}`, "Undelivered message · sub:peer → sub:report"},
+	} {
+		item := messageLine(line{}, llm.Message{Type: tc.typ, Content: tc.body})
+		if item.text != tc.want || item.human || !item.system {
+			t.Fatalf("message projected as %+v; want %q", item, tc.want)
+		}
 	}
 }
 

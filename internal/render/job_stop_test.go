@@ -9,7 +9,7 @@ import (
 
 func TestJobStopSummaries(t *testing.T) {
 	for _, tc := range []struct{ name, args, result, want string }{
-		{"child", `{"child_id":"child_exact"}`, `{"label":"Review code","child_state":"closed","assignment_status":"completed"}`, "**job_stop(child=Review code)** · closed"},
+		{"child", `{"child_id":"sub:audit"}`, `{"child_state":"idle","assignment_status":"cancelled"}`, "**job_stop(child=sub:audit)** · cancelled"},
 		{"shell", `{"job_id":"job_exact"}`, `{"kind":"shell","label":"Run tests","status":"cancelled"}`, "**job_stop(shell=Run tests)** · cancelled"},
 		{"watch", `{"job_id":"job_exact"}`, `{"kind":"watch","label":"Training","status":"cancelled"}`, "**job_stop(watch=Training)** · cancelled"},
 		{"lsp", `{"job_id":"job_exact"}`, `{"kind":"lsp","label":"gopls","status":"completed"}`, "**job_stop(lsp=gopls)** · done"},

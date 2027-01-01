@@ -36,7 +36,7 @@ func TestContextLengthCompactionClassificationPreservesJoinedFailures(t *testing
 }
 
 func TestHTTPContextLengthPartialCodingPreservesEvidenceWithoutContinuation(t *testing.T) {
-	for _, actor := range []string{"main", "main/child_capacity"} {
+	for _, actor := range []string{"main", "sub:capacity"} {
 		t.Run(actor, func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
 			var requests atomic.Int32

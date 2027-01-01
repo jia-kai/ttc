@@ -1,28 +1,11 @@
 package jobs
 
-import (
-	"strings"
-
-	"ttc/internal/managed"
-)
+import "ttc/internal/managed"
 
 func (m *Manager) scopeLocked(actor string) *managed.Scope {
 	scope := m.scopes[actor]
 	if scope == nil {
 		scope = &managed.Scope{}
-		// A previously unseen descendant must not bypass an ancestor's
-		// registration fence after a concurrent ownership sweep.
-		for parent := actor; ; {
-			i := strings.LastIndexByte(parent, '/')
-			if i < 0 {
-				break
-			}
-			parent = parent[:i]
-			if ancestor := m.scopes[parent]; ancestor != nil && ancestor.Closed() {
-				scope.Seal()
-				break
-			}
-		}
 		m.scopes[actor] = scope
 	}
 	return scope
@@ -32,8 +15,7 @@ func (m *Manager) scopeLocked(actor string) *managed.Scope {
 // The actor's assignment supervisor is deliberately outside this scope.
 func (m *Manager) BeginOwned(actor string) {
 	m.mu.Lock()
-	delete(m.scopes, actor)
-	m.scopeLocked(actor)
+	m.scopes[actor] = &managed.Scope{}
 	m.mu.Unlock()
 }
 
@@ -55,24 +37,27 @@ func (m *Manager) ReleaseOwned(actor string, done <-chan struct{}) {
 	}
 }
 
-// StopOwned cancels and joins managed work owned by an actor or descendants. The
+// RunningFinite returns one active finite job ID owned by actor, or the empty
+// string. Assignment supervisors and language servers don't block completion.
+func (m *Manager) RunningFinite(actor string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, j := range m.active {
+		if j.view.Owner == actor && !agentJob(j.view.Kind) && j.view.Kind != "lsp" {
+			return id
+		}
+	}
+	return ""
+}
+
+// StopOwned cancels and joins managed work owned by exactly one actor. The
 // assignment supervisor is not a scope member. Captures remain inspectable.
 func (m *Manager) StopOwned(actor string) {
 	m.mu.Lock()
-	var scopes []*managed.Scope
 	// Ensure even an empty actor scope is sealed against concurrent launches.
-	m.scopeLocked(actor)
-	for owner, scope := range m.scopes {
-		if owner == actor || strings.HasPrefix(owner, actor+"/") {
-			scope.Seal()
-			scopes = append(scopes, scope)
-		}
-	}
+	scope := m.scopeLocked(actor)
+	scope.Seal()
 	m.mu.Unlock()
-	for _, scope := range scopes {
-		scope.Cancel()
-	}
-	for _, scope := range scopes {
-		scope.Join()
-	}
+	scope.Cancel()
+	scope.Join()
 }

@@ -330,10 +330,16 @@ func projectExportText(data entryPresentation) (string, error) {
 		}
 		if message.Type == llm.TypeRuntimeNotification {
 			var notice struct {
-				Type, Kind, Label, Status, Name, Message, Answer string
-				JobID                                            string `json:"job_id"`
+				Type, Kind, Label, Status, Name, Message, Answer, From, To string
+				JobID                                                      string `json:"job_id"`
 			}
 			if json.Unmarshal([]byte(message.Content), &notice) == nil {
+				if notice.Type == "message_undelivered" {
+					return render.Clean("Undelivered message · " + notice.From + " → " + notice.To), nil
+				}
+				if notice.Type == "child_message" {
+					return render.Clean(notice.From + " → root · " + notice.Message), nil
+				}
 				if notice.Type == "child_turn_finished" {
 					var completion exportChildCompletion
 					if err := json.Unmarshal([]byte(message.Content), &completion); err != nil {
@@ -357,10 +363,7 @@ func projectExportText(data entryPresentation) (string, error) {
 			return "Runtime notification · " + render.Clean(message.Content), nil
 		}
 		if message.Type == llm.TypeChildGuidance {
-			var guidance struct{ Type, Message string }
-			if json.Unmarshal([]byte(message.Content), &guidance) == nil && guidance.Type == "child_message" {
-				return render.Clean(guidance.Message), nil
-			}
+			return exportGuidance([]byte(message.Content)), nil
 		}
 		content := message.DisplayText()
 		if json.Valid([]byte(content)) {
@@ -396,15 +399,26 @@ func projectExportText(data entryPresentation) (string, error) {
 			return "", nil // The summary can contain captured tool output.
 		}
 		if data.Status.Type == "child_message" {
-			var guidance struct{ Message string }
-			if err := json.Unmarshal(entry.Content, &guidance); err != nil {
-				return "", err
-			}
-			return render.Clean(guidance.Message), nil
+			return exportGuidance(entry.Content), nil
 		}
 		return render.Clean(strings.TrimSuffix(projectLabel(data), " · inspect")), nil
 	}
 	return "", nil
+}
+
+// Both the outgoing status and admitted copy use the same routing metadata.
+func exportGuidance(content []byte) string {
+	var guidance struct {
+		Message, From string
+		ChildID       string `json:"child_id"`
+	}
+	if err := json.Unmarshal(content, &guidance); err != nil {
+		return render.Clean(string(content))
+	}
+	if guidance.From != "" {
+		return render.Clean(guidance.From + " → " + guidance.ChildID + " · " + guidance.Message)
+	}
+	return render.Clean(guidance.Message)
 }
 
 // TranscriptCall projects an invocation without its result. Previewed parameters

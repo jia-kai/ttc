@@ -87,8 +87,26 @@ func partialRetryResult(t *testing.T, req llm.Request, callID string, ok bool, c
 	t.Errorf("missing settled result for %s", callID)
 }
 
-// Direct child runs exercise the shared child/aside loop and allow injection of
-// a failing stdout writer instead of the job supervisor's buffered writer.
+// Direct runs keep assignment admission and finish checks, but substitute a
+// synchronous worker so tests can inject a writer or a precise message prefix.
+func directAssignment(t *testing.T, r *Runtime, actor, prompt string) childTask {
+	t.Helper()
+	task, err := r.prepareAssignment(t.Context(), assignmentRequest{Action: "new", ID: actor, Assignment: prompt}, r.CurrentSelection(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.child.job, task.assignment.job = "j-1", "j-1"
+	return task
+}
+
+func runDirectAssignment(ctx context.Context, r *Runtime, task childTask, stdout io.Writer) error {
+	err := r.runChild(ctx, task, stdout, io.Discard)
+	if task.aside {
+		return err
+	}
+	return errors.Join(err, r.finishChild(task.child, task, err))
+}
+
 func partialRetryRunActor(t *testing.T, r *Runtime, actor string, stdout io.Writer) error {
 	t.Helper()
 	if actor == "main" {
@@ -96,19 +114,7 @@ func partialRetryRunActor(t *testing.T, r *Runtime, actor string, stdout io.Writ
 		return err
 	}
 	seedRuntime(t, r, "Private main context")
-	turn, err := r.Store.BeginChildTurn(r.Current(), actor, r.CurrentSelection())
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = r.runChild(context.Background(), childTask{actor: actor, turn: turn, prompt: "Isolated task", input: childModelInput(actor, r.CurrentSelection(), r.Tools, nil, false), tools: r.Tools}, stdout, io.Discard)
-	status := "completed"
-	if err != nil {
-		status = "failed"
-	}
-	if finishErr := r.Store.FinishTurn(turn, status); finishErr != nil {
-		t.Fatal(finishErr)
-	}
-	return err
+	return runDirectAssignment(t.Context(), r, directAssignment(t, r, actor, "Isolated task"), stdout)
 }
 
 func partialRetryNoMainLeak(t *testing.T, r *Runtime) {
@@ -200,7 +206,7 @@ func TestPartialRetryMainPreservesExecutedToolsAndInterruptsLaterCalls(t *testin
 }
 
 func TestPartialRetryAttemptsContinueAndSuccessfulToolResponseResets(t *testing.T) {
-	for _, actor := range []string{"main", "main/child_attempts"} {
+	for _, actor := range []string{"main", "sub:attempts"} {
 		t.Run(actor, func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
 			want := []int{0, 1, 2, 0, 1}
@@ -220,6 +226,9 @@ func TestPartialRetryAttemptsContinueAndSuccessfulToolResponseResets(t *testing.
 				if step == 5 {
 					partialRetryWarning(t, req)
 					partialRetryResult(t, req, "successful", true, "")
+					if actor != "main" {
+						return emitFinish(emit, "Done")
+					}
 					return emit(llm.StreamEvent{Kind: "text", Text: "Done"})
 				}
 				if err := partialRetryText(emit, fmt.Sprintf("Partial attempt %d", step)); err != nil {
@@ -237,9 +246,9 @@ func TestPartialRetryAttemptsContinueAndSuccessfulToolResponseResets(t *testing.
 	}
 }
 
-func TestPartialRetryChildIsolationRetainedAndClosedContexts(t *testing.T) {
-	for _, persistent := range []bool{false, true} {
-		t.Run(fmt.Sprint(persistent), func(t *testing.T) {
+func TestPartialRetryChildIsolationResumeAndClear(t *testing.T) {
+	for _, action := range []string{"resume", "clear"} {
+		t.Run(action, func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
 			r.Emit = nil
 			seedRuntime(t, r, "Private main context")
@@ -276,32 +285,32 @@ func TestPartialRetryChildIsolationRetainedAndClosedContexts(t *testing.T) {
 						t.Error("child partial retained replay state")
 					}
 					partialRetryResult(t, req, "child-interrupted", false, "interrupted")
-					return emit(llm.StreamEvent{Kind: "text", Text: "Recovered child answer"})
+					return emitFinish(emit, "Recovered child answer")
 				case 3:
-					if !persistent || req.ConversationID != actor || req.PriorAttempts != 0 {
-						t.Error("retained follow-up lost identity/reset")
+					resume := action == "resume"
+					if (req.ConversationID == actor) != resume || req.PriorAttempts != 0 {
+						t.Error("wrong follow-up identity or prior attempts")
 					}
-					partialRetryMessage(t, req, "assistant", "Recovered child answer")
-					return emit(llm.StreamEvent{Kind: "text", Text: "Follow-up answer"})
+					prefix, err := json.Marshal(req.Messages)
+					if err != nil || strings.Contains(string(prefix), "Recovered child answer") != resume {
+						t.Error("wrong follow-up context", err)
+					}
+					return emitFinish(emit, "Follow-up answer")
 				default:
 					return errors.New("unexpected child request")
 				}
 			}}
-			args := fmt.Sprintf(`{"persistent":%t,"prompt":"Isolated task","label":"recovery child"}`, persistent)
-			turn, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(args)}})
-			result := childInvocation(t, r, ids[0], args)
+			args := `{"id":"sub:recover","action":"new","assignment":"Isolated task"}`
+			followup := fmt.Sprintf(`{"id":"sub:recover","action":%q,"assignment":"Follow up"}`, action)
+			turn, ids := batchIntents(t, r, "main", []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(args)}, {ID: "followup", Name: "subagent", Arguments: []byte(followup)}})
+			result := waitChild(t, r, childInvocation(t, r, ids[0], args))
 			if result["assignment_status"] != "completed" || result["answer"] != "Recovered child answer" || step != 2 {
 				t.Fatal(result, step)
 			}
 			partialRetryNoMainLeak(t, r)
-			followup, _ := json.Marshal(map[string]any{"persistent": persistent, "child_id": result["child_id"], "prompt": "Follow up"})
-			second := childInvocation(t, r, ids[0], string(followup))
-			if persistent {
-				if second["assignment_status"] != "completed" || step != 3 || len(r.ChildViews("main")) != 1 {
-					t.Fatal(second, step, r.ChildViews("main"))
-				}
-			} else if second["ok"] == true || step != 2 || len(r.ChildViews("main")) != 0 {
-				t.Fatal("closed child accepted follow-up", second, step)
+			second := waitChild(t, r, childInvocation(t, r, ids[1], followup))
+			if second["assignment_status"] != "completed" || step != 3 || len(r.ChildViews("main")) != 1 {
+				t.Fatal(second, step, r.ChildViews("main"))
 			}
 			var writes int
 			if err := historytest.DB(t, r.Store).QueryRow("SELECT count(*) FROM file_changes").Scan(&writes); err != nil || writes != 0 {
@@ -364,7 +373,7 @@ func TestPartialRetryAsideRecoversWithoutLeakingOrPublishingPartialAnswer(t *tes
 }
 
 func TestPartialRetryCallStartDoesNotInventToolOutcome(t *testing.T) {
-	for _, actor := range []string{"main", "main/child_announcement"} {
+	for _, actor := range []string{"main", "sub:announcement"} {
 		t.Run(actor, func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
 			step := 0
@@ -385,6 +394,9 @@ func TestPartialRetryCallStartDoesNotInventToolOutcome(t *testing.T) {
 						t.Error("announcement invented executable call or outcome", m)
 					}
 				}
+				if actor != "main" {
+					return emitFinish(emit, "Done")
+				}
 				return emit(llm.StreamEvent{Kind: "text", Text: "Done"})
 			}}
 			if err := partialRetryRunActor(t, r, actor, io.Discard); err != nil {
@@ -397,7 +409,11 @@ func TestPartialRetryCallStartDoesNotInventToolOutcome(t *testing.T) {
 			if err := historytest.DB(t, r.Store).QueryRow("SELECT count(*) FROM entries WHERE kind='tool_result'").Scan(&outcomes); err != nil {
 				t.Fatal(err)
 			}
-			if step != 2 || calls != 0 || outcomes != 0 {
+			want := 0
+			if actor != "main" {
+				want = 1
+			} // finish_assignment only
+			if step != 2 || calls != want || outcomes != want {
 				t.Fatal(step, calls, outcomes)
 			}
 		})
@@ -444,7 +460,7 @@ func TestPartialRetryCancellationDuringWaitStopsNewRequest(t *testing.T) {
 func TestPartialRetryUnclassifiedFailuresRemainFinal(t *testing.T) {
 	permanent := errors.New("permanent provider failure")
 	for _, failure := range []error{permanent, &llm.TransientError{Err: errors.New("unclassified transient failure")}} {
-		for _, actor := range []string{"main", "main/child_final"} {
+		for _, actor := range []string{"main", "sub:final"} {
 			t.Run(actor+"/"+failure.Error(), func(t *testing.T) {
 				r, _ := runtimeFixture(t, nil)
 				requests := 0
@@ -496,7 +512,7 @@ func TestPartialRetryCallbackErrorsCannotAuthorizeRecovery(t *testing.T) {
 			}}
 			actor, stdout := "main", io.Writer(io.Discard)
 			if strings.HasPrefix(mode, "child") {
-				actor = "main/child_callback"
+				actor = "sub:callback"
 			}
 			if strings.HasSuffix(mode, "stdout") {
 				stdout = partialRetryFailWriter{errors.New("stdout failed")}
@@ -548,11 +564,26 @@ func TestPartialRetryMalformedMetadataIsFinal(t *testing.T) {
 	}
 }
 
+func recoveryCompactionBudget(t *testing.T, r *Runtime, actor string) {
+	t.Helper()
+	compactionBudget(t, r)
+	if actor == "main" {
+		return
+	}
+	// Keep the same headroom independently of each role's tool and prompt size.
+	message, _, err := r.runtimeContext(t.Context(), actor, r.selection, contextCursor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := estimateUsage(r.selection, childSystemTemplate, childToolDefinitions(r.codingChildTools(actor)), []llm.Message{*message})
+	r.selection.Model.Budget.ContextLimit = u.Input + u.Reserved + 2500
+}
+
 func TestPartialRetryCompactionPreservesExactDeveloperWarning(t *testing.T) {
-	for _, actor := range []string{"main", "main/child_compaction"} {
+	for _, actor := range []string{"main", "sub:compaction"} {
 		t.Run(actor, func(t *testing.T) {
 			r, _ := runtimeFixture(t, nil)
-			compactionBudget(t, r)
+			recoveryCompactionBudget(t, r, actor)
 			coding, summaries := 0, 0
 			var failedRequest int64
 			r.Provider = &childProvider{stream: func(_ context.Context, req llm.Request, emit func(llm.StreamEvent) error) error {
@@ -582,6 +613,9 @@ func TestPartialRetryCompactionPreservesExactDeveloperWarning(t *testing.T) {
 				}
 				if !contextbuild.Fits(req.Selection, req.System, req.Tools, req.Messages, false) {
 					t.Error("oversized recovery request bypassed admission")
+				}
+				if actor != "main" {
+					return emitFinish(emit, "Recovered after compaction")
 				}
 				return emit(llm.StreamEvent{Kind: "text", Text: "Recovered after compaction"})
 			}}

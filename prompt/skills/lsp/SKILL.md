@@ -45,7 +45,7 @@ pagination. For example, substitute the returned job ID:
 
 ```json
 {
-  "job_id": "j-1a2b3c4d-1",
+  "job_id": "j-1a",
   "operation": "definition",
   "path": "main.go",
   "line": 12,

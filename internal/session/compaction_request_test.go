@@ -46,7 +46,7 @@ func TestCompactionRequestPreservesStructuredPrefixAndCacheIdentity(t *testing.T
 		{name: "main/no_focus", actor: "main"},
 		{name: "main/force_focus", actor: "main", focus: "Preserve exact native evidence.", force: true},
 		{name: "main/force_no_focus", actor: "main", force: true},
-		{name: "child/no_focus", actor: "main/child_structured"},
+		{name: "child/no_focus", actor: "sub:structured"},
 		{name: "aside/no_focus", actor: "main/btw_structured"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,10 +98,8 @@ func TestCompactionRequestPreservesStructuredPrefixAndCacheIdentity(t *testing.T
 					t.Fatal(err)
 				}
 				seedIsolatedHistory(t, r, actor, turn, messages)
-				system, conversation = childSystemTemplate, actor
-				if strings.Contains(actor, "/btw_") {
-					system = systemTemplate
-				}
+				input := childModelInput(actor, selection, r.Tools, nil, strings.Contains(actor, "/btw_"))
+				system, conversation = input.System, input.ConversationID
 			}
 			requests := 0
 			var summaryRequest llm.Request

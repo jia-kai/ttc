@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"ttc/internal/history"
 	"ttc/internal/llm"
 	"ttc/internal/render"
 )
@@ -41,8 +42,7 @@ func messageLine(item line, message llm.Message) line {
 	case llm.PresentationNotification:
 		item = notificationLine(item, message.Content)
 	case llm.PresentationGuidance:
-		item.text = "Main-agent guidance · " + render.ResponsePrefix(message.Content)
-		item.system = true
+		item = notificationLine(item, message.Content)
 	}
 	return item
 }
@@ -59,6 +59,8 @@ func notificationLine(item line, content string) line {
 		Status  string `json:"status"`
 		Name    string `json:"name"`
 		Message string `json:"message"`
+		From    string `json:"from"`
+		To      string `json:"to"`
 		Answer  string `json:"answer"`
 	}
 	if json.Unmarshal([]byte(content), &notice) != nil {
@@ -66,9 +68,23 @@ func notificationLine(item line, content string) line {
 		item.system = true
 		return item
 	}
-	if notice.Type == "child_turn_finished" && strings.HasPrefix(notice.ChildID, "main/child_") {
+	if notice.Type == "child_turn_finished" && history.IsChildActor(notice.ChildID) {
 		item.actor = notice.ChildID
 		item.text, item.speaker, item.compactResponse = notice.Answer, "final answer", true
+		return item
+	}
+	if notice.Type == "child_message" {
+		from := notice.From
+		if from == "" {
+			from = "root" // Historical parent guidance has no From field.
+		}
+		item.text = render.ResponsePrefix("Message from " + from + " · " + notice.Message)
+		item.system, item.brief = true, true
+		return item
+	}
+	if notice.Type == "message_undelivered" {
+		item.text = render.ResponsePrefix("Undelivered message · " + notice.From + " → " + notice.To)
+		item.system, item.brief = true, true
 		return item
 	}
 	parts := []string{"Runtime notification"}

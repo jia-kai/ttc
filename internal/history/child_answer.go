@@ -15,25 +15,20 @@ type ChildAnswer struct {
 	ResponseID                             int64
 	ChildID, Label, TurnID, JobID, Outcome string
 	Provider, Model, Variant               string
-	Persistent, Easy                       *bool
+	Independent, Easy                      *bool
 	StartedMS, FinishedMS, ElapsedMS       *int64
 }
 
-// Canonical ChildFinish.Persistent is a bool: JSON null does not overwrite an
-// earlier duplicate value. Retain that semantics while tracking unavailable data.
-type savedCompletionBool struct{ value *bool }
-
-func (b *savedCompletionBool) UnmarshalJSON(raw []byte) error {
-	if string(raw) == "null" {
-		return nil
-	}
-	var value bool
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return err
-	}
-	b.value = &value
-	return nil
-}
+// finishAnswerSQL reads only the reported answer, not commentary alongside the
+// call or its provider envelope. A failed assignment can point to commentary
+// accompanying a rejected finish attempt. Never promote that attempt to a report.
+// The caller aliases the referenced assistant entry as e.
+const finishAnswerSQL = `CASE WHEN e.actor_id GLOB 'sub:*'
+ AND json_extract(e.content_json,'$.calls[0].name')='finish_assignment'
+ AND json_array_length(e.content_json,'$.calls')=1
+ AND (SELECT status FROM turns WHERE id=e.turn_id)='completed'
+ THEN (SELECT value FROM json_each(e.content_json,'$.calls[0].arguments')
+  WHERE key='answer' AND type='text' ORDER BY id DESC LIMIT 1) END`
 
 // childCompletionMetadata is a small canonical decoder shared by reference
 // validation and answer inspection. Unknown output/native fields are not retained.
@@ -44,7 +39,7 @@ type childCompletionMetadata struct {
 	JobID             string `json:"job_id"`
 	Outcome           string `json:"outcome"`
 	AssignmentStatus  string `json:"assignment_status"`
-	Persistent        savedCompletionBool
+	Independent       *bool
 	Easy              *bool
 	ResultEntry       int64 `json:"result_entry_id"`
 	FinishEventSeq    int64 `json:"finish_event_seq"`
@@ -75,7 +70,7 @@ SELECT session_id,actor_id,kind,copied,wrapped,coalesce((
   WHEN type='null' THEN json('null') WHEN type IN ('object','array') THEN json(value) ELSE value END)
  FROM (SELECT key,type,value FROM json_each(source.body)
   WHERE lower(key) IN ('type','child_id','child_turn_id','job_id','result_entry_id',
-   'outcome','persistent','label','easy','answer') ORDER BY id)
+   'outcome','independent','label','easy','answer') ORDER BY id)
 ),'{}') FROM source`
 
 func readChildCompletionSource(q historyReader, id int64) (entry Entry, metadata childCompletionMetadata, wrapped bool, err error) {
@@ -107,7 +102,7 @@ func (s *Store) ReadChildAnswer(ctx context.Context, id int64) (ChildAnswer, err
 	}
 	metadata := resolved.Metadata
 	answer.ChildID, answer.Label, answer.TurnID, answer.JobID = metadata.ChildID, metadata.Label, metadata.TurnID, metadata.JobID
-	answer.Outcome, answer.Persistent, answer.Easy = metadata.Outcome, metadata.Persistent.value, metadata.Easy
+	answer.Outcome, answer.Independent, answer.Easy = metadata.Outcome, metadata.Independent, metadata.Easy
 	if answer.Outcome == "" {
 		answer.Outcome = metadata.AssignmentStatus
 	}

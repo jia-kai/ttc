@@ -57,14 +57,14 @@ func TestLoadJoinsLateChildMutation(t *testing.T) {
 		if req.ConversationID != r.Current() {
 			for _, m := range req.Messages {
 				if m.Type == llm.TypeToolResult {
-					return emit(llm.StreamEvent{Kind: "text", Text: "Finished"})
+					return emitFinish(emit, "Finished")
 				}
 			}
 			return emit(llm.StreamEvent{Kind: "call", Call: &llm.ToolCall{ID: "late", Name: "late_change", Arguments: json.RawMessage(`{}`)}})
 		}
 		mainStep++
 		if mainStep == 1 {
-			return emit(llm.StreamEvent{Kind: "call", Call: &llm.ToolCall{ID: "child", Name: "subagent", Arguments: json.RawMessage(`{"persistent":true,"prompt":"Write later","label":"Late mutation","background":true}`)}})
+			return emit(llm.StreamEvent{Kind: "call", Call: &llm.ToolCall{ID: "child", Name: "subagent", Arguments: json.RawMessage(`{"action":"new","id":"sub:late","assignment":"Write later"}`)}})
 		}
 		if mainStep == 2 {
 			close(mainAdmitted)

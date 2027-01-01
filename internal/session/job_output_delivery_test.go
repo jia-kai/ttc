@@ -133,8 +133,8 @@ func TestJobOutputPreviewProjection(t *testing.T) {
 		t.Fatal(original)
 	}
 	child := &childAssignment{queueTokenLimit: 2048, accepting: true}
-	r.actorAssignments["main/child"] = child
-	seen := r.actorOutputLocked("main/child")
+	r.actorAssignments["sub:child"] = child
+	seen := r.actorOutputLocked("sub:child")
 	seen.remember(tool.JobOutput{JobID: job.ID, Stream: "stdout", Text: job.Stdout, Parts: selection.Parts})
 	seen.rememberExit(job)
 	if len(r.mainOutput.views) != 0 || len(child.output.views) != 2 {

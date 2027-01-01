@@ -13,13 +13,13 @@ import (
 	"ttc/internal/tool"
 )
 
-func TestSidebarTimerInspectionShowsStartupAndSourceAfterChildCloses(t *testing.T) {
+func TestSidebarTimerInspectionShowsStartupAndSourceAfterCancellation(t *testing.T) {
 	for _, child := range []bool{false, true} {
 		name := "Main agent"
 		responses := []llm.ScriptResponse{}
 		if child {
-			name = "timer helper"
-			responses = append(responses, llm.ScriptResponse{Calls: []llm.ToolCall{{ID: "spawn", Name: "subagent", Arguments: []byte(`{"persistent":false,"prompt":"schedule timer","label":"timer helper"}`)}}})
+			name = "sub:timer"
+			responses = append(responses, launchTestChild(name, "schedule timer"))
 		}
 		responses = append(responses,
 			llm.ScriptResponse{Calls: []llm.ToolCall{{ID: "schedule", Name: "wakeup_schedule", Arguments: []byte(`{"name":"inspect-timer","message":"Check the detailed timer parameters.","delay_seconds":86400,"repeat_seconds":180}`)}}},
@@ -36,7 +36,7 @@ func TestSidebarTimerInspectionShowsStartupAndSourceAfterChildCloses(t *testing.
 			u.key(tcell.KeyEnter)
 			ready := "Turn complete"
 			if child {
-				ready = "Awaiting events"
+				ready = "[sub:timer] Awaiting events"
 			}
 			frame := u.wait(t, ready)
 			timers := u.runtime.LiveTimers()

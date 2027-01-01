@@ -81,6 +81,30 @@ func TestTaskResultPublishesMetadataWithTerminalCapture(t *testing.T) {
 	}
 }
 
+func TestStopPreservesCommittedSubagentOutcome(t *testing.T) {
+	for _, outcome := range []string{"completed", "failed", "cancelled"} {
+		t.Run(outcome, func(t *testing.T) {
+			m := New(t.Context(), nil)
+			defer m.Close()
+			committed := make(chan struct{})
+			id, err := m.startTaskID("sub:test", TaskOptions{Kind: "subagent"}, func(ctx context.Context, _, _ io.Writer) (TaskResult, error) {
+				result := TaskResult{SubagentOutcome: outcome}
+				close(committed)
+				<-ctx.Done() // Stop between durable commit and supervisor return.
+				return result, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-committed
+			got, err := m.Stop("main", id)
+			if err != nil || got.Status != outcome || (got.CancellationReason != "") != (outcome == "cancelled") {
+				t.Fatalf("stop after %s: %+v, %v", outcome, got, err)
+			}
+		})
+	}
+}
+
 func TestTaskResultPreservesObservedOutcomeOnWorkerFailure(t *testing.T) {
 	m := New(context.Background(), nil)
 	defer m.Close()

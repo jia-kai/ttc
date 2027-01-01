@@ -89,8 +89,8 @@ func forkScanWith(q historyReader, session string, tip int64) ([]Entry, error) {
 				return nil, fmt.Errorf(prompts.HistoryMessageIndexedRole, message.Type, message.Role(), entry.Role)
 			}
 		}
-		if err := projectForkEntry(session, &entry); err != nil {
-			return nil, err
+		if entry.SessionID != session {
+			entry.FileTip = 0
 		}
 		entries = append(entries, entry)
 		parent = entry.ID

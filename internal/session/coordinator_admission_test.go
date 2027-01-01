@@ -31,9 +31,9 @@ func admittedMainFixture(t *testing.T) (*Runtime, *SessionCoordinator, uint64) {
 func TestCoordinatorFinalDecisionSealsSteeringBeforePersistence(t *testing.T) {
 	r, c, id := admittedMainFixture(t)
 	policy := mainAgentPolicy{runtime: r}
-	done, err := policy.complete(r.CurrentSelection(), llm.Message{Type: llm.TypeAssistant, Content: "final"})
-	if err != nil || !done {
-		t.Fatal("did not reach final decision", done, err)
+	decision, err := policy.complete(r.CurrentSelection(), llm.Message{Type: llm.TypeAssistant, Content: "final"})
+	if err != nil || !decision.done {
+		t.Fatal("did not reach final decision", decision, err)
 	}
 	// Runtime active fields deliberately remain live, exactly as while FinishTurn
 	// and terminal persistence run after the policy has decided no more requests.

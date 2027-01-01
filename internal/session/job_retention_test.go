@@ -34,8 +34,8 @@ func TestJobRetentionRunningSlotsSharedAcrossActors(t *testing.T) {
 	for range 31 {
 		awaitGroupTask(t, r, "main", false)
 	}
-	childJob, _ := awaitGroupTask(t, r, "main/child_worker", true)
-	if _, err := r.jobs().StartTask("main/child_worker", jobs.TaskOptions{Kind: "subagent"}, retentionTask); err != nil {
+	childJob, _ := awaitGroupTask(t, r, "sub:worker", true)
+	if _, err := r.jobs().StartTask("sub:worker", jobs.TaskOptions{Kind: "subagent"}, retentionTask); err != nil {
 		t.Fatalf("subagent rejected at non-agent capacity: %v", err)
 	}
 	start := func() error {
@@ -60,7 +60,7 @@ func TestJobRetentionPublishedStatusAndEvictedSelection(t *testing.T) {
 	// The first job started is the last to finish. Its completion should
 	// displace the oldest finished handle, even across owners and kinds.
 	last, _ := awaitGroupTask(t, r, "main", false)
-	oldest, err := startTaskID(r.jobs(), "main/child_worker", jobs.TaskOptions{Kind: "subagent"}, retentionTask)
+	oldest, err := startTaskID(r.jobs(), "sub:worker", jobs.TaskOptions{Kind: "subagent"}, retentionTask)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -83,7 +83,7 @@ func TestTimerDetailOriginalInputAndCancellation(t *testing.T) {
 			} else {
 				input[mode] = 60
 			}
-			actor := "main/child_research"
+			actor := "sub:research"
 			result := invokeTimerTool(t, r, actor, "wakeup_schedule", input)
 			id := result["wakeup_id"].(string)
 			initial := <-states
@@ -217,7 +217,7 @@ func TestTimerDetailOwnsStartupParameters(t *testing.T) {
 	at, repeat := deadline.Format(time.RFC3339Nano), 60
 	input := map[string]any{"name": "immutable", "message": "Original message", "at": at, "repeat_seconds": repeat}
 	args := wakeupSchedule{Name: "immutable", Message: "Original message", At: &at, Repeat: &repeat}
-	v, err := r.timers.schedule(args, "main/child_original", deadline)
+	v, err := r.timers.schedule(args, "sub:original", deadline)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestTimerDetailOwnsStartupParameters(t *testing.T) {
 	at, repeat = "changed", 1
 	args.Name, args.Message = "changed", "changed"
 	view, err := r.TimerDetail(v.ID)
-	if err != nil || view.Actor != "main/child_original" {
+	if err != nil || view.Actor != "sub:original" {
 		t.Fatal(view, err)
 	}
 	assertTimerStartup(t, view.Header+view.Text, input)
@@ -240,7 +240,7 @@ func TestTimerDetailSurvivesCompaction(t *testing.T) {
 	seedCompactionHistory(t, r, strings.Repeat("Old experiment notes. ", 450))
 	before, generation := r.Current(), r.Generation()
 	input := map[string]any{"name": "keep-inspectable", "message": "Review experiment progress", "delay_seconds": 3600, "repeat_seconds": 60}
-	actor := "main/child_experiment"
+	actor := "sub:experiment"
 	result := invokeTimerTool(t, r, actor, "wakeup_schedule", input)
 	id := result["wakeup_id"].(string)
 	if _, err := r.compactContext(context.Background(), "", r.CurrentSelection(), nil, false); err != nil {

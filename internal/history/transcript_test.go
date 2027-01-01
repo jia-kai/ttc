@@ -172,7 +172,7 @@ func TestActorTranscriptAsidePrefixAndActorCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordActorCompaction(v.ID, turn, actor, v.ID, own); err != nil {
+	if err := s.RecordActorCompaction(v.ID, turn, actor, v.ID, own, nil); err != nil {
 		t.Fatal(err)
 	}
 	last, err := s.Append(v.ID, turn, "main", "message", "assistant", true, llm.Message{Type: llm.TypeAssistant, Content: "Not in frozen prefix"})

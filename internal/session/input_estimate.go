@@ -10,7 +10,10 @@ import (
 // mainModelInput is the common main-input template, including for an idle aside
 // loaded before this runtime has admitted a main request.
 func (r *Runtime) mainModelInput(selection llm.Selection, messages []llm.Message) llm.Request {
-	return llm.Request{ConversationID: r.Current(), Selection: selection, System: systemTemplate,
+	r.mu.Lock()
+	session, key := r.current, r.mainCacheKey
+	r.mu.Unlock()
+	return llm.Request{ConversationID: session, CacheKey: key, Selection: selection, System: systemTemplate,
 		Tools: r.Tools.Definitions(), Messages: messages, OutputTokens: selection.Model.Budget.OutputAllowance}
 }
 
@@ -28,13 +31,21 @@ func (r *Runtime) estimateInput(ctx context.Context, request llm.Request) (llm.I
 }
 
 // prepareContinuation returns the candidate wire input and prefix. Publishing
-// canonical audit metadata does not change the admitted native input.
-func (r *Runtime) prepareContinuation(ctx context.Context, request llm.Request, prefix llm.LivePrefix) (llm.Request, llm.InputEstimate, llm.LivePrefix, error) {
+// canonical audit metadata does not change the admitted native input. Only a
+// previously admitted conversation can supply a cold prefix; new, cleared and
+// compacted contexts pass an empty restoreActor to avoid traversing history.
+func (r *Runtime) prepareContinuation(ctx context.Context, restoreActor string, request llm.Request, prefix llm.LivePrefix) (llm.Request, llm.InputEstimate, llm.LivePrefix, error) {
 	messages, err := projectInputMessages(request.Selection, request.Messages)
 	if err != nil {
 		return llm.Request{}, llm.InputEstimate{Input: -1, Estimated: true}, llm.LivePrefix{}, err
 	}
 	request.Messages = messages
+	if restoreActor != "" && prefix.Empty() {
+		prefix, err = r.Store.RestorePrefix(ctx, r.Current(), restoreActor, request)
+		if err != nil {
+			return llm.Request{}, llm.InputEstimate{Input: -1, Estimated: true}, llm.LivePrefix{}, err
+		}
+	}
 	return prefix.Prepare(ctx, request, r.Provider.EstimateInput)
 }
 
